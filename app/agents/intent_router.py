@@ -779,6 +779,27 @@ def _route_cache_put(key: str, decision: "RouteDecision") -> None:
     _route_cache[key] = (_time.time(), decision)
 
 
+def is_protect_focus(message: str) -> bool:
+    """True when they asked to book/protect focus time, not merely to see free slots."""
+    msg = re.sub(r"\s+", " ", (message or "").lower()).strip()
+    looking_up_slots = bool(re.search(
+        r"\b(?:free|available) (?:slots?|windows?|times?)|"
+        r"slots? (?:dikh|nikal|find|show)|"
+        r"free window|free slot\b",
+        msg,
+    ))
+    if looking_up_slots:
+        return False
+    return bool(re.search(
+        r"\b(focus time|deep work)\b"
+        r"|\b(reserve|protect|block)\b.{0,24}\b(focus|writing|deep work)\b"
+        r"|\bfocus\b.{0,24}\b(reserve|protect|block)\b"
+        r"|\b(\d{1,2}|do|two)\s*(?:ghante|hours?)\b.{0,40}\bfocus\b"
+        r"|\bfocus\b.{0,40}\b(\d{1,2}|do|two)\s*(?:ghante|hours?)\b",
+        msg,
+    ))
+
+
 class IntentRouter:
     """Routes a user message to a single RouteDecision (LLM-first, keyword-fallback).
 
@@ -1325,6 +1346,19 @@ class IntentRouter:
             "them. Route that work \"chat\" with needs_tools true - never ask_owner "
             "(there is no owner to choose between), never delegate (there is nobody to "
             "delegate to), and never as something to merely remember.\n"
+            "THE FOUNDER'S OWN DAY AND FOCUS ARE ALEX'S, NEVER A TEAM ARTEFACT. "
+            "'kal ka plan', 'tomorrow's plan', 'plan my day', 'aaj ka schedule' is an "
+            "agenda from the founder's calendar and open tasks: chat with needs_tools. "
+            "Never ask_owner - there is no team that owns the founder's Tuesday. "
+            "A '90-day focus plan for me' / 'mere liye 90 days focus plan' is the "
+            "founder's own priorities unless they named ads, a campaign, a channel, or "
+            "go-to-market: chat with needs_tools so Alex writes it. A 90-day paid-social "
+            "or campaign plan is Marketing. Timed reminders ('remind me tomorrow at 5') "
+            "and protecting focus time on the calendar are also Alex's, chat with "
+            "needs_tools. 'Tell me when X happens' / 'watch rakho' / 'ho jaye to bata dena' "
+            "against a public site is watch_condition: chat with needs_tools. It is not "
+            "research, SEO, or a social announcement, even if the source is python.org or "
+            "the sentence contains 'announce'.\n"
             "The test is whether a team COULD do it if you named one. If naming a team "
             "would be absurd, it is Alex's.\n"
             "Measured, both on this exact gap: \"31 August ko main free nahi hun\" was "
@@ -2047,9 +2081,49 @@ class IntentRouter:
             "editorial calendar", "linkedin", "instagram", "facebook", "twitter",
             "tiktok", "social media", "posts", "posting", "content plan",
         ))
-        diary_read = "calendar" in msg and not social_calendar and bool(re.search(
-            r"\b(check|show|tell|what|status|connected|connection|free|busy|"
-            r"available|agenda|schedule|today|tomorrow|week)\b", msg,
+        diary_read = (not social_calendar) and (
+            ("calendar" in msg and bool(re.search(
+                r"\b(check|show|tell|what|status|connected|connection|free|busy|"
+                r"available|agenda|schedule|today|tomorrow|week)\b", msg)))
+            or bool(re.search(
+                r"\b(kal ka plan|aaj ka plan|parso ka plan|tomorrow'?s plan|today'?s plan|"
+                r"day after tomorrow'?s plan|"
+                r"plan (?:my|the) day|din ka (?:plan|schedule)|plan tomorrow|"
+                r"aaj ka din|"
+                r"(?:free|available) (?:slots?|windows?|times?)|"
+                r"slots? (?:dikh|nikal|find|show)|"
+                r"free window|free slot|free (?:hai|tha|hoga)|"
+                r"window free)\b",
+                msg))
+        )
+        founder_horizon_plan = (not social_calendar) and bool(re.search(
+            r"\b(90[\s-]*days?|90[\s-]*din|quarter|q[1-4]|3[\s-]*months?)\b"
+            r".{0,48}\b(focus\s+)?plan\b"
+            r"|\bfocus plan\b.{0,24}\b(90[\s-]*days?|90[\s-]*din|quarter)\b"
+            r"|\bmere liye\b.{0,48}\b(90[\s-]*din|90[\s-]*days?)\b.{0,24}\bplan\b",
+            msg,
+        )) and not bool(re.search(
+            r"\b(ads?|campaigns?|paid[\s-]*social|google ads|go[\s-]*to[\s-]*market|"
+            r"\bgtm\b|launch program)\b",
+            msg,
+        ))
+        timed_reminder = bool(re.search(
+            r"\bremind(?:er)?(?:\s+me|\s+kar|\s+do|\s+dena)\b"
+            r"|\byaad (?:dila|kar)\b",
+            msg,
+        ))
+        protect_focus = is_protect_focus(msg)
+        condition_watch = bool(re.search(
+            r"\bwatch(?:es)?\b.{0,48}\b(laga|lagao|karo|rakho|set|create|cancel|list|"
+            r"dikhao|dikh(?:a|ao)?)\b"
+            r"|\b(set|create|save|cancel|list)\b.{0,24}\bwatch(?:es)?\b"
+            r"|\b(saved |meri (?:saved )?)watches?\b"
+            r"|\btell me when\b"
+            r"|\bnotify me (?:when|if)\b"
+            r"|\balert me (?:when|if)\b"
+            r"|\bho jaye to (?:mujhe )?bata"
+            r"|\bjab .{0,80}(?:ho jaye|ho jaaye).{0,24}bata",
+            msg,
         ))
         # A safety instruction is not write intent.  "Check who is waiting; do not
         # send anything" is the strongest possible request for a read, but the old
@@ -2069,12 +2143,24 @@ class IntentRouter:
             r"\b(write|draft|send|reply\s+to|answer\s+them)\b",
             positive_action_text,
         ))
-        if not (diary_read or unanswered_read):
+        if not (diary_read or unanswered_read or founder_horizon_plan
+                or timed_reminder or protect_focus or condition_watch):
             return decision
+        if founder_horizon_plan:
+            reason = "Alex writes the founder's own focus plan"
+        elif condition_watch:
+            reason = "Alex owns public-web watches"
+        elif protect_focus:
+            reason = "Alex reserves the founder's focus time"
+        elif timed_reminder:
+            reason = "Alex owns timed founder reminders"
+        elif diary_read:
+            reason = "Alex reads the founder's diary"
+        else:
+            reason = "Alex reads the cross-company unanswered queue"
         return RouteDecision(
             action="chat", source=decision.source,
-            reason=("Alex reads the founder's diary" if diary_read
-                    else "Alex reads the cross-company unanswered queue"),
+            reason=reason,
             needs_tools=True,
         )
 
@@ -2241,6 +2327,9 @@ class IntentRouter:
             return decision
         if self._is_hire_or_job_listing(message) or self._is_quinn_ops(message):
             return decision
+        held = self._settle_alex_workspace_reads(message, decision)
+        if held is not decision:
+            return held
         if decision.action not in ("chat", "delegate", "propose_workflow", "ask_owner"):
             return decision
         if decision.action == "chat" and _chat_verdict_is_safe_to_cache(message):
@@ -2298,9 +2387,12 @@ class IntentRouter:
                 "paid campaign. Not a research report. Not asking them what to post or which "
                 "competitor to study.\n"
                 "- campaign_plan: they asked for a plan, campaign, launch program, budget, "
-                "or calendar spanning more than one channel over weeks.\n"
+                "or calendar spanning more than one channel over weeks. A founder's own "
+                "90-day focus plan / tomorrow's agenda / personal priorities is NOT this "
+                "- return leave so Alex writes it.\n"
                 "- research: they asked to KNOW / compare / scan / dossier competitors as "
-                "knowledge, not to start showing up.\n"
+                "knowledge, not to start showing up. A request to be told WHEN something "
+                "happens on a public website is a watch, not research - return leave.\n"
                 "- brand_clarity: they asked what we ARE, how we should be positioned, or "
                 "that nobody understands what we build.\n"
                 "- leave: none of the above, or they already named a specific artefact "

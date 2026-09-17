@@ -473,6 +473,9 @@ async def _heartbeat_loop():
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     task = asyncio.create_task(_heartbeat_loop())
+    from app.services.scheduling.assistant_schedules import schedule_loop
+    reminder_task = asyncio.create_task(schedule_loop("reminder"))
+    watch_task = asyncio.create_task(schedule_loop("watch"))
     # Make the active LLM provider unmissable on boot - so a restart visibly confirms
     # which provider is live (e.g. after switching LLM_PROVIDER for speed).
     try:
@@ -485,6 +488,9 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         task.cancel()
+        reminder_task.cancel()
+        watch_task.cancel()
+        await asyncio.gather(reminder_task, watch_task, return_exceptions=True)
         try:
             await task
         except asyncio.CancelledError:

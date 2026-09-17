@@ -274,12 +274,18 @@ def _slide_deck_delivered(actions: list) -> bool:
     return False
 
 
+def _typed_actions(actions: list) -> list:
+    """Drop empty/malformed tool actions so a missing `type` cannot kill the stream."""
+    return [a for a in (actions or []) if isinstance(a, dict) and a.get("type")]
+
+
 def _build_assistant_metadata(
     actions: list,
     integrations,
     company_id: str,
     user_message: str,
 ) -> dict:
+    actions = _typed_actions(actions)
     pending_action = next((a for a in actions if a["type"] in DRAFT_TYPES), None)
     connect_suggestions = _collect_connect_suggestions(actions, integrations, company_id)
     connect_suggestion = connect_suggestions[0] if connect_suggestions else None
@@ -550,6 +556,8 @@ class ChatService:
         agent = CeoAgent(company_id)
         agent._thread_id = session_id
         reply, actions = agent.run(company, groq_history, agent_message)
+
+        actions = _typed_actions(actions)
 
         # 4. Categorise actions
         connect_suggestions = _collect_connect_suggestions(actions, self._integrations, company_id)
@@ -900,15 +908,16 @@ class ChatService:
             )
             agent._thread_id = session_id
             async for event in agent.run_stream(company, groq_history, agent_message):
-                if event.get("type") == "action":
-                    action = event["action"]
+                kind = event.get("type")
+                if kind == "action":
+                    action = event.get("action") or {}
                     if action.get("type") == "connect_tool_suggestion" and is_provider_connected(
                         self._integrations, company_id, action.get("provider", "")
                     ):
                         continue
-                if event["type"] == "token":
-                    full_reply += event["content"]
-                elif event["type"] == "action":
+                if kind == "token":
+                    full_reply += event.get("content") or ""
+                elif kind == "action":
                     actions.append(event["action"])
                 yield event
         finally:

@@ -124,7 +124,8 @@ class HiringSchedulingService:
     def propose_slots(self, company_id: str, *, duration_minutes: int = 45,
                       count: int | None = None,
                       day_from=None, day_to=None, per_day_override: int | None = None,
-                      ignore_working_hours: bool = False, not_before=None) -> dict:
+                      ignore_working_hours: bool = False, not_before=None,
+                      lead_time_minutes: int | None = None) -> dict:
         """Candidate-offerable times, or the reason there are none.
 
         Returns {slots, timezone} or {error, code}. The error is the point: a caller that
@@ -143,7 +144,9 @@ class HiringSchedulingService:
                     "code": "SCHEDULING_NOT_CONFIGURED"}
 
         wanted = count or prefs["options_offered"]
-        start_at = datetime.now(timezone.utc) + timedelta(hours=prefs["lead_time_hours"])
+        lead = (timedelta(hours=prefs["lead_time_hours"]) if lead_time_minutes is None
+                else timedelta(minutes=max(0, lead_time_minutes)))
+        start_at = datetime.now(timezone.utc) + lead
         # A FLOOR ON THE DAY, not just on the results. Generation always began today and
         # stopped once it had enough, so a caller asking for times from a later date got
         # this week's slots and then filtered them all away - which is how "can we do the

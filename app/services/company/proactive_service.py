@@ -69,6 +69,8 @@ def brief_language(company_id: str) -> str:
 
 
 SAFE_TOOLS = {
+    "plan_day",
+    "find_calendar_slots", "check_calendar_window",
     # look
     "get_tasks", "get_approvals", "get_okrs", "get_commitments",
     "task_overview", "team_standup", "search_memory", "recall_conversations",

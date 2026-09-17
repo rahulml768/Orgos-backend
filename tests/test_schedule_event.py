@@ -87,6 +87,9 @@ def test_a_missing_title_or_time_is_refused(monkeypatch):
 def test_a_disconnected_calendar_is_a_fixable_state_not_a_failure(monkeypatch):
     """NOT_CONNECTED is one click away from working, so it comes back labelled as such
     rather than as an apology."""
+    # A connection can disappear after the availability check and before the write.
+    monkeypatch.setattr("app.services.scheduling.availability_service.AvailabilityService.check_window",
+                        lambda *a, **k: {"available": True, "calendar_checked": True})
     class _Svc:
         async def create_meeting(self, *a, **kw):
             return {"error": "Google Calendar is not connected", "code": "NOT_CONNECTED"}

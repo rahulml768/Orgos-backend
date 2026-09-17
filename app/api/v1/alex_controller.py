@@ -25,6 +25,8 @@ log = get_logger(__name__)
 #: any kind added later without a label here, fall back to their raw kind rather than
 #: vanishing - an unlabelled item is a display bug; a missing one is a lost message.
 KIND_LABELS = {
+    "personal_reminder": "Reminder",
+    "watch_alert": "Watch update",
     "daily": "Check-in",
     "proactive_work": "Prepared for you",
     "campaign_alert": "Campaign alert",

@@ -8,7 +8,7 @@ log = get_logger(__name__)
 #: list and in their own screen, but never as the headline "today's briefing" - a queue
 #: reminder standing where the morning check-in should be reads as the check-in not
 #: arriving, which is exactly how it was read.
-_NOT_HEADLINE = {"stale_approval"}
+_NOT_HEADLINE = {"stale_approval", "personal_reminder", "watch_alert"}
 
 
 class BriefingRepository(BaseRepository):

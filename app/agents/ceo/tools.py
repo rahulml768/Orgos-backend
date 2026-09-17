@@ -247,6 +247,41 @@ _HANDLER_TOOLS = [
            "outcome": {"type": "string", "enum": ["accepted", "rejected"]},
            "note": {"type": "string"}},
           ["suggestion_id", "outcome"]),
+    _tool("plan_day", "Build a draft day plan from real open company tasks, recorded working hours and calendar availability. Never books anything. Speak ONLY the returned agenda rows in starts_at order — never add lunch, inbox sweep, standup, or any block that is not a row. kind=free gaps stay unnamed. Label duration estimates and unplaced tasks.",
+          {"date": {"type": "string", "description": "YYYY-MM-DD in the company's timezone"},
+           "estimates": {"type": "object", "description": "Optional real task ID to duration in minutes; omit unknown estimates."}}, ["date"]),
+    _tool("reserve_focus_time", "Reserve a private focus block only when the founder asks to protect time. starts_at is optional: if omitted or that window is busy, pick the next free block THAT SAME WORKING DAY, then the next working day. Never override busy time, never invite attendees. Duration over 480 minutes is refused (do not search slots instead). Quote the returned starts_at as written — it is already in the company timezone. Already booked: do not ask to put it on the calendar.",
+          {"title": {"type": "string"}, "starts_at": {"type": "string", "description": "ISO timestamp with timezone offset; omit to take the next free block"},
+           "repeat": {"type": "string", "enum": ["once", "weekly"], "description": "For weekly focus call this tool ONCE with repeat=weekly, weekday and occurrences. Never generate weekly dates yourself."},
+           "weekday": {"type": "string", "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]},
+           "occurrences": {"type": "integer", "minimum": 1, "maximum": 12, "description": "Number of weekly blocks explicitly requested. Ask if the count is missing."},
+           "duration_minutes": {"type": "integer", "minimum": 15, "maximum": 1440,
+                                "description": "Minutes. Over 480 is refused."}}, ["title", "duration_minutes"]),
+    _tool("personal_reminder", "Create/list/snooze/cancel a durable founder reminder delivered in the in-app briefing feed. Only create when asked. Not a phone or push alarm. Daily/weekly recurrence needs an IANA timezone. Snooze uses a new exact due_at and preserves the original repeat cadence. Cancel by id from list, or by a unique title.",
+          {"action": {"type": "string", "enum": ["create", "list", "snooze", "cancel"]},
+           "offset": {"type": "integer", "minimum": 0, "description": "List pagination offset; use returned next_offset."},
+           "id": {"type": "string"}, "title": {"type": "string"}, "due_at": {"type": "string", "description": "ISO timestamp with timezone offset"},
+           "repeat": {"type": "string", "enum": ["once", "daily", "weekly"]},
+           "timezone": {"type": "string", "description": "IANA timezone for recurring reminders"}}, ["action"]),
+    _tool("watch_condition", "Create/list/cancel a saved public-web watch only when the founder asks. Periodically research a condition against one named public source domain; notify in-app when evidence first establishes it is met. Not a real-time price feed. Requires an expiry, explicit condition and query. Never promise instant or guaranteed detection.",
+          {"action": {"type": "string", "enum": ["create", "list", "cancel"]}, "id": {"type": "string"},
+           "offset": {"type": "integer", "minimum": 0, "description": "List pagination offset; use returned next_offset."},
+           "title": {"type": "string"}, "query": {"type": "string"}, "condition": {"type": "string"},
+           "source_domain": {"type": "string"}, "expires_at": {"type": "string", "description": "ISO timestamp with timezone offset within 90 days"},
+           "interval_hours": {"type": "integer", "minimum": 6, "maximum": 168}}, ["action"]),
+    _tool("find_calendar_slots",
+          "Read free meeting or deep-work slots without sending mail or booking. Uses the recorded working week and live calendar. If calendar_checked is false, describe slots as tentative. Constrain with earliest/latest (company timezone). A YYYY-MM-DD `date` is one company day (same as earliest=latest=that date). 'Next 2 hours tomorrow morning' means the first two WORKING hours of that morning, not 00:00-02:00.",
+          {"duration_minutes": {"type": "integer", "minimum": 15, "maximum": 1440,
+                                "description": "Minutes. Over 480 is refused — do not silently search a shorter block."},
+           "count": {"type": "integer", "minimum": 1, "maximum": 10},
+           "date": {"type": "string", "description": "YYYY-MM-DD in the company timezone; one full working day when earliest/latest are omitted"},
+           "earliest": {"type": "string", "description": "ISO date or timestamp with timezone offset"},
+           "latest": {"type": "string", "description": "ISO date or timestamp with timezone offset"}}),
+    _tool("check_calendar_window",
+          "Check whether an exact meeting or focus interval overlaps busy time. Read-only; no invitations or changes. An available=null result means the calendar could not be fully checked. Use free slots to suggest alternatives if occupied.",
+          {"starts_at": {"type": "string", "description": "ISO timestamp with timezone offset"},
+           "ends_at": {"type": "string", "description": "ISO timestamp with timezone offset"}},
+          ["starts_at", "ends_at"]),
     _tool("schedule_event",
           "Put a real meeting on the founder's connected Google Calendar. Use when a "
           "meeting has actually been arranged - you just sent or drafted something "
@@ -263,6 +298,7 @@ _HANDLER_TOOLS = [
            "description": {"type": "string"},
            "attendees": {"type": "array", "items": {"type": "string"},
                          "description": "Email addresses. Sends them a calendar invite."},
+           "availability_confirmed": {"type": "boolean", "description": "Only after the founder explicitly accepts a reported conflict or unverified availability. Separate from confirming unusual hours. Never self-confirm after a refusal."},
            "confirmed": {"type": "boolean",
                          "description": "Only after the founder confirmed something odd "
                                         "this tool flagged - a time in the past, one "
@@ -504,6 +540,7 @@ _FAMILY_MEMBERS = {
     "create_objective", "update_key_result", "create_task", "update_task_status",
     "measure_goal",
     "schedule_event", "propose_meeting", "calendar_connection",
+    "find_calendar_slots", "check_calendar_window",
     "check_integration", "suggest_connect_tool", "prepare_tool_action",
     "deep_research", "growth_insight", "forecast", "scan_opportunities",
     "get_brand_strategy", "set_search_profile", "show_org_chart",
@@ -513,6 +550,9 @@ _FAMILY_MEMBERS = {
 _FAMILY_TOOLS = [
     _family("calendar",
             "The founder's diary. `kind` says which part:\n"
+            "  slots - find free meeting or focus time without contacting anyone. "
+            "Pass earliest/latest (company TZ). A YYYY-MM-DD date is that one day.\n"
+            "  check - check an exact starts_at/ends_at interval for conflicts; never books.\n"
             "  connection - is Google Calendar connected, whose account, last sync; "
             "action='sync' reconciles now. Connecting needs the founder themselves.\n"
             "  schedule   - put a meeting that is ALREADY AGREED on the calendar. Needs a "
@@ -526,7 +566,8 @@ _FAMILY_TOOLS = [
             "one part of the job that is ours: the free times come from their own diary.",
             "kind",
             {"connection": "calendar_connection", "schedule": "schedule_event",
-             "propose": "propose_meeting"}),
+             "propose": "propose_meeting", "slots": "find_calendar_slots",
+             "check": "check_calendar_window"}),
     _family("integration",
             "The company's connected tools. `kind` says which part:\n"
             "  check   - is a provider connected? Fallback only; the list is already in "

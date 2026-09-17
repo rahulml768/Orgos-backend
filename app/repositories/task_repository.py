@@ -37,6 +37,17 @@ def _annotate(row: dict) -> dict:
 
 class TaskRepository(BaseRepository):
 
+    def planning_tasks(self, company_id: str) -> list:
+        rows = []
+        for offset in range(0, 10000, 500):
+            page = (self._db.table("tasks").select("id,title,priority,due_date,assigned_to,status")
+                    .eq("company_id", company_id).in_("status", list(_OPEN_STATUSES))
+                    .order("due_date").order("id").range(offset, offset + 499).execute()).data or []
+            rows.extend(page)
+            if len(page) < 500:
+                return rows
+        raise ValueError("More than 10,000 open tasks; narrow the backlog before planning a day.")
+
     def __init__(self):
         super().__init__("tasks")
 

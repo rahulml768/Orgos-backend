@@ -837,7 +837,7 @@ class SchedulingMixin:
         # AFTER a refusal in that same turn cannot be theirs. A first call that already
         # carries confirmed=true is untouched: that one came from something they actually
         # said, and refusing it would cost a round trip for no reason.
-        if bool(args.get("confirmed")) and getattr(self, "_sanity_refused_turn", False):
+        if (args.get("confirmed") or args.get("availability_confirmed")) and getattr(self, "_sanity_refused_turn", False):
             return ({"error": "Nothing has been created. You were asked to check this with "
                               "them and they have not answered yet - their answer is the "
                               "only thing `confirmed` can mean.",
@@ -859,6 +859,24 @@ class SchedulingMixin:
                     {"type": "event_needs_confirmation", "reason": problem})
 
         from app.services.scheduling.google_calendar_sync_service import GoogleCalendarSyncService
+        from app.services.scheduling.availability_service import AvailabilityService, _parse
+        from datetime import timedelta
+        when = _parse(starts_at)
+        if not when or not 15 <= duration <= 480:
+            return ({"error": "Use a valid timestamp and duration of 15-480 minutes."},
+                    {"type": "error", "tool": "schedule_event",
+                     "message": "Use a valid timestamp and duration of 15-480 minutes."})
+        availability = AvailabilityService().check_window(
+            self.company_id, starts_at=starts_at,
+            ends_at=(when + timedelta(minutes=duration)).isoformat())
+        if availability.get("error"):
+            return availability, {}
+        if availability.get("available") is not True and not args.get("availability_confirmed"):
+            self._sanity_refused_turn = True
+            return {"needs_confirmation": True, "availability": availability,
+                    "instruction": "Nothing booked. Time is occupied or availability could not be verified. "
+                                   "Offer alternatives or ask the founder before booking anyway. "
+                                   "Only after their answer set availability_confirmed=true on a later turn."}, {}
         try:
             created = asyncio.run(GoogleCalendarSyncService().create_meeting(
                 self.company_id, title=title, starts_at=starts_at,
@@ -887,6 +905,242 @@ class SchedulingMixin:
             {"type": "event_scheduled", "title": title, "starts_at": starts_at,
              "invited": len(attendees), "link": created.get("htmlLink")},
         )
+
+    def _reserve_focus_time(self, args: dict) -> tuple[dict, dict]:
+        message = getattr(self, "_current_user_message", "") or ""
+        if args.get("repeat") == "weekly":
+            return self._reserve_weekly_focus(args)
+        if re.search(r"\b(weekly|weeks|every\s+(?:monday|tuesday|wednesday|thursday|friday)|har\s+(?:monday|tuesday|wednesday|thursday|friday|hafte))\b", message, re.I):
+            return {"error": "This request is weekly. Call reserve_focus_time once with repeat='weekly', weekday and occurrences. Do not book individual guessed dates."}, {}
+        from datetime import datetime, timedelta, timezone
+        from app.services.scheduling.availability_service import (
+            AvailabilityService, _parse, too_long_block, effective_block_minutes,
+            focus_anchor, _EVENING,
+        )
+
+        minutes = effective_block_minutes(
+            args, getattr(self, "_current_user_message", "") or "")
+        cap = too_long_block(minutes)
+        if cap:
+            return cap, {"type": "error", "tool": "reserve_focus_time", "message": cap["error"]}
+        start = _parse(args.get("starts_at"))
+        if start and start < datetime.now(timezone.utc):
+            return ({"error": "Focus time cannot be reserved in the past."},
+                    {"type": "error", "tool": "reserve_focus_time",
+                     "message": "Focus time cannot be reserved in the past."})
+        service = AvailabilityService()
+        prefs = {}
+        try:
+            prefs = service._prefs.get(self.company_id) or {}
+        except Exception:
+            prefs = {}
+        message = getattr(self, "_current_user_message", "") or ""
+        anchor = focus_anchor(message, prefs)
+        if anchor:
+            start = _parse(anchor)
+            args = {**args, "starts_at": anchor}
+        original = args.get("starts_at")
+        moved = False
+        if start:
+            checked = service.check_window(
+                self.company_id, starts_at=args["starts_at"],
+                ends_at=(start + timedelta(minutes=minutes)).isoformat())
+        else:
+            checked = {"available": False}
+        if checked.get("available") is not True:
+            nxt = service.next_free_block(
+                self.company_id, duration_minutes=minutes, after=args.get("starts_at"))
+            slot = (nxt.get("slots") or [None])[0]
+            if not slot:
+                return ({"error": "Focus time was not reserved; no free block of that length is open.",
+                         "availability": checked, "slots": nxt},
+                        {"type": "error", "tool": "reserve_focus_time",
+                         "message": nxt.get("error") or "Focus time was not reserved; no free block of that length is open."})
+            start = _parse(slot)
+            args = {**args, "starts_at": slot}
+            moved = bool(original)
+            if _EVENING.search(message) and original:
+                try:
+                    from zoneinfo import ZoneInfo
+                    zone = ZoneInfo(prefs.get("timezone") or "UTC")
+                    if (_parse(original).astimezone(zone).date()
+                            != start.astimezone(zone).date()):
+                        return ({"error": "No evening block of that length is free that day.",
+                                 "code": "NO_SLOTS"},
+                                {"type": "error", "tool": "reserve_focus_time",
+                                 "message": "No evening block of that length is free that day."})
+                except Exception:
+                    pass
+            checked = service.check_window(
+                self.company_id, starts_at=slot,
+                ends_at=(start + timedelta(minutes=minutes)).isoformat())
+            if checked.get("available") is not True:
+                return ({"error": "Focus time was not reserved; choose a verified free slot.",
+                         "availability": checked},
+                        {"type": "error", "tool": "reserve_focus_time",
+                         "message": "Focus time was not reserved; choose a verified free slot."})
+        booked, action = self._schedule_event({
+            "title": args.get("title"), "starts_at": args["starts_at"],
+            "duration_minutes": minutes, "attendees": [],
+            "description": "Protected focus time", "confirmed": False})
+        if isinstance(booked, dict) and not booked.get("error") and not booked.get("needs_confirmation"):
+            local_date = local_time = ""
+            try:
+                from zoneinfo import ZoneInfo
+                zone = ZoneInfo(prefs.get("timezone") or "UTC")
+                when = _parse(booked.get("starts_at"))
+                if when:
+                    local = when.astimezone(zone)
+                    local_date, local_time = local.date().isoformat(), f"{local:%H:%M}"
+            except Exception:
+                pass
+            booked = {**booked, "moved": moved, "requested_start": original,
+                      "local_date": local_date, "local_time": local_time,
+                      "instruction": (
+                          "Already on the calendar at starts_at"
+                          + (f" ({local_date} {local_time} company timezone). "
+                             "Quote that date and clock. Do not call it kal/tomorrow unless "
+                             "local_date is actually tomorrow."
+                             if local_date else " (company timezone clock). Quote that time as written.")
+                          + " Do not ask whether to put it on the calendar. "
+                          + ("Requested start was busy; reserved the next free block the same day if one existed."
+                             if moved else "Reserved the next free working-hours block." if not original
+                             else "Reserved the requested time.")
+                      )}
+            if isinstance(action, dict):
+                action = {**action, "already_booked": True, "starts_at": booked.get("starts_at"),
+                          "local_date": local_date or None}
+        return booked, action
+
+    def _reserve_weekly_focus(self, args: dict) -> tuple[dict, dict]:
+        from datetime import datetime, timedelta, time, timezone
+        from zoneinfo import ZoneInfo
+        from app.services.scheduling.availability_service import AvailabilityService, effective_block_minutes, too_long_block, _parse
+        service = AvailabilityService()
+        prefs = service._prefs.get(self.company_id)
+        weekday = str(args.get("weekday", "")).lower()
+        days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        count = args.get("occurrences")
+        if weekday not in days or type(count) is not int or not 1 <= count <= 12:
+            return {"error": "Weekly focus needs weekday and 1-12 occurrences from the founder's request."}, {}
+        if not prefs.get("configured") or days.index(weekday) not in prefs["work_days"]:
+            return {"error": "That weekday is outside the recorded working week, or scheduling is not configured."}, {}
+        minutes = effective_block_minutes(args, getattr(self, "_current_user_message", "") or "")
+        if too_long_block(minutes):
+            return too_long_block(minutes), {}
+        zone = ZoneInfo(prefs["timezone"])
+        now = datetime.now(timezone.utc).astimezone(zone)
+        first = now.date() + timedelta(days=(days.index(weekday) - now.weekday()) % 7)
+        explicit = _parse(args.get("starts_at"))
+        if args.get("starts_at") and not explicit:
+            return {"error": "Invalid first occurrence timestamp."}, {}
+        if explicit:
+            explicit = explicit.astimezone(zone)
+            if explicit <= now or explicit.weekday() != days.index(weekday):
+                return {"error": "The first occurrence must be future and on the requested weekday."}, {}
+            first = explicit.date()
+        planned = []
+        for index in range(count):
+            day = first + timedelta(days=index * 7)
+            start = datetime.combine(day, time.fromisoformat(prefs["work_start"]), zone)
+            end = datetime.combine(day, time.fromisoformat(prefs["work_end"]), zone)
+            if explicit:
+                start = datetime.combine(day, explicit.time().replace(tzinfo=None), zone)
+                check = service.check_window(self.company_id, starts_at=start.isoformat(),
+                    ends_at=(start + timedelta(minutes=minutes)).isoformat())
+                if check.get("available") is not True:
+                    return {"error": "A weekly occurrence is occupied or unverified. Nothing booked.",
+                            "date": str(day), "availability": check}, {}
+                slot = start.isoformat()
+            else:
+                start = max(start, now + timedelta(minutes=1))
+                if start >= end:
+                    return {"error": "No working time remains on the first requested day; choose a later first date."}, {}
+                found = service.open_slots(self.company_id, duration_minutes=minutes, count=1,
+                    earliest=start.isoformat(), latest=end.isoformat(), lead_time_minutes=0)
+                if not found.get("calendar_checked") or not found.get("slots"):
+                    return {"error": "No verified free slot on a requested weekly date. Nothing booked.",
+                            "date": str(day), "availability": found}, {}
+                slot = _parse(found["slots"][0]).astimezone(zone).isoformat()
+            planned.append(slot)
+        booked = []
+        for slot in planned:
+            result, _ = self._schedule_event({"title": args.get("title"), "starts_at": slot,
+                "duration_minutes": minutes, "attendees": [], "description": "Weekly protected focus time"})
+            if not result.get("success"):
+                return {"error": "Weekly booking stopped. Report only the occurrences actually booked.",
+                        "booked": booked, "failure": result, "remaining": planned[len(booked):]}, {}
+            booked.append(result)
+        return {"success": True, "repeat": "weekly", "weekday": weekday, "booked": booked,
+                "occurrences": len(booked), "duration_minutes": minutes,
+                "instruction": "All listed occurrences are already booked. Quote their exact local dates and times; do not invent further occurrences."}, {
+                    "type": "focus_series_reserved", "occurrences": len(booked)}
+
+    def _calendar_availability(self, name: str, args: dict) -> tuple[dict, dict]:
+        from app.services.scheduling.availability_service import AvailabilityService, _parse
+
+        service = AvailabilityService()
+        if name == "check_calendar_window":
+            result = service.check_window(self.company_id, starts_at=args.get("starts_at"),
+                                          ends_at=args.get("ends_at"))
+        else:
+            args = dict(args)
+            day = str(args.get("date") or "").strip()
+            message = getattr(self, "_current_user_message", "") or ""
+            prefs = {}
+            try:
+                prefs = service._prefs.get(self.company_id) or {}
+            except Exception:
+                prefs = {}
+            from app.services.scheduling.availability_service import spoken_calendar_day
+            named = spoken_calendar_day(message, prefs)
+            # A named weekday IS the window. Without this, Sunday omitted `date` and
+            # the horizon search returned NO_SLOTS instead of outside the working week.
+            if named:
+                args["earliest"] = args["latest"] = named
+            elif len(day) == 10 and not args.get("earliest") and not args.get("latest"):
+                args["earliest"] = args["latest"] = day
+            from app.services.scheduling.availability_service import (
+                too_long_block, effective_block_minutes,
+            )
+            duration = effective_block_minutes(
+                args, getattr(self, "_current_user_message", "") or "")
+            if duration <= 0:
+                duration = 30
+            cap = too_long_block(duration)
+            if cap:
+                return cap, {"type": "error", "tool": name, "message": cap["error"]}
+            try:
+                count = int(args.get("count", 3))
+                if not 1 <= count <= 10:
+                    raise ValueError
+                for key in ("earliest", "latest"):
+                    if args.get(key) and not _parse(args[key]):
+                        raise ValueError
+                if (args.get("earliest") and args.get("latest")
+                        and _parse(args["latest"]) < _parse(args["earliest"])):
+                    raise ValueError
+            except (ValueError, TypeError):
+                return ({"error": "Use valid ISO dates, duration 15-480 minutes and count 1-10.",
+                         "code": "INVALID_WINDOW"},
+                        {"type": "error", "tool": name,
+                         "message": "Use valid ISO dates, duration 15-480 minutes and count 1-10."})
+            result = service.open_slots(self.company_id, duration_minutes=duration, count=count,
+                                        earliest=args.get("earliest"), latest=args.get("latest"),
+                                        lead_time_minutes=0)
+            if not result.get("error"):
+                result["instruction"] = (
+                    (result.get("instruction") or "") + " No booking or email was made. "
+                    "Slots are tentative unless calendar_checked is true."
+                ).strip()
+        if result.get("error"):
+            return result, {"type": "error", "tool": name, "message": result["error"]}
+        kind = "check" if name == "check_calendar_window" else "slots"
+        return result, {"type": "calendar_availability", "kind": kind,
+                        "calendar_checked": result.get("calendar_checked"),
+                        "available": result.get("available"),
+                        "past": result.get("past"),
+                        "conflicts": len(result.get("conflicts") or [])}
 
     def _calendar_connection(self, args: dict) -> tuple[dict, dict]:
         """Read, sync or disconnect the workspace's Google Calendar.

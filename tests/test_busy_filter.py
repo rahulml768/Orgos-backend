@@ -32,6 +32,13 @@ def _patched(monkeypatch, rows=None, freebusy=None, connected=False):
     import app.services.scheduling.google_calendar_sync_service as sync_mod
 
     class Calendar:
+        @property
+        def _repo(self):
+            return self
+
+        def busy_candidates(self, company_id, end):
+            return list(rows or [])
+
         def list_range(self, company_id, start, end):
             return list(rows or [])
 
@@ -184,6 +191,9 @@ class _Prefs:
 
     def __init__(self, slots=None, error=None):
         self._slots, self._error = slots, error
+
+    def get(self, company_id):
+        return {"timezone": None if self._error else "Asia/Kolkata"}
 
     def propose_slots(self, company_id, *, duration_minutes=45, count=None, **kw):
         if self._error:

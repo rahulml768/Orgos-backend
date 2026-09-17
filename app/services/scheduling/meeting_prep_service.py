@@ -107,6 +107,8 @@ _PREP_PROMPT = (
 
 
 _FOLLOWUP_SYSTEM = (
+    "Write this scheduled follow-up in English. Meeting titles, quoted messages and "
+    "remembered chat preferences do not change its language. Preserve proper names. "
     "You are Alex, Chief of Staff. A meeting your founder had has just finished and you are "
     "sending the short nudge that turns it into follow-through.\n\n"
     "YOU WERE NOT IN THE ROOM. You have no notes, no transcript, no recording - you know "
@@ -388,8 +390,9 @@ class MeetingPrepService:
 
     def _review(self, company: dict, prompt: str) -> tuple[str, list]:
         from app.agents.ceo.agent import CeoAgent
-        from app.services.company.proactive_service import SAFE_TOOLS
+        from app.services.company.proactive_service import SAFE_TOOLS, brief_language
         agent = CeoAgent(company["id"])
+        agent._response_contract = brief_language(company["id"])
         # Read / research / internal-record only - identical to the daily pass. An
         # unsupervised run must not be able to email an attendee about the meeting it is
         # preparing for, however sensible that looks from inside the prompt.

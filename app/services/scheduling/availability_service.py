@@ -25,7 +25,8 @@ problem outward to three places that do not otherwise have it.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import re
+from datetime import datetime, timedelta, time, timezone
 
 from app.core.logger import get_logger
 
@@ -70,6 +71,151 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _iso_in(dt: datetime, zone) -> str:
+    """Clock time in the company's zone, with that offset on the string.
+
+    UTC `04:30Z` is 10:00 in Asia/Kolkata. Quoting the UTC clock as IST is how a
+    morning focus block was read back as 4:30am.
+    """
+    return dt.astimezone(zone).isoformat()
+
+
+MAX_BLOCK_MINUTES = 480
+
+
+def too_long_block(minutes) -> dict | None:
+    try:
+        minutes = int(minutes)
+    except (TypeError, ValueError):
+        return {"error": "Duration must be 15-480 minutes.", "code": "INVALID_WINDOW"}
+    if minutes > MAX_BLOCK_MINUTES:
+        return {"error": f"Blocks cannot exceed 8 hours ({MAX_BLOCK_MINUTES} minutes). "
+                         "Split or shorten the request.",
+                "code": "TOO_LONG", "max_minutes": MAX_BLOCK_MINUTES}
+    if minutes < 15:
+        return {"error": "Duration must be 15-480 minutes.", "code": "INVALID_WINDOW"}
+    return None
+
+
+_SPOKEN_HOURS = re.compile(r"\b(\d{1,2})\s*(?:hours?|hrs?|h|ghante)\b", re.I)
+
+
+def spoken_block_minutes(message: str) -> int | None:
+    """The longest hour-block the founder named, so a 12h ask cannot hide as 480."""
+    found = []
+    for match in _SPOKEN_HOURS.finditer(message or ""):
+        hours = int(match.group(1))
+        if 1 <= hours <= 24:
+            found.append(hours * 60)
+    return max(found) if found else None
+
+
+def effective_block_minutes(args, message="") -> int:
+    try:
+        given = int((args or {}).get("duration_minutes") or 0)
+    except (TypeError, ValueError):
+        given = 0
+    return max(given, spoken_block_minutes(message) or 0)
+
+
+_CLOCK = re.compile(
+    r"\b\d{1,2}\s*[:.]\s*\d{2}\b"
+    r"|\b\d{1,2}\s*(?:am|pm)\b"
+    r"|\b\d{1,2}\s*baje\b",
+    re.I,
+)
+_MORNING = re.compile(r"\b(subah|morning)\b", re.I)
+_EVENING = re.compile(r"\b(shaam|evening|saanjh)\b", re.I)
+_TOMORROW = re.compile(r"\b(kal|tomorrow)\b", re.I)
+_TODAY = re.compile(r"\b(aaj|today)\b", re.I)
+
+
+def focus_anchor(message: str, prefs: dict, now=None) -> str | None:
+    """Working-hours start for 'kal'/'subah' when they did not name a clock time.
+
+    The model otherwise invents 04:30 as 'morning'. That is not this company's morning.
+    """
+    msg = message or ""
+    if _CLOCK.search(msg):
+        return None
+    if not (_MORNING.search(msg) or _TOMORROW.search(msg) or _TODAY.search(msg)):
+        return None
+    tz_name = (prefs or {}).get("timezone")
+    if not tz_name:
+        return None
+    from zoneinfo import ZoneInfo
+    try:
+        zone = ZoneInfo(tz_name)
+    except Exception:
+        return None
+    work_start = time.fromisoformat(str(prefs.get("work_start") or "10:00")[:5])
+    work_end = time.fromisoformat(str(prefs.get("work_end") or "18:00")[:5])
+    if _EVENING.search(msg):
+        hour = max(work_start.hour, work_end.hour - 2)
+        work_start = time(hour, 0)
+    work_days = prefs.get("work_days") or [0, 1, 2, 3, 4]
+    local = (now or datetime.now(timezone.utc)).astimezone(zone)
+    day = local.date() + timedelta(days=1) if _TOMORROW.search(msg) else local.date()
+    for _ in range(8):
+        point = datetime.combine(day, work_start, zone)
+        if point.weekday() in work_days:
+            if not _TOMORROW.search(msg) and point <= local:
+                day += timedelta(days=1)
+                continue
+            return point.isoformat()
+        day += timedelta(days=1)
+    return None
+
+
+_WEEKDAY_NAME = (
+    (re.compile(r"\b(sunday|ravivaar|ravivar|raviwar|etwar|itvaar|itvar)\b", re.I), 6),
+    (re.compile(r"\b(saturday|shanivaar|shanivar)\b", re.I), 5),
+    (re.compile(r"\b(friday|shukravaar|shukravar|shukrawar)\b", re.I), 4),
+    (re.compile(r"\b(thursday|guruvaar|guruvar|virvaar)\b", re.I), 3),
+    (re.compile(r"\b(wednesday|budhvaar|budhvar)\b", re.I), 2),
+    (re.compile(r"\b(tuesday|mangalvaar|mangalvar)\b", re.I), 1),
+    (re.compile(r"\b(monday|somvaar|somvar)\b", re.I), 0),
+)
+_WEEKEND = re.compile(r"\bweekend\b|\bhafta ke end\b", re.I)
+_PARSO = re.compile(r"\bparso\b|day after tomorrow", re.I)
+
+
+def spoken_calendar_day(message: str, prefs: dict | None = None, now=None) -> str | None:
+    """The company-local YYYY-MM-DD named in the message (Sunday, kal, parso, …).
+
+    Slot search used to walk the working-week horizon when the model omitted `date`,
+    so 'is Sunday ko slot' came back as NO_SLOTS instead of outside the working week.
+    """
+    tz_name = (prefs or {}).get("timezone") or "UTC"
+    from zoneinfo import ZoneInfo
+    try:
+        zone = ZoneInfo(tz_name)
+    except Exception:
+        zone = timezone.utc
+    local = (now or datetime.now(timezone.utc)).astimezone(zone)
+    today = local.date()
+    msg = message or ""
+    iso = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", msg)
+    if iso:
+        return iso.group(1)
+    for pattern, weekday in _WEEKDAY_NAME:
+        if pattern.search(msg):
+            delta = (weekday - today.weekday()) % 7
+            return (today + timedelta(days=delta)).isoformat()
+    if _WEEKEND.search(msg):
+        for add in range(8):
+            candidate = today + timedelta(days=add)
+            if candidate.weekday() in {5, 6}:
+                return candidate.isoformat()
+    if _PARSO.search(msg):
+        return (today + timedelta(days=2)).isoformat()
+    if _TOMORROW.search(msg):
+        return (today + timedelta(days=1)).isoformat()
+    if _TODAY.search(msg):
+        return today.isoformat()
+    return None
+
+
 def _time_of(when):
     """The clock time from a timestamp, or None when it carries only a date.
 
@@ -88,12 +234,53 @@ class AvailabilityService:
 
         self._prefs = prefs or HiringSchedulingService()
 
+    def check_window(self, company_id: str, *, starts_at: str, ends_at: str) -> dict:
+        """Check an exact interval without booking or contacting anyone."""
+        start, end = _parse(starts_at), _parse(ends_at)
+        # A guessed UTC offset is unsafe for an exact conflict check.
+        try:
+            explicit_zone = all(datetime.fromisoformat(str(value).replace("Z", "+00:00")).tzinfo
+                                for value in (starts_at, ends_at))
+        except (TypeError, ValueError):
+            explicit_zone = False
+        if not start or not end or not explicit_zone or end <= start:
+            return {"error": "Provide starts_at and ends_at with timezone offsets; end must follow start.",
+                    "code": "INVALID_WINDOW"}
+        if end - start > timedelta(days=7):
+            return {"error": "Check at most seven days at a time.", "code": "INVALID_WINDOW"}
+        tz_name = None
+        try:
+            tz_name = (self._prefs.get(company_id) or {}).get("timezone")
+        except Exception:
+            tz_name = None
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(tz_name) if tz_name else timezone.utc
+        except Exception:
+            zone = timezone.utc
+        blocks, partial = self.busy_blocks(company_id, start, end, timedelta(minutes=30))
+        conflicts = [{"starts_at": _iso_in(a, zone), "ends_at": _iso_in(b, zone)}
+                     for a, b in sorted(set(blocks)) if start < b and a < end]
+        past = start < datetime.now(timezone.utc)
+        return {"starts_at": _iso_in(start, zone), "ends_at": _iso_in(end, zone),
+                "timezone": tz_name or "UTC",
+                "conflicts": conflicts, "calendar_checked": not partial,
+                "available": False if conflicts else (None if partial else True),
+                "past": past,
+                "instruction": (
+                    "This window is already in the past; say so. "
+                    if past else "") + (
+                    "No booking was made. Incomplete calendar data cannot confirm availability."
+                    if partial else "No booking was made. Name only the returned conflict times."
+                )}
+
     # ── Times we can offer ───────────────────────────────────────────────────
 
     def open_slots(self, company_id: str, *, duration_minutes: int = 30,
                    count: int = 3, earliest: str | None = None,
                    latest: str | None = None,
-                   allow_outside_hours: bool = False) -> dict:
+                   allow_outside_hours: bool = False,
+                   lead_time_minutes: int | None = None) -> dict:
         """Real free times, or the reason there are none.
 
         Returns {slots, timezone, calendar_checked} or {error, code}. The error codes are
@@ -119,6 +306,10 @@ class AvailabilityService:
         FIRST regardless: the hours stay the preference, and going outside them is what
         happens when the founder asked for something that does not fit inside.
         """
+        cap = too_long_block(duration_minutes)
+        if cap:
+            return cap
+        duration_minutes = int(duration_minutes)
         wanted = max(1, int(count or 1))
         generate = min(MAX_GENERATED, wanted * OVERSAMPLE)
 
@@ -127,11 +318,50 @@ class AvailabilityService:
         # afternoon request removed everything, on a diary that was completely free after
         # lunch. Passing the times in makes the generator look where the caller is asking.
         after, before = _parse(earliest), _parse(latest)
-        same_day = bool(after and before and after.date() == before.date())
+        from zoneinfo import ZoneInfo
+        prefs = self._prefs.get(company_id)
+        if not prefs.get("timezone"):
+            return {"error": "Record a working timezone first.", "code": "SCHEDULING_NOT_CONFIGURED"}
+        try:
+            zone = ZoneInfo(prefs["timezone"])
+        except (ValueError, KeyError):
+            return {"error": "The recorded timezone cannot be resolved.", "code": "SCHEDULING_NOT_CONFIGURED"}
+        # Bare dates refer to the company's day, not midnight UTC.
+        if earliest and len(str(earliest)) == 10:
+            after = datetime.fromisoformat(earliest).replace(tzinfo=zone)
+        if latest and len(str(latest)) == 10:
+            before = datetime.fromisoformat(latest).replace(tzinfo=zone) + timedelta(days=1)
+        local_after = after.astimezone(zone) if after else None
+        local_before = before.astimezone(zone) if before else None
+        if before and before < datetime.now(timezone.utc):
+            return {"error": "That window is already in the past. Use calendar(kind=check) "
+                             "with starts_at/ends_at for a historical interval; slots only look forward.",
+                    "code": "PAST_WINDOW"}
+        # "Tomorrow morning" often arrives as 04:30 or 08:00, which is before this
+        # company opens. That is the first working hours, not the small hours.
+        work_start = time.fromisoformat(str(prefs.get("work_start") or "10:00")[:5])
+        if local_after and local_after.time() < work_start:
+            span = timedelta(minutes=duration_minutes)
+            if local_before and local_before.date() == local_after.date():
+                span = max(local_before - local_after, span)
+            local_after = local_after.replace(
+                hour=work_start.hour, minute=work_start.minute, second=0, microsecond=0)
+            if (not local_before
+                    or local_before.date() != local_after.date()
+                    or local_before < local_after + timedelta(minutes=duration_minutes)):
+                local_before = local_after + span
+            after, before = local_after, local_before
+        same_day = bool(local_after and local_before and
+                        local_after.date() == (local_before - timedelta(microseconds=1)).date())
+        work_days = prefs.get("work_days") or [0, 1, 2, 3, 4]
+        if same_day and local_after.weekday() not in work_days:
+            return {"error": "That date is outside your recorded working week.",
+                    "code": "OUTSIDE_WEEK"}
         proposed = self._prefs.propose_slots(
             company_id, duration_minutes=duration_minutes, count=generate,
-            day_from=after.timetz().replace(tzinfo=None) if after and (after.hour or after.minute) else None,
-            day_to=before.timetz().replace(tzinfo=None) if before and (before.hour or before.minute) else None,
+            lead_time_minutes=lead_time_minutes,
+            day_from=local_after.time() if local_after and local_before and local_after.date() == local_before.date() else None,
+            day_to=local_before.time() if local_after and local_before and local_after.date() == local_before.date() else None,
             # The date half of `earliest`, which until now only narrowed the results.
             not_before=after,
             # One day means spreading across days has nothing to spread over; the variety
@@ -144,6 +374,13 @@ class AvailabilityService:
         # from a diary that was empty all evening.
         if proposed.get("error") and not (
                 allow_outside_hours and proposed.get("code") == "NO_SLOTS"):
+            if proposed.get("code") == "NO_SLOTS" and after:
+                proposed["searched_from"] = _iso_in(after, zone)
+                if before:
+                    proposed["searched_until"] = _iso_in(before, zone)
+                proposed["instruction"] = (
+                    "Nothing free in searched_from–searched_until (company timezone, working hours). "
+                    "Do not quote a clock before work_start.")
             return proposed
 
         times = [t for t in (_parse(s) for s in proposed.get("slots") or []) if t]
@@ -157,9 +394,7 @@ class AvailabilityService:
         if before:
             # Inclusive of the whole day when only a date was given: "tomorrow" means the
             # end of tomorrow, not midnight at the start of it.
-            if before.hour == 0 and before.minute == 0:
-                before += timedelta(days=1)
-            times = [t for t in times if t < before]
+            times = [t for t in times if t + timedelta(minutes=duration_minutes) <= before]
         free, partial = [], False
         if times:
             free, _taken, partial = self.filter_busy(company_id, times, duration_minutes)
@@ -172,14 +407,14 @@ class AvailabilityService:
         if not free and allow_outside_hours and (after or before):
             wide = self._prefs.propose_slots(
                 company_id, duration_minutes=duration_minutes, count=generate,
-                day_from=_time_of(after), day_to=_time_of(before),
+                day_from=_time_of(local_after), day_to=_time_of(local_before),
                 per_day_override=generate if same_day else None,
-                ignore_working_hours=True)
+                ignore_working_hours=True, not_before=after, lead_time_minutes=lead_time_minutes)
             outside = [t for t in (_parse(x) for x in wide.get("slots") or []) if t]
             if after:
                 outside = [t for t in outside if t >= after]
             if before:
-                outside = [t for t in outside if t < before]
+                outside = [t for t in outside if t + timedelta(minutes=duration_minutes) <= before]
             if outside:
                 free, _taken, partial = self.filter_busy(
                     company_id, outside, duration_minutes)
@@ -191,10 +426,69 @@ class AvailabilityService:
             return {"error": "every workable time in the horizon is already booked",
                     "code": "ALL_BUSY"}
 
-        return {"slots": [_iso(t) for t in
+        return {"slots": [_iso_in(t, zone) for t in
                           self._spread(free, wanted, proposed.get("timezone"))],
-                "timezone": proposed.get("timezone"),
-                "calendar_checked": not partial}
+                "timezone": proposed.get("timezone") or prefs.get("timezone"),
+                "calendar_checked": not partial,
+                "instruction": "Quote these starts_at values as written; the clock is already "
+                               "in the company timezone. Do not treat a UTC clock as local."}
+
+    def next_free_block(self, company_id: str, *, duration_minutes: int,
+                        after: str | None = None) -> dict:
+        """Earliest free block of `duration_minutes`, same working day first.
+
+        `open_slots` spreads across days and only generates the opening of each morning,
+        so a busy 10:30 jumped to next week's 10:00 while the same afternoon was free.
+        This walks the rest of today densely, then each following working day.
+        """
+        cap = too_long_block(duration_minutes)
+        if cap:
+            return cap
+        duration_minutes = int(duration_minutes)
+        prefs = self._prefs.get(company_id)
+        if not prefs.get("timezone"):
+            return {"error": "Record a working timezone first.", "code": "SCHEDULING_NOT_CONFIGURED"}
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(prefs["timezone"])
+        except (ValueError, KeyError):
+            return {"error": "The recorded timezone cannot be resolved.", "code": "SCHEDULING_NOT_CONFIGURED"}
+        work_start = time.fromisoformat(str(prefs.get("work_start") or "10:00")[:5])
+        work_end = time.fromisoformat(str(prefs.get("work_end") or "18:00")[:5])
+        work_days = prefs.get("work_days") or [0, 1, 2, 3, 4]
+        start = _parse(after) or datetime.now(timezone.utc)
+        local = start.astimezone(zone)
+        if local.time() < work_start:
+            local = local.replace(hour=work_start.hour, minute=work_start.minute,
+                                  second=0, microsecond=0)
+            start = local
+
+        def search(earliest_dt, latest_dt):
+            return self.open_slots(
+                company_id, duration_minutes=duration_minutes, count=1,
+                earliest=earliest_dt.isoformat(), latest=latest_dt.isoformat(),
+                lead_time_minutes=0)
+
+        if local.weekday() in work_days:
+            closes = local.replace(hour=work_end.hour, minute=work_end.minute,
+                                   second=0, microsecond=0)
+            if start < closes:
+                found = search(start, closes)
+                if found.get("slots"):
+                    return found
+        cursor = (local + timedelta(days=1)).replace(
+            hour=work_start.hour, minute=work_start.minute, second=0, microsecond=0)
+        for _ in range(14):
+            if cursor.weekday() in work_days:
+                closes = cursor.replace(hour=work_end.hour, minute=work_end.minute,
+                                        second=0, microsecond=0)
+                found = search(cursor, closes)
+                if found.get("slots"):
+                    return found
+            cursor = (cursor + timedelta(days=1)).replace(
+                hour=work_start.hour, minute=work_start.minute, second=0, microsecond=0)
+        return {"error": "no free block of that length is open inside the working week",
+                "code": "NO_SLOTS"}
 
     @staticmethod
     def _spread(free: list[datetime], wanted: int, tz_name: str | None) -> list[datetime]:
@@ -308,8 +602,7 @@ class AvailabilityService:
         try:
             from app.services.scheduling.calendar_service import CalendarService
 
-            booked = CalendarService().list_range(company_id, _iso(window_from),
-                                                  _iso(window_to)) or []
+            booked = CalendarService()._repo.busy_candidates(company_id, _iso(window_to))
         except Exception as e:
             # An unreadable diary must not silently become a fully booked one.
             log.warning(f"busy check unavailable for {company_id}: {e}")
@@ -317,6 +610,8 @@ class AvailabilityService:
 
         blocks = []
         for item in booked:
+            if item.get("content_type") != "event" or item.get("status") in {"cancelled", "draft", "paused"}:
+                continue
             # `scheduled_at` is the column. This read `scheduled_for` - the name the WRITE
             # side accepts as an alias - so every row parsed to None, the block list was
             # always empty, and the filter had never once removed a time.
@@ -332,5 +627,6 @@ class AvailabilityService:
                                      else default_span)
                 except (TypeError, ValueError):
                     ends = starts + default_span
-            blocks.append((starts, ends))
+            if starts < window_to and ends > window_from:
+                blocks.append((starts, ends))
         return blocks, True

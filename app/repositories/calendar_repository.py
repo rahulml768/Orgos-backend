@@ -8,6 +8,23 @@ log = get_logger(__name__)
 
 class CalendarRepository(BaseRepository):
 
+    def busy_candidates(self, company_id: str, end: str) -> list[dict]:
+        """Include meetings starting before the window; caller filters actual ends.
+
+        Paginate so an old long-running event is not lost behind recent rows.
+        Errors propagate: an unreadable mirror is not an empty diary.
+        """
+        rows = []
+        for offset in range(0, 10000, 500):
+            page = (self._db.table(self._table).select("*").eq("company_id", company_id)
+                    .eq("content_type", "event").lt("scheduled_at", end)
+                    .order("scheduled_at", desc=True).order("id")
+                    .range(offset, offset + 499).execute()).data or []
+            rows.extend(page)
+            if len(page) < 500:
+                return rows
+        raise ValueError("Calendar mirror exceeds bounded overlap scan; reconnect live calendar")
+
     def __init__(self) -> None:
         super().__init__("marketing_calendar_items")
 

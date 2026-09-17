@@ -1011,6 +1011,20 @@ def _status_for_tool(name: str, args: dict) -> str:
     if name == "create_plan":
         goal = (args.get("goal") or "goal")[:48]
         return f"Creating plan: {goal}"
+    if name == "plan_day":
+        return f"Building the plan for {args.get('date') or 'the day'}"
+    if name == "reserve_focus_time":
+        return f"Reserving focus time: {(args.get('title') or 'focus')[:40]}"
+    if name == "personal_reminder":
+        act = args.get("action") or "list"
+        return "Setting a reminder" if act == "create" else f"Reminders: {act}"
+    if name == "watch_condition":
+        act = args.get("action") or "list"
+        return "Saving a watch" if act == "create" else f"Watches: {act}"
+    if name == "find_calendar_slots":
+        return "Checking free time on the calendar"
+    if name == "check_calendar_window":
+        return "Checking that time on the calendar"
     if name == "deep_research":
         topic = (args.get("topic") or "topic")[:48]
         return f"Researching: {topic}"
@@ -1201,7 +1215,15 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         contract = getattr(self, "_response_contract", None)
         if contract:
             return {"role": "system", "content": contract}
-        return script_reminder(user_message)
+        reminder = script_reminder(user_message)
+        facts = getattr(self, "_schedule_reply_facts", None)
+        if facts:
+            return {"role": "system", "content": ((reminder or {}).get("content", "") +
+                "\nSCHEDULE CONFIRMATION: Use the saved facts below, not dates from profile, history, "
+                "or prior reminders. Quote local_due exactly when reporting the date/time; do not "
+                "recalculate or change the day. For cancelled items say cancelled, not scheduled. "
+                "No signature, email address, phone number or profile footer.\n" + json.dumps(facts))}
+        return reminder
 
     def run(
         self,
@@ -1867,7 +1889,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             # people's meetings and emails them about it. That is not a parameter value.
             # The same reasoning kept delegation and approvals out of families.
             "targets": {"connection": "calendar_connection", "schedule": "schedule_event",
-                        "propose": "propose_meeting"},
+                        "propose": "propose_meeting", "slots": "find_calendar_slots",
+                        "check": "check_calendar_window"},
             # An unknown variant falls back to the default, so the default must be the
             # one that CHANGES NOTHING. Reading the connection is safe to do by accident;
             # booking a meeting or clearing someone's week is not.
@@ -1974,7 +1997,20 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             return name, args
 
         args = dict(args or {})
-        variant = str(args.pop(family["key"], "") or "").strip().lower() or family["default"]
+        raw_kind = str(args.pop(family["key"], "") or "").strip().lower()
+        if name == "calendar" and not raw_kind:
+            action = str(args.get("action") or "").strip().lower()
+            if action in family["targets"]:
+                raw_kind = action
+                args.pop("action", None)
+            elif action in {"status", "sync", "disconnect"}:
+                raw_kind = "connection"
+            elif args.get("starts_at") and args.get("ends_at"):
+                raw_kind = "check"
+            elif any(args.get(k) for k in (
+                    "duration_minutes", "earliest", "latest", "date", "count")):
+                raw_kind = "slots"
+        variant = raw_kind or family["default"]
         target = family["targets"].get(variant)
         if not target:
             # An unknown variant is a typo, not a new capability - fall back rather than
@@ -2308,7 +2344,84 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             if name == "resolve_meeting_hold":
                 return self._resolve_meeting_hold(args)
 
+            if name == "plan_day":
+                from app.services.scheduling.day_planner import DayPlanner
+                from app.services.scheduling.availability_service import spoken_calendar_day
+                day = args.get("date")
+                if not day or len(str(day).strip()) < 10:
+                    try:
+                        from app.services.hiring.scheduling import HiringSchedulingService
+                        prefs = HiringSchedulingService().get(self.company_id) or {}
+                    except Exception:
+                        prefs = {}
+                    day = spoken_calendar_day(
+                        getattr(self, "_current_user_message", "") or "", prefs)
+                result = DayPlanner().plan(self.company_id, day, args.get("estimates"))
+                if result.get("error"):
+                    return result, {"type": "error", "tool": "plan_day",
+                                    "message": result["error"]}
+                return result, {"type": "day_planned", "date": result.get("date"),
+                                "planned": len(result.get("planned") or []),
+                                "unplaced": len(result.get("unplaced") or []),
+                                "calendar_checked": result.get("calendar_checked"),
+                                "work_start": result.get("work_start"),
+                                "work_end": result.get("work_end"),
+                                "spoken": (result.get("spoken") or "")[:500]}
+
+            if name in {"personal_reminder", "watch_condition"}:
+                from app.services.scheduling.assistant_schedules import AssistantSchedules, _TIME_REPLACED
+                kind = "reminder" if name == "personal_reminder" else "watch"
+                message = getattr(self, "_current_user_message", "") or ""
+                if (name == "personal_reminder" and (args.get("action") or "list") == "create"
+                        and _TIME_REPLACED.search(message)):
+                    for rid in getattr(self, "_turn_reminder_ids", []):
+                        try:
+                            AssistantSchedules().manage(
+                                self.company_id, "reminder", {"action": "cancel", "id": rid},
+                                user_message=message)
+                        except (TypeError, ValueError):
+                            pass
+                    self._turn_reminder_ids = []
+                try:
+                    result = AssistantSchedules().manage(
+                        self.company_id, kind, args, user_message=message)
+                except (TypeError, ValueError) as e:
+                    return {"error": str(e)}, {"type": "error", "tool": name, "message": str(e)}
+                item_id = (result.get("item") or {}).get("id")
+                if item_id:
+                    from datetime import datetime
+                    from zoneinfo import ZoneInfo
+                    item = result["item"]
+                    zone = (item.get("config") or {}).get("timezone") or "UTC"
+                    due = datetime.fromisoformat(item["due_at"].replace("Z", "+00:00")).astimezone(ZoneInfo(zone))
+                    self._schedule_reply_facts = {"title": item["title"], "status": item["status"],
+                        "action": args.get("action"), "local_due": due.strftime("%Y-%m-%d %H:%M %Z"),
+                        "repeat": (item.get("config") or {}).get("repeat"), "delivery": "in-app inbox"}
+                if (name == "personal_reminder" and (args.get("action") or "list") == "create"
+                        and item_id and not result.get("duplicate")):
+                    self._turn_reminder_ids = getattr(self, "_turn_reminder_ids", []) + [item_id]
+                return result, {"type": "assistant_schedule", "kind": kind,
+                                "action": args.get("action") or "list"}
+
+            if name == "reserve_focus_time":
+                return self._reserve_focus_time(args)
+
+            if name in {"find_calendar_slots", "check_calendar_window"}:
+                from app.agents.intent_router import is_protect_focus
+                message = getattr(self, "_current_user_message", "") or ""
+                if name == "find_calendar_slots" and is_protect_focus(message):
+                    args = {**args, "title": args.get("title") or "Focus"}
+                    return self._reserve_focus_time(args)
+                return self._calendar_availability(name, args)
+
             if name == "schedule_event":
+                from app.agents.intent_router import is_protect_focus
+                message = getattr(self, "_current_user_message", "") or ""
+                if is_protect_focus(message):
+                    args = {**args, "title": args.get("title") or "Focus"}
+                    if not self._founder_named_a_time():
+                        args = {**args, "starts_at": None}
+                    return self._reserve_focus_time(args)
                 # A MEETING WITH NO TIME IS NOT A BOOKING, IT IS A PROPOSAL.
                 #
                 # schedule_event puts an already-agreed meeting on the calendar, so it
@@ -5465,6 +5578,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
     _CHAT_TOOLS = (
         "pending", "recall", "remember",
         "find_deliverable", "web_search", "verify",
+        # Founder diary reads that never send mail or book anyone. Without these, a
+        # chat-classified "kal ka plan" / timed reminder can only invent an agenda.
+        "plan_day", "personal_reminder", "watch_condition", "create_plan",
+        "reserve_focus_time", "calendar",
         # THE ONE THAT MATTERS, and the reason the rest were not enough. The company's own
         # records are only one of the places an honest answer lives; the ad account, the
         # analytics, the inbox are behind the specialists who can read them, and a chat
@@ -5760,6 +5877,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # One turn, one chance to be told something is wrong. See `_schedule_event`.
         self._sanity_refused_turn = False
         self._turn_message = user_message or ""
+        self._turn_reminder_ids: list[str] = []
         extras = self._prompt_extras()
         if extras:
             system_prompt += f"\n\n{extras}"
@@ -6301,6 +6419,44 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "nothing: if you also need details before you can act on it, save what they gave "
                 "you and ask your question in the same reply - never withhold the save until "
                 "they answer. If the fact is already recorded and unchanged, don't duplicate it."
+            )})
+        if (route_decision.action == "chat" and route_decision.needs_tools
+                and "diary" in (route_decision.reason or "") and not skip_phase1):
+            messages.append({"role": "system", "content": (
+                "[SYSTEM - READ THE DIARY THIS TURN] Free/busy times come from "
+                "calendar(kind=slots) or calendar(kind=check) called NOW. A slot you "
+                "remember or already visualized is not the diary. Never present_visually "
+                "instead of reading. Quote the company timezone first; if they asked "
+                "another zone, show both and say when that local time is overnight. "
+                "An exact clock window (10:30-11:30, 3pm se 2pm) is kind=check with "
+                "starts_at AND ends_at — never slots. If end is before start, call check "
+                "anyway; the tool will refuse, and you say the times are inverted. "
+                "Keep aaj/kal/today/tomorrow as the founder said them. "
+                "A 'kal/aaj/parso ka plan' is plan_day with that YYYY-MM-DD — never "
+                "calendar slots. Speak ONLY agenda rows; never invent lunch, inbox, or "
+                "standup. If the date is outside the working week, say so and stop. "
+                "Quote diary times as the tool wrote them (company timezone clock)."
+            )})
+        if (route_decision.action == "chat" and route_decision.needs_tools
+                and "reminders" in (route_decision.reason or "") and not skip_phase1):
+            messages.append({"role": "system", "content": (
+                "[SYSTEM - TIMED REMINDER] personal_reminder needs a real due_at they named "
+                "(clock time or relative like 'in 10 min'). If they did not name a time, "
+                "ASK — never invent 9am tomorrow. If they correct a time (wait nahi / "
+                "actually / instead), replace — do not keep the discarded due_at. "
+                "Past dates are refused."
+            )})
+        if (route_decision.action == "chat" and route_decision.needs_tools
+                and "focus time" in (route_decision.reason or "") and not skip_phase1):
+            messages.append({"role": "system", "content": (
+                "[SYSTEM - RESERVE FOCUS] Call reserve_focus_time with the minutes they named "
+                "For weekly requests call it ONCE with repeat='weekly', weekday and occurrences. "
+                "The tool computes dates; never make individual weekly date guesses. "
+                "(12 hours = 720). Do not find_calendar_slots for a protect/reserve request. "
+                "Over 8 hours the tool refuses — pass the real minutes so it can refuse. "
+                "Quote starts_at as written (company timezone clock). If already_booked, "
+                "do not ask to put it on the calendar. subah/morning is working hours, not 4:30am. "
+                "If the named start is busy, take the next free gap that same working day."
             )})
         # chat + wants_visual: the user asked to SEE their data (chart/table/KPIs), which
         # needs one tool call - so keep Phase 1 on (don't skip) and steer Alex to render

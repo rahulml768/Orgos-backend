@@ -376,7 +376,9 @@ class GoogleCalendarSyncService:
         if r.status_code != 200:
             return {"error": f"{r.status_code}: {r.text[:160]}", "code": "FREEBUSY_FAILED"}
 
-        cal = ((r.json() or {}).get("calendars") or {}).get(calendar_id) or {}
+        cal = ((r.json() or {}).get("calendars") or {}).get(calendar_id)
+        if not isinstance(cal, dict):
+            return {"error": "Google omitted the requested calendar.", "code": "FREEBUSY_FAILED"}
         if cal.get("errors"):
             # Google answers 200 with a per-calendar error - a calendar the grant no longer
             # covers, most often. Reported as a failure rather than as an empty diary.
@@ -384,11 +386,14 @@ class GoogleCalendarSyncService:
             return {"error": f"Google could not read '{calendar_id}': {reason}",
                     "code": "FREEBUSY_FAILED"}
 
+        if not isinstance(cal.get("busy"), list):
+            return {"error": "Google returned no valid busy list.", "code": "FREEBUSY_FAILED"}
         windows = []
         for block in cal.get("busy") or []:
             first, last = _parse(block.get("start")), _parse(block.get("end"))
-            if first and last:
-                windows.append((first, last))
+            if not first or not last or last <= first:
+                return {"error": "Google returned an invalid busy interval.", "code": "FREEBUSY_FAILED"}
+            windows.append((first, last))
         return {"busy": windows}
 
     def busy_windows_sync(self, company_id: str, start: str, end: str) -> dict:

@@ -28,6 +28,48 @@ def test_a_wrong_specialist_route_cannot_steal_the_founders_diary(monkeypatch):
     assert out.action == "chat" and out.needs_tools is True
 
 
+def test_founder_day_and_focus_plans_stay_with_alex(monkeypatch):
+    stolen = RouteDecision(action="delegate", department="Marketing",
+                           role="campaign_manager", source="llm")
+    for msg in (
+        "mere liye 90 days focus plan bna de",
+        "make a 90 day focus plan for me",
+        "kal ka plan",
+        "tomorrow's plan",
+        "kal shaam 5 baje remind kar dena standup ke liye",
+        "kal 2 ghante focus time reserve kar do writing ke liye",
+        "12 ghante ka focus block reserve karo",
+        "python.org pe Python 3.14 release announce ho jaye to mujhe bata dena. 30 din tak watch rakho.",
+        "example.com pe homepage exist karta hai — ye condition watch karo 30 din tak.",
+        "meri saved watches dikhao",
+        "tell me when python.org announces 3.14",
+        "US Eastern timezone mein kal 1 hour ka free window kab hai?",
+        "kal subah se next 2 hours mein free slots dikhao",
+        "is Sunday ko 2 ghante ka free slot dhundo",
+        "kya 1 September 2026 ko 10:00 se 11:00 IST free tha?",
+        "kal 3pm se 2pm free hai kya?",
+        "parso ka plan",
+    ):
+        out = _route(monkeypatch, msg, stolen)
+        assert out.action == "chat" and out.needs_tools is True, msg
+
+
+def test_a_90_day_ads_campaign_plan_still_goes_to_marketing(monkeypatch):
+    stolen = RouteDecision(action="delegate", department="Marketing",
+                           role="campaign_manager", source="llm")
+    out = _route(monkeypatch, "make a 90 day Meta ads campaign plan", stolen)
+    assert out.action == "delegate" and out.role == "campaign_manager"
+
+
+def test_implied_need_cannot_steal_a_founder_focus_plan():
+    router = IntentRouter()
+    original = RouteDecision(action="delegate", department="Marketing", source="llm")
+    router._read_implied_need = lambda msg: "campaign_plan"
+    out = router._settle_implied_need(
+        "mere liye 90 days focus plan bna de", original, ["Marketing"])
+    assert out.action == "chat" and out.needs_tools is True
+
+
 def test_a_wrong_team_route_cannot_steal_the_unanswered_queue(monkeypatch):
     wrong = RouteDecision(action="delegate", department="Marketing", source="llm")
     out = _route(
@@ -289,3 +331,10 @@ def test_implied_need_does_not_steal_a_named_plan(monkeypatch):
         [], departments=DEPTS,
     )
     assert out.role == "campaign_manager"
+
+
+def test_protect_focus_is_not_a_slot_lookup():
+    from app.agents.intent_router import is_protect_focus
+    assert is_protect_focus("12 ghante ka focus block reserve karo") is True
+    assert is_protect_focus("kal subah se next 2 hours mein free slots dikhao") is False
+    assert is_protect_focus("kal 2 ghante focus time reserve kar do") is True
