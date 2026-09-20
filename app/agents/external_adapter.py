@@ -95,9 +95,22 @@ class ExternalAgentAdapter(EmployeeAgent):
                                 "on its entitlement to activate it.")
 
         scoped = self._scoped_memory()
+        # A FILTERED view of the job file, never the file itself (see job_file.
+        # render_for_external). A rented agent gets the rules its work has to obey and its
+        # own brief - not the founder's raw message, which can carry anything, and not what
+        # other teams found. Containment is the whole reason this adapter exists; handing a
+        # vendor the shared file because it is convenient would undo rule 1 above.
+        job = getattr(self, "_job", None)
+        job_rules = ""
+        if job is not None:
+            try:
+                job_rules = job.render_for_external(viewer=self.node.get("name") or "")
+            except Exception as e:
+                log.info(f"external job file render skipped: {e}")
+        joined = "\n\n".join(p for p in ((context or ""), job_rules) if p.strip())
         payload = {
             "task": task,
-            "context": (context or "")[:2000],
+            "context": joined[:2000],
             "memory": scoped,                       # dept + own ONLY - by design
             "agent": {"name": name, "role": self.node.get("role"),
                       "field": self.node.get("field")},

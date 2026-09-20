@@ -43,8 +43,34 @@ def conversation_ref(platform: str, conversation_id: str) -> str:
     return f"{platform}:{conversation_id}"
 
 
+def latest_job_file(company_id: str, ref: str) -> dict | None:
+    """The job file left by an earlier message in this same conversation, if any.
+
+    A phone conversation is mirrored into a normal chat session, so what the team decided
+    two messages ago is already written down - it just has to be found by the external ref
+    instead of a session id. See agents/job_file.py.
+    """
+    if not (company_id and ref):
+        return None
+    try:
+        from app.repositories.chat_repository import (
+            ChatMessageRepository, ChatSessionRepository,
+        )
+        from app.agents.job_file import JobFile
+
+        session = ChatSessionRepository().find_by_external_ref(company_id, ref)
+        if not session:
+            return None
+        return JobFile.latest_persisted(
+            ChatMessageRepository().get_by_session(session["id"]))
+    except Exception as e:
+        log.warning(f"job file lookup skipped for {ref}: {e}")
+        return None
+
+
 def mirror_turn(company_id: str, ref: str, user_text: str, reply_text: str,
-                *, platform: str = "", user_name: str = "") -> str | None:
+                *, platform: str = "", user_name: str = "",
+                job_file: dict | None = None) -> str | None:
     """Append one exchange to this conversation's session, creating it if needed.
 
     Returns the session id, or None if nothing could be written - callers log that and
@@ -72,7 +98,10 @@ def mirror_turn(company_id: str, ref: str, user_text: str, reply_text: str,
         if user_text:
             messages.add(session_id, "user", user_text, metadata=meta)
         if reply_text:
-            messages.add(session_id, "assistant", reply_text, metadata=meta)
+            assistant_meta = dict(meta)
+            if job_file and job_file.get("entries"):
+                assistant_meta["job_file"] = job_file
+            messages.add(session_id, "assistant", reply_text, metadata=assistant_meta)
         sessions.touch(session_id)
         return session_id
     except Exception as e:

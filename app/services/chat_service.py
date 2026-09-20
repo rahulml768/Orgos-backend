@@ -279,6 +279,26 @@ def _typed_actions(actions: list) -> list:
     return [a for a in (actions or []) if isinstance(a, dict) and a.get("type")]
 
 
+def _attach_job_file(meta: dict, agent) -> dict:
+    """Keep this turn's job file on the assistant message.
+
+    It is what a follow-up needs and cannot otherwise get: the founder's next message is
+    often a correction ("shorter", "not that angle") that means nothing without the
+    decisions it is correcting, and the specialists who made those decisions never see the
+    chat. Stored only when the team actually recorded something - see agents/job_file.py.
+    """
+    job = getattr(agent, "_job", None)
+    if job is None:
+        return meta
+    try:
+        data = job.to_persist()
+        if data.get("entries"):
+            meta["job_file"] = data
+    except Exception as e:
+        log.warning(f"job file persist failed: {e}")
+    return meta
+
+
 def _build_assistant_metadata(
     actions: list,
     integrations,
@@ -555,6 +575,9 @@ class ChatService:
         # 3. Run agent - builds its own system prompt with live company data
         agent = CeoAgent(company_id)
         agent._thread_id = session_id
+        # What an earlier turn of this conversation already settled (agents/job_file.py).
+        from app.agents.job_file import JobFile
+        agent._prior_job = JobFile.latest_persisted(history)
         reply, actions = agent.run(company, groq_history, agent_message)
 
         actions = _typed_actions(actions)
@@ -577,9 +600,9 @@ class ChatService:
 
         # 5. Persist messages
         self._messages.add(session_id, "user", user_message)
-        assistant_meta = _build_assistant_metadata(
+        assistant_meta = _attach_job_file(_build_assistant_metadata(
             actions, self._integrations, company_id, user_message,
-        )
+        ), agent)
         self._messages.add(session_id, "assistant", reply, metadata=assistant_meta)
         self._maybe_link_workflow_session(company_id, session_id, assistant_meta)
 
@@ -907,6 +930,9 @@ class ChatService:
                 confirm_agent_creation=confirm_agent_creation,
             )
             agent._thread_id = session_id
+            # What an earlier turn of this conversation already settled (agents/job_file.py).
+            from app.agents.job_file import JobFile
+            agent._prior_job = JobFile.latest_persisted(history)
             async for event in agent.run_stream(company, groq_history, agent_message):
                 kind = event.get("type")
                 if kind == "action":
@@ -929,18 +955,18 @@ class ChatService:
                     metadata=user_meta if user_meta else None,
                 )
             if full_reply:
-                meta = _build_assistant_metadata(
+                meta = _attach_job_file(_build_assistant_metadata(
                     actions, self._integrations, company_id, metadata_source,
-                )
+                ), agent)
                 self._messages.add(session_id, "assistant", full_reply, metadata=meta)
                 self._maybe_link_workflow_session(company_id, session_id, meta)
             elif actions:
                 fallback = fallback_reply_from_actions(actions)
                 if not fallback.strip():
                     fallback = "Done - see the details below."
-                meta = _build_assistant_metadata(
+                meta = _attach_job_file(_build_assistant_metadata(
                     actions, self._integrations, company_id, metadata_source,
-                )
+                ), agent)
                 self._messages.add(session_id, "assistant", fallback, metadata=meta)
                 self._maybe_link_workflow_session(company_id, session_id, meta)
                 full_reply = fallback

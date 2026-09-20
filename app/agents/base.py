@@ -27,6 +27,7 @@ from app.core.logger import get_logger
 from app.agents.model_view import for_model
 from app.agents.brief_checks import IMAGE_CAP_KEYWORDS
 from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
+from app.agents.job_file import AGENT_KINDS as JOB_AGENT_KINDS
 
 log = get_logger(__name__)
 
@@ -293,6 +294,32 @@ def _tool_activity_label(name: str, args: dict) -> str:
     return name.replace("_", " ")
 
 
+def _delivered_file_names(out: dict) -> list[str]:
+    """What a delegation actually produced, as names for the job file.
+
+    Files are named by their title; images are named by their asset id, because the id
+    is the thing a later specialist needs in hand (see handoff_assets - a model asked to
+    carry an identifier it was never given invents one that looks right).
+    """
+    names: list[str] = []
+    for key in ("artifacts", "presentations"):
+        for a in (out.get(key) or []):
+            if not isinstance(a, dict):
+                continue
+            label = str(a.get("title") or a.get("name") or a.get("filename") or "").strip()
+            if label and label not in names:
+                names.append(label)
+    for a in (out.get("assets") or []):
+        if not isinstance(a, dict):
+            continue
+        asset_id = str(a.get("asset_id") or "").strip()
+        if asset_id:
+            label = f"image asset {asset_id}"
+            if label not in names:
+                names.append(label)
+    return names
+
+
 class EmployeeAgent:
     """Generic executable agent. Subclass and override the extension hooks."""
 
@@ -313,6 +340,9 @@ class EmployeeAgent:
         self._orch_node_id: str | None = None
         # Set by director before calling sub.run() - enables specialist→director clarification
         self._director_reply_fn: Callable[[str], str] | None = None
+        # The shared record of the request this run belongs to - see agents/job_file.py.
+        # Carried down every handoff, never re-summarised. None until a run opens one.
+        self._job = None
         self._clarifications_used: int = 0
         # Lazily-created code-execution sandbox session (only for shell-capable agents).
         self._sandbox_started = False
@@ -546,7 +576,7 @@ class EmployeeAgent:
     _LEAN_CORE = (
         "recall", "save_learning", "clarify", "web_search",
         "consult_teammate", "consult_department", "request_approval",
-        "watch_entity", "check_signals", "get_news",
+        "watch_entity", "check_signals", "get_news", "add_to_job_file",
     )
 
     def _capability_families(self) -> dict:
@@ -1085,6 +1115,17 @@ class EmployeeAgent:
             )
         except Exception:
             pass
+        # A run that nobody handed a job file to is the start of one. Chat with an
+        # employee, a task assigned to a department, a workflow step: the request arrives
+        # as `task`, and anyone this run delegates to or consults needs the original
+        # rather than this agent's summary of it. Runs reached through a handoff already
+        # carry the caller's file and must never replace it.
+        if self._job is None and self.depth == 0:
+            from app.agents.job_file import JobFile
+            self._job = JobFile.open(
+                self._job_text(task),
+                requested_by=f"whoever asked {self.node.get('name') or 'this agent'}",
+            )
         memory_block = self._load_memory(task)
         self._memory_preloaded = bool(memory_block)
         all_tools = self._tools()
@@ -1128,6 +1169,8 @@ class EmployeeAgent:
         ]
 
         for iteration in range(max_iters):
+            if iteration:
+                self._refresh_job_context(messages)
             # Recomputed each round so open_toolkit takes effect immediately.
             tools = self._scope_tools(all_tools, task)
             # Plan AFTER scoping, over the tools this job actually opened.
@@ -1320,6 +1363,15 @@ class EmployeeAgent:
                         first_args_by_target[tgt] = args
                 kept.append((tc, name, args))
 
+            # Every assignment in this round goes into the job file BEFORE any of it runs.
+            # Specialists dispatched together start at the same moment, so a brief recorded
+            # when each one begins is a brief the others can never see - and two people who
+            # cannot see each other's briefs produce halves that do not fit. _delegate
+            # records too (it is also called directly); the job file dedupes.
+            for _tc, _name, _args in kept:
+                if _name == "delegate_to":
+                    self._job_assign(_args.get("target") or "", _args.get("subtask") or "")
+
             if len(kept) > 1:
                 # Multiple tool calls → run them concurrently (delegations to different
                 # specialists, parallel research, etc.). Safe: thread-local DB clients.
@@ -1382,6 +1434,13 @@ class EmployeeAgent:
         mem_block = f"\n\n{memory}" if memory else ""
         ctx = f"\n\nCONTEXT FROM ABOVE:\n{context}" if context else ""
 
+        # The shared job file, last in the prompt because it is the thing the task has to
+        # be read against - the same reason the language rule is repeated next to the
+        # reply. A file holding nothing but a copy of the task this agent was already
+        # handed is dropped: it earns its place by carrying the original wording somebody
+        # paraphrased, what was asked earlier, or what the rest of the team is doing.
+        job_block = self._job_prompt_block()
+
         exec_block = ""
         if self._has_capability("shell"):
             exec_block = (
@@ -1439,7 +1498,7 @@ class EmployeeAgent:
             "especially when the brief shows the user had to re-ask, correct earlier work, or "
             "rejected a previous version: save the SPECIFIC cause so nobody repeats it; "
             "request_approval before any risky/costly/irreversible action. Never say 'I am an AI.'"
-            f"{exec_block}{brief_block}{mem_block}{team_block}{ctx}"
+            f"{exec_block}{brief_block}{mem_block}{team_block}{ctx}{job_block}"
         )
 
     # ── Tools ─────────────────────────────────────────────────────────────────
@@ -1466,6 +1525,8 @@ class EmployeeAgent:
                      "nothing moved, which is a real answer.",
                      {"entity_name": {"type": "string", "description": "Optional - omit for all"}}),
             ]
+            if getattr(self, "_job", None) is not None:
+                tools.append(self._job_file_tool())
             roles = ", ".join(sorted({(c.get("role") or "") for c in self._children}))
             tools.append(tool(
                 "delegate_to",
@@ -1541,6 +1602,8 @@ class EmployeeAgent:
                   "question": {"type": "string", "description": "Optional - what to look for; omit for a full description"}},
                  ["image_url"]),
         ]
+        if getattr(self, "_job", None) is not None:
+            tools.append(self._job_file_tool())
         # Cross-department discussion: top-level agents AND director-delegated
         # specialists (depth 1) can consult another team, so real coordination
         # happens agent-to-agent - not only director-to-director. The consulted
@@ -1863,6 +1926,8 @@ class EmployeeAgent:
             return self._watch_entity(args)
         if name == "check_signals":
             return self._check_signals(args)
+        if name == "add_to_job_file":
+            return self._add_to_job_file(args)
         if name == "delegate_to":
             return self._delegate(args, delegations)
         if name == "run_command":
@@ -2036,8 +2101,15 @@ class EmployeeAgent:
             from app.agents.registry import agent_for
             from app.agents.base import MAX_DELEGATION_DEPTH as _MAX
             consulted = agent_for(self.company_id, node, depth=_MAX)
+            # The teammate answers INTO this job, so they read the same file. Without it
+            # they are answering a bare question with no idea what it is for.
+            consulted._job = getattr(self, "_job", None)
             asked_by = self.node.get("name") or "a teammate"
             asked_role = (self.node.get("role") or "specialist").replace("_", " ")
+            peer_label = f"{node.get('name') or role} ({role.replace('_', ' ')})"
+            job = getattr(self, "_job", None)
+            if job is not None:
+                job.assign(self._job_label(), peer_label, f"asked: {question}")
             result = consulted.run(
                 f"A teammate on your own team ({asked_by}, {asked_role}) needs your specialist "
                 f"input for their work. Answer directly and concretely, using your tools where "
@@ -2045,6 +2117,8 @@ class EmployeeAgent:
                 context="",
             )
             answer = (result.get("output") or "").strip()[:2500]
+            if job is not None and answer:
+                job.deliver(f"{peer_label}, answering {asked_by}", answer)
             return (
                 {"specialist": node.get("name"), "role": node.get("role"),
                  "answer": answer or "(no answer produced)"},
@@ -2101,14 +2175,24 @@ class EmployeeAgent:
             )
             from app.agents.registry import agent_for
             consulted = agent_for(self.company_id, node, depth=MAX_DELEGATION_DEPTH)
+            # Cross-team is exactly where a bare question goes wrong: the other department
+            # cannot tell what the answer is for, so it answers the general case. Same file,
+            # same job - including for whoever they consult in turn.
+            consulted._job = getattr(self, "_job", None)
             asked_by = self.node.get("name") or "a colleague"
             asked_role = (self.node.get("role") or "specialist").replace("_", " ")
+            who = f"{node.get('name') or 'specialist'} ({dept_name})"
+            job = getattr(self, "_job", None)
+            if job is not None:
+                job.assign(self._job_label(), who, f"asked: {question}")
             result = consulted.run(
                 f"A teammate from another department ({asked_by}, {asked_role}) needs your "
                 f"input. Answer directly and concretely - this feeds their work:\n\n{question}",
                 context="",
             )
             answer = (result.get("output") or "").strip()[:2500]
+            if job is not None and answer:
+                job.deliver(f"{who}, answering {asked_by}", answer)
             return (
                 {"department": target.get("name"), "specialist": node.get("name"),
                  "role": node.get("role"), "answer": answer or "(no answer produced)"},
@@ -2129,8 +2213,14 @@ class EmployeeAgent:
         dept = self._agents.get_department(self._dept_id) or {}
         dept_name = dept.get("name", "the team")
         persona = (self.node.get("system_prompt") or "").strip()
+        # The director answering from the subtask alone was answering from its own
+        # paraphrase - the one thing guaranteed not to contain whatever the specialist
+        # found missing. The job file has the original wording and what the rest of the
+        # team is doing, which is where most of these answers actually live.
+        job = getattr(self, "_job", None)
 
         def reply(question: str) -> str:
+            job_block = job.render(viewer=director_name) if job is not None else ""
             msgs = [
                 {
                     "role": "system",
@@ -2146,7 +2236,8 @@ class EmployeeAgent:
                 {
                     "role": "user",
                     "content": (
-                        f"Task I delegated: {delegated_task[:600]}\n\n"
+                        (f"{job_block}\n\n" if job_block else "")
+                        + f"Task I delegated: {delegated_task[:600]}\n\n"
                         f"My team member asks: {question}"
                     ),
                 },
@@ -2575,6 +2666,89 @@ class EmployeeAgent:
         finally:
             self._sandbox_started = False
 
+    # ── Job file (agents/job_file.py) ─────────────────────────────────────────
+
+    def _job_prompt_block(self) -> str:
+        job = getattr(self, "_job", None)
+        if job is None:
+            return ""
+        if (job.request == self._job_text(getattr(self, "_task", "") or "")
+                and not job.entries() and not job.earlier_requests and not job.previous_reply):
+            return ""
+        rendered = job.render(viewer=self.node.get("name") or "")
+        return f"\n\n{rendered}" if rendered else ""
+
+    def _refresh_job_context(self, messages: list[dict]) -> None:
+        # The shared object changes during tool calls. Replace the previous snapshot
+        # before the next model call, without rebuilding company/memory context.
+        prefix = messages[0]["content"].partition("\n\nJOB FILE - ")[0]
+        messages[0]["content"] = prefix + self._job_prompt_block()
+
+    def _job_label(self) -> str:
+        """How this agent appears to everyone else on the job."""
+        name = self.node.get("name") or "Agent"
+        role = (self.node.get("role") or "specialist").replace("_", " ")
+        return f"{name} ({role})"
+
+    def _job_file_tool(self) -> dict:
+        return tool(
+            "add_to_job_file",
+            "Write something into the shared job file, which everyone working on this "
+            "request reads. Use it for a choice others have to match for the pieces to fit "
+            "together (who it is aimed at, the angle, the tone, a number, a name, what is "
+            "off limits), for a rule this job must obey, or for something only the founder "
+            "can settle. Record the choice BEFORE the work that depends on it goes out, "
+            "because a teammate already working cannot read your mind. Not for progress "
+            "updates or your deliverable - what you produce is recorded for you.",
+            {"kind": {"type": "string", "enum": list(JOB_AGENT_KINDS)},
+             "text": {"type": "string",
+                      "description": "One sentence, concrete enough to act on."}},
+            ["kind", "text"],
+        )
+
+    def _add_to_job_file(self, args: dict) -> tuple[dict, dict]:
+        job = getattr(self, "_job", None)
+        if job is None:
+            return ({"error": "No job file is open for this run."},
+                    {"type": "error", "tool": "add_to_job_file"})
+        kind = (args.get("kind") or "decision").strip().lower()
+        text = (args.get("text") or "").strip()
+        if not text:
+            return ({"error": "text is required"},
+                    {"type": "error", "tool": "add_to_job_file"})
+        entry = job.note(self._job_label(), kind, text)
+        if not entry:
+            return ({"error": "nothing recorded"},
+                    {"type": "error", "tool": "add_to_job_file"})
+        self._emit_orch(
+            event="activity",
+            message=f"{self.node.get('name') or 'Agent'} noted for the team: {text[:70]}",
+        )
+        return (
+            {"recorded": entry["kind"], "text": entry["text"],
+             "note": "Everyone else on this job now sees this."},
+            {"type": "job_file_note", "kind": entry["kind"], "text": entry["text"],
+             "agent": self.node.get("role")},
+        )
+
+    def _job_assign(self, target: str, subtask: str) -> None:
+        """Record who has been asked to do what, before they start."""
+        job = getattr(self, "_job", None)
+        if job is None or not (target or "").strip():
+            return
+        label = (target or "").strip()
+        try:
+            child = self._agents.find_in_department(self.node.get("department_id"), target)
+            if child:
+                label = f"{child.get('name') or target} " \
+                        f"({(child.get('role') or '').replace('_', ' ')})".strip()
+        except Exception:
+            pass
+        try:
+            job.assign(self._job_label(), label, self._job_text(subtask or ""))
+        except Exception as e:
+            log.warning(f"job file assign failed: {e}")
+
     def _delegate(self, args: dict, delegations: list) -> tuple[dict, dict]:
         from app.agents.registry import agent_for
         target = args.get("target") or ""
@@ -2635,6 +2809,10 @@ class EmployeeAgent:
         # the restricted caller would simply delegate the forbidden thing one level deeper.
         sub._restricted = getattr(self, "_restricted", False)
         sub._founder_register = getattr(self, "_founder_register", "")
+        # The same object, not a copy: what the specialist records goes straight back into
+        # the file its director and the rest of the team are reading.
+        sub._job = getattr(self, "_job", None)
+        self._job_assign(target, subtask)
         sub._orch_emit = self._orch_emit
         sub._orch_node_id = node_id
         sub._director_reply_fn = self._make_director_reply_fn(subtask)
@@ -2654,6 +2832,14 @@ class EmployeeAgent:
             message=f"{child_name} finished ({elapsed / 1000:.1f}s) - passing back to the team lead…",
         )
         child_output = strip_embedded_tool_markup(out.get("output") or "")
+        job = getattr(self, "_job", None)
+        if job is not None:
+            child_label = f"{child.get('name') or target} " \
+                          f"({(child.get('role') or '').replace('_', ' ')})".strip()
+            try:
+                job.deliver(child_label, child_output, _delivered_file_names(out))
+            except Exception as e:
+                log.warning(f"job file deliver failed: {e}")
         delegations.append({"to": child.get("role"), "name": child.get("name"),
                             "subtask": subtask, "output": child_output,
                             "actions": out.get("actions") or [],
@@ -3227,6 +3413,7 @@ class EmployeeAgent:
             "clarify", "recall", "web_search", "search_web", "deep_research",
             "open_toolkit", "consult_teammate", "consult_department", "plan_work",
             "save_learning", "request_approval", "read_file", "check_signals",
+            "add_to_job_file",
         }
         # A tool that only QUEUED an approval changed nothing yet, and counting it as a
         # write is how "set ho gaya hai" got past the honesty check on a budget that was

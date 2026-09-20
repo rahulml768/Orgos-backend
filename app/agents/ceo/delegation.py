@@ -162,8 +162,13 @@ class DelegationMixin:
         company_id = self.company_id
         cached = _snapshot_cache.get(company_id)
         snapshot_text = cached[1] if cached else ""
+        # Alex was answering these from the snapshot and the task she wrote - never from
+        # what the founder actually said. So a question the founder had already answered in
+        # their own message came back as "only the founder knows this".
+        job = getattr(self, "_job", None)
 
         def reply(question: str) -> str:
+            job_block = job.render(viewer="Alex") if job is not None else ""
             # Lazy: ceo_agent imports this mixin, so a module-level import would close the
             # circle. Every name here is defined above that import, so this is safe.
             from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, NEEDS_FOUNDER, _use_primary_provider, _llm_call
@@ -197,7 +202,8 @@ class DelegationMixin:
                 {
                     "role": "user",
                     "content": (
-                        f"Task I assigned: {delegated_task[:600]}\n\n"
+                        (f"{job_block}\n\n" if job_block else "")
+                        + f"Task I assigned: {delegated_task[:600]}\n\n"
                         f"Team member asks: {question}"
                     ),
                 },
@@ -335,20 +341,25 @@ class DelegationMixin:
         # EmployeeAgent._report_register for what happens when it is inferred instead.
         founder_said = getattr(self, "_current_user_message", "") or ""
         sub._founder_register = founder_register(founder_said)
+        # The founder's own words reach the specialist through the shared job file, which
+        # carries them unrewritten to every agent on this request - not by being pasted
+        # into this one delegation path. (That paste was added because Alex's tool argument
+        # truncated "kisi ne pricing ke baare mein comment kiya, reply draft karo" down to
+        # "reply draft karo" and Quinn asked for the comment instead of drafting. The job
+        # file fixes that for every hop, including the ones this paste never reached.)
+        sub._job = getattr(self, "_job", None)
+        job = sub._job
+        # Lazy: ceo_agent imports this mixin and base imports ceo_agent, so a module-level
+        # import would close the circle - the same reason every other import here is lazy.
+        from app.agents.base import _delivered_file_names
+        specialist_label = f"{specialist.get('name') or role} ({role.replace('_', ' ')})"
+        if job is not None:
+            job.assign("Alex (chief of staff)", specialist_label, task)
         run_task = deliverable_language_block(founder_said, task) + task
-        # Measured: Alex's tool arg truncated "kisi ne pricing ke baare mein comment
-        # kiya, reply draft karo" to "reply draft karo", so Quinn asked for the exact
-        # comment instead of drafting. The founder's full message has to travel with
-        # the task when the specialist is answering a comment.
-        if founder_said.strip() and founder_said.strip() not in task:
-            run_task = (
-                deliverable_language_block(founder_said, task)
-                + "FOUNDER'S FULL MESSAGE:\n"
-                + founder_said.strip()
-                + "\n\nTASK:\n"
-                + task
-            )
         result = sub.run(run_task)
+        if job is not None:
+            job.deliver(specialist_label, (result.get("output") or ""),
+                        _delivered_file_names(result))
         self._orch(event="node_done", id=node_id, duration_ms=int((time.time() - t0) * 1000))
         self._orch(event="node_done", id=alex_id)
         self._orch(event="activity", message="Done - Alex is writing your reply…")
@@ -810,8 +821,21 @@ class DelegationMixin:
         # EmployeeAgent._report_register for what happens when it is inferred instead.
         founder_said = getattr(self, "_current_user_message", "") or ""
         agent._founder_register = founder_register(founder_said)
+        # This path never carried the founder's own words at all - the director, and every
+        # specialist under it, worked from Alex's one-line paraphrase of them. The job file
+        # carries the original to all of them, and their assignments back to each other.
+        agent._job = getattr(self, "_job", None)
+        job = agent._job
+        from app.agents.base import _delivered_file_names
+        director_label = f"{director.get('name') or 'Director'} " \
+                         f"({(director.get('role') or 'director').replace('_', ' ')})"
+        if job is not None:
+            job.assign("Alex (chief of staff)", f"{director_label}, {dept['name']}", task)
         run_task = deliverable_language_block(founder_said, task) + task
         result = agent.run(run_task)
+        if job is not None:
+            job.deliver(director_label, (result.get("output") or ""),
+                        _delivered_file_names(result))
         self._orch(
             event="node_done",
             id=director_id,
@@ -1295,7 +1319,17 @@ class DelegationMixin:
         # calls don't carry the agents' memory tools, so pull relevant memory here -
         # otherwise the specialists just invent specifics and present fiction as fact.
         _mem = self._task_grounding(task)
-        ground = (
+        # These specialists are the furthest from the founder in the whole system: they run
+        # as bare LLM calls on "Shared task: <Alex's paraphrase>", with no agent loop, no
+        # tools and no prompt of their own. The job file is the only thing that puts the
+        # founder's actual sentence in front of them.
+        _job = getattr(self, "_job", None)
+        if _job is not None:
+            for p in participants:
+                _job.assign("Alex (chief of staff)",
+                            f"{_pname(p)} ({_prole(p)}, {p['dept']})", task)
+        _job_block = _job.render() if _job is not None else ""
+        ground = (f"{_job_block}\n\n" if _job_block else "") + (
             ("KNOWN COMPANY FACTS (treat as ground truth):\n" + _mem + "\n\n")
             if _mem else "No company facts were found in memory for this task.\n\n"
         ) + (
@@ -1359,6 +1393,8 @@ class DelegationMixin:
             txt = r2.get(i) or r1.get(i) or ""
             if txt:
                 outputs[f"{_pname(p)} ({p['dept']})"] = txt
+                if _job is not None:
+                    _job.deliver(f"{_pname(p)} ({_prole(p)}, {p['dept']})", txt)
 
         discussion = (transcript1 + "\n\n--- Round 2 (alignment) ---\n\n" + "\n\n".join(
             f"[{_pname(participants[i])} - {participants[i]['dept']}]\n{t}"
@@ -1416,6 +1452,8 @@ class DelegationMixin:
         sections = "\n\n".join(
             f"=== {dept} ===\n{str(out)[:2000]}" for dept, out in outputs.items()
         )
+        job = getattr(self, "_job", None)
+        job_context = job.render(viewer="Alex") if job is not None else ""
         try:
             resp = _llm_call(
                 _use_primary_provider(),
@@ -1442,7 +1480,8 @@ class DelegationMixin:
                     },
                     {
                         "role": "user",
-                        "content": f"Task: {task}\n\nDepartment outputs:\n{sections}",
+                        "content": (f"{job_context}\n\n" if job_context else "")
+                                   + f"Task: {task}\n\nDepartment outputs:\n{sections}",
                     },
                 ],
                 temperature=GROQ_TEMPERATURE_CHAT,

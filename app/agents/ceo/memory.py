@@ -30,11 +30,19 @@ log = get_logger(__name__)
 class MemoryMixin:
     """Recall tools, and the context loaded before Alex decides anything. Mixed into CeoAgent."""
 
+    @staticmethod
+    def _model_history(history: list[dict]) -> list[dict]:
+        # Database metadata (including job_file) is local context, not a valid
+        # provider message field. Keep tool protocol fields for callers using them.
+        fields = {"role", "content", "name", "tool_calls", "tool_call_id"}
+        return [{k: v for k, v in m.items() if k in fields} for m in (history or [])]
+
     def _history_messages_fast(self, history: list[dict]) -> list[dict]:
         """Stream path - keep recent turns only; skip the extra LLM summarize call."""
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
         from app.agents.ceo.agent import RECENT_TURNS
+        history = self._model_history(history)
         if len(history) <= RECENT_TURNS:
             return list(history)
         omitted = len(history) - RECENT_TURNS
@@ -345,7 +353,15 @@ class MemoryMixin:
         # entities+relationships (knowledge graph), any consequential decision, and any
         # trackable fact (temporal), so capture is reliable instead of depending on Alex
         # remembering to call a tool. Best-effort: never slows or breaks the turn.
-        self._ingest_memory_async(content)
+        #
+        # The team's own calls ride along in the SAME pass. A choice made while doing the
+        # work - who this is aimed at, what was ruled out - is exactly the kind of thing
+        # that has to survive the job it was made in, and it appears nowhere in the reply
+        # the founder reads. The extractor is strict about what counts as a decision, so
+        # handing it the job file's notes costs nothing when they are routine.
+        job = getattr(self, "_job", None)
+        decided = job.decisions_text() if job is not None else ""
+        self._ingest_memory_async(f"{content}\n\n{decided}" if decided else content)
 
     def _ingest_memory_async(self, text: str) -> None:
         if not text or len(text) < 40:
@@ -884,6 +900,7 @@ class MemoryMixin:
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
         from app.agents.ceo.agent import RECENT_TURNS
+        history = self._model_history(history)
         if len(history) <= RECENT_TURNS:
             return list(history)
         old = history[:-RECENT_TURNS]

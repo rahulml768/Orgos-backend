@@ -967,11 +967,18 @@ class MarketingDirector(EmployeeAgent):
                 "    director. Extra departments of work are a different, larger project.\n"
             )
 
+        # The decomposer is one LLM call away from the director's own prompt, so it never
+        # saw the founder - it split up Alex's summary and the rules below kept saying
+        # "what the founder asked" about a sentence the founder did not write.
+        job = getattr(self, "_job", None)
+        job_context = job.render(viewer=self.node.get("name") or "") if job is not None else ""
+
         prompt = (
             "You are a marketing director. Break the task below into concrete sub-tasks, then\n"
             "assign each to the BEST available team member.\n\n"
             f"Task: {task}\n\n"
-            f"Brand profile (category/positioning/differentiation) on file for this company: "
+            + (f"{job_context}\n\n" if job_context else "")
+            + f"Brand profile (category/positioning/differentiation) on file for this company: "
             f"{'YES' if brand_profile_on_file else 'NO'}.\n\n"
             f"Available team members:\n{team_text}\n\n"
             "Rules:\n"
@@ -1064,8 +1071,17 @@ class MarketingDirector(EmployeeAgent):
             "    sub-tasks (e.g. an analytics report for our site AND an SEO audit of another\n"
             "    site) each get depends_on null so they run in PARALLEL - never chain independent\n"
             "    work.\n\n"
+            "  - shared: the choices EVERY sub-task has to match for the parts to fit\n"
+            "    together - who the work is aimed at, the angle or message, the tone, a\n"
+            "    name/number/offer they will all refer to, what is off limits. Specialists\n"
+            "    working at the same time cannot see each other, so anything you leave open\n"
+            "    here gets decided differently by each of them, and the halves arrive not\n"
+            "    matching. Take these from what was actually asked; where it was left open\n"
+            "    and more than one sub-task depends on it, decide it yourself now. Leave the\n"
+            "    list empty when the sub-tasks genuinely do not touch each other.\n\n"
             "Return ONLY valid JSON:\n"
             '{"sub_tasks": [{"task": "...", "role": "role_slug", "depends_on": "role_slug"|null, "reason": "..."}], '
+            '"shared": ["a choice every sub-task must match"], '
             '"gaps": ["capability not covered by any agent"]}'
         )
 
@@ -1094,6 +1110,13 @@ class MarketingDirector(EmployeeAgent):
 
         sub_tasks = plan.get("sub_tasks") or []
         gaps = plan.get("gaps") or []
+        # Settle the shared choices BEFORE anyone is dispatched. Recorded in the job file
+        # rather than pasted into each sub-task, so the specialists, anyone they consult and
+        # a later turn of this conversation are all working from the same call.
+        if job is not None:
+            for shared in [s for s in (plan.get("shared") or [])
+                           if isinstance(s, str) and s.strip()][:6]:
+                job.note(self._job_label(), "decision", shared)
         sub_tasks = _consolidate_by_role(sub_tasks)
         sub_tasks = self._repair_urls_in_subtasks(task, sub_tasks)
 
@@ -1183,6 +1206,12 @@ class MarketingDirector(EmployeeAgent):
         independent = [s for s in sub_tasks if not norm(s.get("depends_on"))]
         dependent = [s for s in sub_tasks if norm(s.get("depends_on"))]
         before = len(delegations)
+
+        # The whole plan goes into the job file before the first specialist starts, so each
+        # of them can see what the others were asked for - including the ones running
+        # alongside them, who are the ones they can most easily contradict.
+        for s in sub_tasks:
+            self._job_assign(s.get("role") or "", s.get("task") or "")
 
         def run_one(s: dict) -> tuple[list, str | None]:
             local: list = []

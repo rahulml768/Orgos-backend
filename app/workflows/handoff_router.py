@@ -177,7 +177,26 @@ class WorkflowHandoffRouter:
                 tasks.update_task(task["id"], company_id, {"status": "pending"})
                 return task
             from app.agents.registry import agent_for
+            from app.agents.job_file import JobFile
             agent = agent_for(company_id, node, depth=0)
+            # The handoff crosses into another department, which is exactly where the
+            # original request stops travelling: this task text was written by the
+            # workflow about the workflow. The run's own job file carries what the
+            # founder asked at intake, and what the first department decided.
+            ctx = (state or {}).get("context") or {}
+            inputs = run.get("inputs") or {}
+            given = "\n".join(f"{k}: {v}" for k, v in inputs.items()
+                              if v not in (None, "", []) and not str(k).startswith("_"))
+            agent._job = JobFile.open(
+                f"Workflow started: {template.get('name') or template.get('slug') or ''}\n{given}".strip(),
+                requested_by="the founder, in what they filled in to start this workflow",
+                prior=ctx.get("job_file"),
+            )
+            agent._job.assign(
+                f"{template.get('name') or 'The previous workflow'}",
+                f"{node.get('name') or target.get('name')} ({target.get('name')})",
+                task_text,
+            )
             result = agent.run(task_text, context)
             output = (result.get("output") or "").strip()
             tasks.update_task(task["id"], company_id,

@@ -2647,6 +2647,9 @@ class ContentBaseAgent(EmployeeAgent):
 
         designer = agent_for(self.company_id, row)
         designer._task = self._task or f"image for a {args.get('platform') or 'social'} post"
+        # Same job, so anything the designer records lands where the rest of the team reads
+        # it - this is a handoff like any other, just one specialist to another.
+        designer._job = getattr(self, "_job", None)
         brief = {
             "headline": headline,
             "subline": (args.get("subline") or "").strip(),
@@ -2670,6 +2673,17 @@ class ContentBaseAgent(EmployeeAgent):
 
         asset_id = result.get("asset_id")
         self._record_asset_from_designer(asset_id, args.get("platform") or "")
+        # The id, in the job file, as a fact. Whoever schedules or reuses this picture
+        # later - another specialist this turn, or a follow-up message - needs the real id
+        # rather than the knowledge that some image exists.
+        job = getattr(self, "_job", None)
+        if job is not None and asset_id:
+            job.deliver(
+                f"{row.get('name') or 'Creative designer'} (creative designer), "
+                f"for {self.node.get('name') or 'the writer'}",
+                f"image for the {brief['platform']} post: {headline}",
+                [f"image asset {asset_id}"],
+            )
         return (
             {"success": True, "asset_id": asset_id,
              "art_direction": result.get("art_direction"),

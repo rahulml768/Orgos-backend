@@ -223,6 +223,7 @@ class EmployeeChatService:
 
         referral = self._check_referral(emp, user_message, mode, cls=cls)
         m_low = (user_message or "").lower()
+        job = None  # set only when this turn actually put an agent to work
         if ig.is_launch_confirmation(user_message, convo):
             missing = ig.missing_for_task(self._integrations, company_id, convo, role)
             reply = ig.confirmation_block_message(
@@ -241,7 +242,8 @@ class EmployeeChatService:
                 reply = ig.block_message(missing, emp.get("name"))
             else:
                 task = self._synthesize_work_task(history, user_message)
-                reply = self._run_agent(company_id, emp, task, context)
+                reply, job = self._run_agent(company_id, emp, task, context,
+                                             said=user_message, history=history)
         else:
             reply = self._run_conversational(emp, user_message, context)
 
@@ -251,12 +253,15 @@ class EmployeeChatService:
         )
 
         self._messages.add(session_id, "user", user_message)
-        self._messages.add(
-            session_id,
-            "assistant",
-            reply,
-            metadata={"employee_id": employee_id, "employee_name": emp.get("name")},
-        )
+        assistant_meta = {"employee_id": employee_id, "employee_name": emp.get("name")}
+        if job is not None:
+            try:
+                stored = job.to_persist()
+                if stored.get("entries"):
+                    assistant_meta["job_file"] = stored
+            except Exception as e:
+                log.warning(f"employee chat job file save failed: {e}")
+        self._messages.add(session_id, "assistant", reply, metadata=assistant_meta)
         self._sessions.touch(session_id)
 
         return {
@@ -764,16 +769,31 @@ class EmployeeChatService:
             )
         return "\n".join(parts)
 
-    def _run_agent(self, company_id: str, emp: dict, user_message: str, context: str) -> str:
+    def _run_agent(self, company_id: str, emp: dict, user_message: str, context: str,
+                   *, said: str = "", history: list | None = None) -> tuple[str, object | None]:
+        """Run the employee on this task. Returns the reply and the job file it worked from.
+
+        `said` is what the founder actually typed. The task above it is a synthesis of the
+        conversation, which is useful to work from and is NOT what was asked - so the
+        original goes into the job file and travels to anyone this employee delegates to
+        or consults (agents/job_file.py).
+        """
         node = {k: emp[k] for k in emp if k != "department"}
         agent = agent_for(company_id, node)
+        from app.agents.job_file import JobFile
+        agent._job = JobFile.open(
+            said or user_message,
+            requested_by=f"the founder, talking directly to {emp.get('name') or 'them'}",
+            history=history or [],
+            prior=JobFile.latest_persisted(history or []),
+        )
         try:
             result = agent.run(user_message, context=context)
             out = (result.get("output") or "").strip() or "I couldn't respond right now - try again."
-            return out
+            return out, agent._job
         except Exception as e:
             log.error(f"employee chat failed [{emp.get('name')}]: {e}")
-            return "Something went wrong on my side. Please try again in a moment."
+            return "Something went wrong on my side. Please try again in a moment.", None
 
     # ── Status (Phase 2) ──────────────────────────────────────────────────────
 

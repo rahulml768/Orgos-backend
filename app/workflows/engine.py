@@ -927,6 +927,39 @@ class WorkflowEngine:
             })
         return items[-self._REVIEW_MAX_ITEMS:]
 
+    # ── The run's job file (agents/job_file.py) ───────────────────────────────
+    #
+    # ONE FILE FOR THE WHOLE RUN, not one per step. Steps run minutes or days apart, in
+    # different processes, and a step that opened its own file would know only the
+    # sentence rendered into its own task - which is how a condition the founder gave at
+    # intake stops travelling after the first step. It lives in the run's state, which is
+    # already persisted between steps, and is rebuilt for each one.
+
+    def _run_job_file(self, inputs: dict, state: dict, template: dict | None = None):
+        from app.agents.job_file import JobFile
+
+        ctx = state.setdefault("context", {})
+        given = "\n".join(
+            f"{k}: {v}" for k, v in (inputs or {}).items()
+            if v not in (None, "", []) and not str(k).startswith("_")
+        )
+        name = (template or {}).get("name") or (template or {}).get("slug") or "this workflow"
+        request = f"Workflow started: {name}\n{given}".strip()
+        return JobFile.open(
+            request,
+            requested_by="the founder, in what they filled in to start this workflow",
+            prior=ctx.get("job_file"),
+        )
+
+    @staticmethod
+    def _keep_job_file(state: dict, job) -> None:
+        if job is None:
+            return
+        try:
+            state.setdefault("context", {})["job_file"] = job.to_persist()
+        except Exception as e:
+            log.warning(f"workflow job file save failed: {e}")
+
     def _prior_outputs_context(self, state: dict) -> str:
         """Compact digest of already-completed step outputs, handed to each agent
         as context. A synthesis step (e.g. the director's final report) then builds
@@ -1011,7 +1044,11 @@ class WorkflowEngine:
 
     def _run_agent_step(
         self, company_id: str, department_id: str, step: dict, inputs: dict, state: dict,
+        job=None,
     ) -> dict:
+        """`job` is passed in when several branches of one step run at the same time: they
+        share the single file (it is thread-safe) instead of each rebuilding one from the
+        stored copy and then overwriting the others' entries on the way out."""
         from app.agents.registry import agent_for
 
         role = (step.get("role") or "").strip().lower()
@@ -1023,10 +1060,17 @@ class WorkflowEngine:
         context = self._prior_outputs_context(state)
         log.info(f"Workflow agent step: {role} - {task[:80]}")
         agent = agent_for(company_id, node, depth=0)
+        shared_job = job is not None
+        job = job or self._run_job_file(inputs, state)
+        agent._job = job
+        job.assign("This workflow", f"{node.get('name') or role} ({role})", task)
         # Single attempt - retries are handled once, uniformly, by the caller
         # (_run_one_dag_step wraps the whole step in the shared retry policy).
         result = agent.run(task, context)
         output = (result.get("output") or "").strip()
+        job.deliver(f"{node.get('name') or role} ({role})", output)
+        if not shared_job:
+            self._keep_job_file(state, job)
         return {
             "role": role,
             "agent_name": node.get("name"),
@@ -1039,6 +1083,17 @@ class WorkflowEngine:
     ) -> dict:
         branches = step.get("branches") or []
         outputs: dict[str, str] = {}
+        # Branches run together, so they share one file - each of them can then see what
+        # the others were asked for, which is the whole reason it is recorded up front.
+        job = self._run_job_file(inputs, state)
+        for branch in branches:
+            role = (branch.get("role") or "").strip()
+            # Resolved to the same label _run_agent_step uses, or the pre-record and the
+            # branch's own record are two entries for one piece of work.
+            node = self._agents.find_in_department(department_id, role) if role else None
+            job.assign("This workflow",
+                       f"{(node or {}).get('name') or role or 'specialist'} ({role})",
+                       branch.get("task") or "")
 
         def run_branch(branch: dict) -> tuple[str, str]:
             bid = branch.get("id") or branch["role"]
@@ -1048,7 +1103,7 @@ class WorkflowEngine:
             }
             sub = {**step, "kind": STEP_AGENT, "role": branch["role"], "task": branch["task"],
                    "id": bid}
-            out = self._run_agent_step(company_id, department_id, sub, inputs, state)
+            out = self._run_agent_step(company_id, department_id, sub, inputs, state, job)
             state.setdefault("steps", {})[bid] = {
                 "status": STEP_DONE,
                 "role": branch["role"],
@@ -1064,6 +1119,7 @@ class WorkflowEngine:
             bid, text = fut.result()
             outputs[bid] = text
 
+        self._keep_job_file(state, job)
         combined = "\n\n---\n\n".join(f"[{k}]\n{v[:1200]}" for k, v in outputs.items())
         return {"role": "parallel", "output": combined, "summary": f"{len(outputs)} branches completed"}
 
@@ -1071,6 +1127,7 @@ class WorkflowEngine:
         self, company_id: str, department_id: str, role: str, task: str, context: str,
         *,
         director_reply_fn=None,
+        job=None,
     ) -> tuple[dict, str]:
         """Resolve the department agent for `role` and run one task. Returns
         (node, output_text). Single attempt - retries are handled once,
@@ -1089,8 +1146,14 @@ class WorkflowEngine:
         agent = agent_for(company_id, node, depth=depth)
         if director_reply_fn:
             agent._director_reply_fn = director_reply_fn
+        if job is not None:
+            agent._job = job
+            job.assign("This workflow", f"{node.get('name') or role} ({role})", task)
         result = agent.run(task, context)
-        return node, (result.get("output") or "").strip()
+        output = (result.get("output") or "").strip()
+        if job is not None:
+            job.deliver(f"{node.get('name') or role} ({role})", output)
+        return node, output
 
     def _run_discussion_step(
         self, company_id: str, department_id: str, step: dict, inputs: dict, state: dict,
@@ -1103,6 +1166,7 @@ class WorkflowEngine:
         if len(participants) < 2 or not lead:
             raise RuntimeError("Discussion needs >=2 participants and a lead")
         base_context = self._prior_outputs_context(state)
+        job = self._run_job_file(inputs, state)
         log.info(f"Workflow discussion: {len(participants)} agents on '{question[:60]}'")
 
         proposals: dict[str, str] = {}
@@ -1144,7 +1208,7 @@ class WorkflowEngine:
             reply_fn = _lead_reply if role != lead else None
             node, out = self._invoke_agent(
                 company_id, department_id, role, prompt, base_context,
-                director_reply_fn=reply_fn,
+                director_reply_fn=reply_fn, job=job,
             )
             return role, node.get("name") or role, out
 
@@ -1165,8 +1229,12 @@ class WorkflowEngine:
             f"reasoning.\n\nQuestion: {question}\n\nProposals:\n{transcript}"
         )
         lead_node, decision = self._invoke_agent(
-            company_id, department_id, lead, synth_task, base_context,
+            company_id, department_id, lead, synth_task, base_context, job=job,
         )
+        # The agreed approach is the decision the rest of the run has to build on, so it
+        # goes in as one rather than being left inside a step output nobody reads again.
+        job.note(f"{lead_node.get('name') or lead} (lead)", "decision", decision)
+        self._keep_job_file(state, job)
 
         state.setdefault("discussions", {})[step.get("id")] = {
             "question": question,
@@ -1205,6 +1273,9 @@ class WorkflowEngine:
         validation_rules: list[dict] = step.get("validation_rules") or []
         base_context = self._prior_outputs_context(state)
         step_id = step.get("id") or role
+        # The reviewer needs it most: a critique is judged against what was actually asked
+        # for, and a reviewer reading only the rendered step task is reviewing a paraphrase.
+        job = self._run_job_file(inputs, state)
 
         log.info(
             f"Workflow review: {role} → {reviewer} "
@@ -1212,7 +1283,7 @@ class WorkflowEngine:
         )
 
         worker_node, work = self._invoke_agent(
-            company_id, department_id, role, task, base_context,
+            company_id, department_id, role, task, base_context, job=job,
         )
 
         # ── Validation gate (free, no LLM) ───────────────────────────────────
@@ -1263,7 +1334,7 @@ class WorkflowEngine:
                 f"Original task: {task}\n\nWork:\n{work[:2500]}"
             )
             _, critique = self._invoke_agent(
-                company_id, department_id, reviewer, critique_task, base_context,
+                company_id, department_id, reviewer, critique_task, base_context, job=job,
             )
             critiques.append(critique)
             if critique.strip().upper().startswith("APPROVED"):
@@ -1276,9 +1347,10 @@ class WorkflowEngine:
                 f"Reviewer feedback:\n{critique[:1500]}"
             )
             worker_node, work = self._invoke_agent(
-                company_id, department_id, role, revise_task, base_context,
+                company_id, department_id, role, revise_task, base_context, job=job,
             )
             failure_block = ""  # subsequent rounds: reviewer has full context
+        self._keep_job_file(state, job)
 
         state.setdefault("reviews", {})[step_id] = {
             "worker": worker_node.get("name") or role,
@@ -1393,11 +1465,17 @@ class WorkflowEngine:
 
         from app.agents.registry import agent_for
         ai_outputs: list[str] = []
+        job = self._run_job_file(inputs, state)
         for alloc in plan.ai:
             agent = agent_for(company_id, alloc.node, depth=0)
+            agent._job = job
             sub_task = f"Do {alloc.count} of the following: {task_text}"
+            job.assign("This workflow", alloc.name, sub_task)
             result = agent.run(sub_task, context)
-            ai_outputs.append(f"{alloc.name} ({alloc.count}): {(result.get('output') or '').strip()}")
+            out_text = (result.get("output") or "").strip()
+            job.deliver(alloc.name, out_text)
+            ai_outputs.append(f"{alloc.name} ({alloc.count}): {out_text}")
+        self._keep_job_file(state, job)
         combined_ai_output = "\n\n".join(ai_outputs)
 
         # Merge by user_id so the same person named twice gets one task.

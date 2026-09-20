@@ -26,8 +26,8 @@ def make_engine(responder):
     eng._agents = _StubAgents()
     calls: list[dict] = []
 
-    def fake_invoke(self, company_id, department_id, role, task, context, director_reply_fn=None):
-        calls.append({"role": role, "task": task, "context": context})
+    def fake_invoke(self, company_id, department_id, role, task, context, director_reply_fn=None, job=None):
+        calls.append({"role": role, "task": task, "context": context, "job": job})
         node = {"name": role.replace("_", " ").title()}
         return node, responder(role, task)
 
@@ -58,6 +58,8 @@ def test_discussion_full_flow():
 
     # 3 parallel proposals + 1 lead synthesis
     assert len(eng._calls) == 4
+    assert eng._calls[0]["job"] is not None
+    assert all(c["job"] is eng._calls[0]["job"] for c in eng._calls)
     propose = [c for c in eng._calls if "TEAM DISCUSSION" in c["task"]]
     assert {c["role"] for c in propose} == {
         "campaign_manager", "content_writer", "brand_voice_specialist",
@@ -87,9 +89,9 @@ def test_discussion_passes_prior_context():
     # capture context handed to participants
     orig = eng._invoke_agent
 
-    def capture(self, company_id, department_id, role, task, context, director_reply_fn=None):
+    def capture(self, company_id, department_id, role, task, context, director_reply_fn=None, job=None):
         seen.setdefault(role, context)
-        return orig(company_id, department_id, role, task, context, director_reply_fn=director_reply_fn)
+        return orig(company_id, department_id, role, task, context, director_reply_fn=director_reply_fn, job=job)
 
     eng._invoke_agent = types.MethodType(capture, eng)
 

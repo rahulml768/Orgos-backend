@@ -173,7 +173,7 @@ def test_the_answer_goes_out_before_the_mirror_is_written(monkeypatch):
     monkeypatch.setattr(gw.MessagingGateway, "_resolve_company",
                         lambda self, msg, q: ({"id": "co-1"}, None))
     monkeypatch.setattr(gw.MessagingGateway, "_ask_alex",
-                        lambda self, c, t, msg, q=None: ("Score 79/100.", []))
+                        lambda self, c, t, msg, q=None: ("Score 79/100.", [], None))
     monkeypatch.setattr(gw.mirror if hasattr(gw, "mirror") else __import__(
         "app.messaging.mirror", fromlist=["x"]), "mirror_turn",
         lambda *a, **k: order.append("mirror"))
@@ -190,7 +190,7 @@ def test_a_failed_mirror_does_not_break_the_reply(monkeypatch):
     monkeypatch.setattr(gw.MessagingGateway, "_resolve_company",
                         lambda self, msg, q: ({"id": "co-1"}, None))
     monkeypatch.setattr(gw.MessagingGateway, "_ask_alex",
-                        lambda self, c, t, msg, q=None: ("Done.", []))
+                        lambda self, c, t, msg, q=None: ("Done.", [], None))
     monkeypatch.setattr(mir, "mirror_turn",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")))
 

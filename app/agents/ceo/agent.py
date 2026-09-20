@@ -1142,6 +1142,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         from app.agents.intent_router import IntentRouter
         self._router = IntentRouter()
         self._thread_id: str | None = None
+        # This turn's job file, and the one left by an earlier turn of the same chat
+        # (set by the caller from the stored messages - see chat_service).
+        self._job = None
+        self._prior_job: dict | None = None
         self._chat_history: list[dict] = []
         self._orch_queue: "queue.Queue | None" = None
         # The message currently being handled - used to re-route a hallucinated
@@ -5067,6 +5071,16 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             if any(a.get("changed_something") is not False for a in delegated):
                 return ""
         try:
+            job = getattr(self, "_job", None)
+            request = getattr(self, "_current_user_message", "") or ""
+            delivered = [e["text"] for e in job.entries()
+                         if e.get("kind") == "output" and not e.get("carried")] if job else []
+            claim_context = (
+                f"USER REQUEST: {request[:2000]}\n\n"
+                + ("DRAFTS / TEXT RETURNED BY THE TEAM (not evidence of external actions):\n"
+                   + "\n".join(delivered[-6:]) + "\n\n" if delivered else "")
+                + f"ASSISTANT REPLY TO CHECK:\n{reply[:2000]}"
+            )
             resp = _llm_call_resilient(
                 model=GROQ_MODEL, temperature=0, max_tokens=150,
                 response_format={"type": "json_object"},
@@ -5083,6 +5097,9 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "question, or anything the tools above could have found is fine. Only "
                     "answer true when the reply reports something those tools plainly did "
                     "not do.\n"
+                    "FUTURE INTENT IS NOT COMPLETED WORK: 'On it - I'll draft this and "
+                    "send it to the social media manager' describes an internal handoff "
+                    "that is about to happen, not an external message already sent.\n"
                     "A REPLY THAT ASKS FOR SOMETHING IS NOT A CLAIM. Saying the work is "
                     "blocked, listing what is still missing, naming what is waiting on an "
                     "approval, or putting a question to the reader are all ways of "
@@ -5104,7 +5121,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "substitution carried a whole false report - an ad was written, "
                     "and the founder was told the campaign was live.\n"
                     "Reply JSON only: {\"claimed\": true|false, \"quote\": \"<the sentence, or empty>\"}"},
-                    {"role": "user", "content": reply[:2000]}],
+                    {"role": "user", "content": claim_context}],
             )
             import json as _json
             import re as _re
@@ -5113,7 +5130,16 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             if not m:
                 return ""
             data = _json.loads(m.group(0))
-            return str(data.get("quote") or "").strip() if data.get("claimed") else ""
+            quote = str(data.get("quote") or "").strip() if data.get("claimed") else ""
+            # The streamed lead-in announces intent before delegation. A judge has
+            # repeatedly labelled that exact future-tense sentence a completed send.
+            future = re.search(r"(?i)\b(?:I|we)(?:['’]ll| will)\b", quote)
+            completed = re.search(
+                r"(?i)\b(?:sent|posted|published|scheduled|launched|changed|updated|"
+                r"paused|enabled|created|checked|audited|delivered|live|done|have|has|already|now)\b", quote)
+            if future and not completed:
+                return ""
+            return quote
         except Exception as e:
             log.debug(f"change-claim check skipped: {e}")
             return ""
@@ -5698,10 +5724,6 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         the SSE event loop responsive.
         """
         events: list[dict] = []
-        # Same backstop as the sync path. Chat is almost always streamed, so leaving
-        # the unchecked-platform check only on _finalize_reply meant the measured
-        # failure mode ("violates Google's Unfair Claims policy" with no tool opened)
-        # still reached the founder with no caveat.
         try:
             claim = await asyncio.to_thread(self._unchecked_platform_claim, reply, actions)
         except Exception as e:
@@ -5858,6 +5880,21 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
           Phase 2 - final text response streamed token-by-token via AsyncGroq
         """
         self._current_user_message = user_message or ""
+        # THE JOB FILE for this turn - see agents/job_file.py. Opened before routing, so
+        # everything this turn hands out carries it. What it holds exists nowhere else
+        # while the turn is running: this message is only written to memory once the reply
+        # is finished (_save_response_memory), so an agent working right now cannot look it
+        # up - it can only be handed down.
+        from app.agents.job_file import JobFile
+        self._job = JobFile.open(
+            user_message or "",
+            requested_by=(
+                "an automated run - no founder is in the loop"
+                if getattr(self, "_tools_override", None) is not None else "the founder"
+            ),
+            history=history or [],
+            prior=getattr(self, "_prior_job", None) or JobFile.latest_persisted(history or []),
+        )
         yield {"type": "status", "message": "Thinking"}
         await asyncio.sleep(0)
 
@@ -5891,6 +5928,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 system_prompt += f"\n\nPREVIOUS REJECTION:\n{rejected}"
 
         messages = [{"role": "system", "content": system_prompt}]
+        job_message = {"role": "system", "content": self._job.render(viewer="Alex")}
+        messages.append(job_message)
         messages.extend(hist_msgs)
         auto_ctx = await self._await_auto_context(auto_ctx_task)
         if auto_ctx:
@@ -6662,6 +6701,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # ── Phase 1: Tool-calling iterations ─────────────────────────────────
         live_streamed = ""  # non-empty ⇒ the answer already went out token-by-token
         for iteration in range(MAX_ITERATIONS - 1):
+            job_message["content"] = self._job.render(viewer="Alex")
             if skip_phase1:
                 break
             msg = None
@@ -7123,6 +7163,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 break
 
         # ── Phase 2: Final text response ──────────────────────────────────────
+        job_message["content"] = self._job.render(viewer="Alex")
         # Inject a real-time ground-truth of what was ACTUALLY done this turn so
         # the model can't hallucinate extra tasks/drafts in its closing reply.
         grounding = self._grounding_facts(actions)

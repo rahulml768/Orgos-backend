@@ -360,14 +360,14 @@ class MessagingGateway:
                 if problem:
                     msg.reply(problem)
                 return
-            reply_text, actions = self._ask_alex(company, text, msg, question)
+            reply_text, actions, job = self._ask_alex(company, text, msg, question)
             threads.remember(msg.platform.value, msg.thread_id, text, reply_text)
             if question:
                 self._close_question(question, company, text)
         except Exception as e:
             log.error(f"messaging gateway run failed: {e}")
             reply_text = "Something went wrong handling that - try again in a moment."
-            company, actions = None, []
+            company, actions, job = None, [], None
         try:
             msg.reply(reply_text)
         except Exception as e:
@@ -377,10 +377,11 @@ class MessagingGateway:
         # After the reply, never before it. This is a copy for the app; nothing about it is
         # worth delaying an answer already waiting on someone's phone.
         if company:
-            self._mirror(company, msg, text, reply_text)
+            self._mirror(company, msg, text, reply_text, job)
 
     @staticmethod
-    def _mirror(company: dict, msg: InboundMessage, text: str, reply_text: str) -> None:
+    def _mirror(company: dict, msg: InboundMessage, text: str, reply_text: str,
+                job=None) -> None:
         """Write the exchange into the app's chat, so a phone conversation is not a
         conversation that only exists on the phone.
 
@@ -393,7 +394,8 @@ class MessagingGateway:
 
             ref = mirror.conversation_ref(msg.platform.value, msg.channel_id)
             mirror.mirror_turn(company.get("id"), ref, text, reply_text,
-                               platform=msg.platform.value, user_name=msg.user_name)
+                               platform=msg.platform.value, user_name=msg.user_name,
+                               job_file=(job.to_persist() if job is not None else None))
         except Exception as e:
             # `mirror_turn` guards itself, so this catches what it cannot: an import that
             # fails, a signature that drifts. Belt and braces on purpose - the answer has
@@ -465,10 +467,11 @@ class MessagingGateway:
             log.warning(f"messaging: could not route the answer: {e}")
 
     def _ask_alex(self, company: dict, text: str, msg: InboundMessage,
-                  question: dict | None = None) -> tuple[str, list[dict]]:
+                  question: dict | None = None) -> tuple[str, list[dict], object | None]:
         """Run the text through Alex - the same agent the web chat uses.
 
-        Returns the final text reply and the actions taken. The actions used to be
+        Returns the final text reply, the actions taken, and this turn's job file. The
+        actions used to be
         discarded here, which was fine while a chat reply was only ever words; it stopped
         being fine once the answer could be "here is your report", because the report
         itself is in there.
@@ -478,9 +481,19 @@ class MessagingGateway:
         agent = CeoAgent(company["id"])
         agent._on_progress = self._progress_bridge(msg)
         history = threads.history(msg.platform.value, msg.thread_id)
+        # What the team settled on an earlier message in this same conversation. The thread
+        # store above holds only text, so this comes from the mirrored session - which is
+        # the same conversation, written down (agents/job_file.py).
+        try:
+            from app.messaging import mirror
+            agent._prior_job = mirror.latest_job_file(
+                company["id"], mirror.conversation_ref(msg.platform.value, msg.channel_id))
+        except Exception as e:
+            log.debug(f"messaging: no earlier job file ({e})")
         reply, actions = agent.run(
             company, history=history, user_message=self._frame(text, msg, question),
         )
+        job = getattr(agent, "_job", None)
 
         # THE SAME TURN, REMEMBERED THE SAME WAY. The web chat feeds every finished turn to
         # memory capture; this path calls the agent directly and did not, so the identical
@@ -491,7 +504,10 @@ class MessagingGateway:
         # The RAW text is captured, not the framed version: the frame adds who is speaking
         # and where, which is scaffolding for the model rather than something that happened.
         self._capture(company["id"], text, reply or "")
-        return reply or "Done.", (actions or [])
+        # The job file rides back to the caller rather than onto `self`: this gateway is a
+        # module-level singleton shared by every conversation, so anything kept on it would
+        # be another conversation's by the time it was read.
+        return reply or "Done.", (actions or []), job
 
     @staticmethod
     def _capture(company_id: str, user_message: str, reply: str) -> None:
