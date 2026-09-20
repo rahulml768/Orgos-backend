@@ -549,6 +549,9 @@ class WorkflowEngine:
         inputs = run.get("inputs") or {}
         state = dict(run.get("state") or {"steps": {}, "context": {}})
         state.setdefault("steps", {})
+        # So every step's job file can name the workflow it belongs to - see _run_job_file.
+        state.setdefault("context", {}).setdefault(
+            "workflow_name", template.get("name") or template.get("slug") or "")
         steps_state = state["steps"]
 
         run = self._repo.update_run(run_id, company_id, {"status": RUN_RUNNING}) or run
@@ -943,7 +946,11 @@ class WorkflowEngine:
             f"{k}: {v}" for k, v in (inputs or {}).items()
             if v not in (None, "", []) and not str(k).startswith("_")
         )
-        name = (template or {}).get("name") or (template or {}).get("slug") or "this workflow"
+        # The name is stored on the run rather than passed down: most steps never see the
+        # template, and "Workflow started: this workflow" tells the agent nothing about
+        # what it is part of.
+        name = ((template or {}).get("name") or (template or {}).get("slug")
+                or ctx.get("workflow_name") or "this workflow")
         request = f"Workflow started: {name}\n{given}".strip()
         return JobFile.open(
             request,

@@ -177,6 +177,18 @@ def test_workflow_steps_share_one_file_through_the_run_state():
         ln for ln in rendered.splitlines() if "enterprise buyers only" in ln)
 
 
+def test_workflow_steps_are_told_which_workflow_they_are_in():
+    """Most steps never see the template, so the name is carried on the run - otherwise
+    the request reads 'Workflow started: this workflow', which tells the agent nothing."""
+    from app.workflows.engine import WorkflowEngine
+
+    engine = WorkflowEngine()
+    state: dict = {"steps": {}, "context": {"workflow_name": "Weekly content pipeline"}}
+    rendered = engine._run_job_file({"topic": "AI employees"}, state).render()
+    asked = next(ln for ln in rendered.splitlines() if ln.startswith('"Workflow started:'))
+    assert asked == '"Workflow started: Weekly content pipeline'
+
+
 def test_parallel_specialists_can_all_record_at_once():
     """Specialists run in threads; a lost note is a decision somebody silently contradicts."""
     job = _file()
