@@ -16,7 +16,20 @@ from datetime import datetime, timedelta, timezone
 
 from app.services.hiring.interview_invite_service import InterviewInviteService
 
-BASE = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
+def _future_tuesday() -> datetime:
+    """A Tuesday two weeks out, 10:00 UTC. A fixed date went into the past and turned
+    every window test into PAST_WINDOW - tested against the calendar, not the code."""
+    day = datetime.now(timezone.utc).replace(hour=10, minute=0, second=0, microsecond=0)
+    day += timedelta(days=14)
+    return day + timedelta(days=(1 - day.weekday()) % 7)
+
+
+BASE = _future_tuesday()
+
+
+def _instants(slots):
+    """Slots come back in the company's timezone; compare the moments, not the spelling."""
+    return [datetime.fromisoformat(s) for s in slots]
 
 
 def _patched(monkeypatch, rows=None, freebusy=None, connected=False):
@@ -235,7 +248,7 @@ def test_booked_times_are_dropped_before_anyone_is_offered_one(monkeypatch):
                  freebusy={"busy": [(BASE, BASE + timedelta(hours=1))]})
     out = svc.open_slots("co1", duration_minutes=30, count=3)
 
-    assert BASE.isoformat() not in out["slots"]
+    assert BASE not in _instants(out["slots"])
     assert len(out["slots"]) == 2
     assert out["calendar_checked"] is True
 
@@ -245,7 +258,7 @@ def test_a_diary_we_could_not_read_is_reported_not_hidden(monkeypatch):
     svc = _avail(monkeypatch, slots=[BASE], connected=False)
     out = svc.open_slots("co1", duration_minutes=30, count=3)
 
-    assert out["slots"] == [BASE.isoformat()]
+    assert _instants(out["slots"]) == [BASE]
     assert out["calendar_checked"] is False
 
 
@@ -266,8 +279,8 @@ def test_next_week_means_not_this_week(monkeypatch):
     out = svc.open_slots("co1", duration_minutes=30, count=3,
                          earliest=(BASE + timedelta(days=5)).isoformat())
 
-    assert out["slots"][0] == (BASE + timedelta(days=5)).isoformat()
-    assert all(s >= (BASE + timedelta(days=5)).isoformat() for s in out["slots"])
+    assert _instants(out["slots"])[0] == BASE + timedelta(days=5)
+    assert all(t >= BASE + timedelta(days=5) for t in _instants(out["slots"]))
 
 
 def test_a_floor_past_the_horizon_says_so(monkeypatch):
@@ -286,7 +299,7 @@ def test_tomorrow_means_tomorrow_not_tomorrow_onwards(monkeypatch):
                          earliest=BASE.date().isoformat(),
                          latest=BASE.date().isoformat())
 
-    assert out["slots"] == [BASE.isoformat()]      # only the one day
+    assert _instants(out["slots"]) == [BASE]      # only the one day
 
 
 def test_a_latest_date_covers_the_whole_of_that_day(monkeypatch):
@@ -296,8 +309,8 @@ def test_a_latest_date_covers_the_whole_of_that_day(monkeypatch):
     out = svc.open_slots("co1", duration_minutes=30, count=5,
                          latest=BASE.date().isoformat())
 
-    assert late.isoformat() in out["slots"]
-    assert (BASE + timedelta(days=1)).isoformat() not in out["slots"]
+    assert late in _instants(out["slots"])
+    assert BASE + timedelta(days=1) not in _instants(out["slots"])
 
 
 def test_a_window_with_nothing_in_it_says_so(monkeypatch):

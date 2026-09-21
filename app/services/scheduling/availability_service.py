@@ -32,19 +32,17 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-#: How many raw slots to generate per slot actually wanted. The busy filter removes some,
-#: and an `earliest` cut-off removes more, so asking for exactly what we need returns fewer
-#: than we need on any diary that is not empty.
-# Twelve, not six. Generation walks each working day from its start, so the candidate
-# pool IS the front of the day - at six, three slots came from eighteen candidates that
-# barely reached lunchtime, and _spread could only ever choose between 10:00, 10:30 and
-# 11:00. Spreading the hour needs a day to spread across. MAX_GENERATED still caps the
-# work, and every extra candidate is discarded in the same pass.
-OVERSAMPLE = 12
-
-#: Ceiling on that oversampling. Generating a hundred candidate times to hand back three is
-#: work nobody sees, and the horizon runs out long before it helps.
-MAX_GENERATED = 40
+#: EVERY candidate time in the window is generated, then the busy ones are removed.
+#
+# Generation used to stop at `count * 12` (capped at 40), walking each day from its start -
+# so the candidate pool was the FRONT of the window. Measured live: asked for one 90-minute
+# block on a Monday busy 11:00-16:00, the twelve candidates ran 10:00-15:30, every one
+# overlapped, and the answer was "nothing free" with 16:00-18:00 open. Focus time jumped to
+# Tuesday and a weekly series booked nothing. A limit applied before the busy filter can
+# only ever hide free time; this bound is just a safety ceiling on the grid itself.
+MAX_CANDIDATES = 1500
+#: Grid points one day can hold (24 hours of 15-minute steps).
+PER_DAY_ALL = 96
 
 
 def _parse(value) -> datetime | None:
@@ -311,7 +309,7 @@ class AvailabilityService:
             return cap
         duration_minutes = int(duration_minutes)
         wanted = max(1, int(count or 1))
-        generate = min(MAX_GENERATED, wanted * OVERSAMPLE)
+        generate = MAX_CANDIDATES
 
         # THE WINDOW GOES DOWN, not just across the results. Generation takes the opening
         # slots of each working day, so filtering afterwards can only ever remove - and an
@@ -342,12 +340,17 @@ class AvailabilityService:
         work_start = time.fromisoformat(str(prefs.get("work_start") or "10:00")[:5])
         if local_after and local_after.time() < work_start:
             span = timedelta(minutes=duration_minutes)
-            if local_before and local_before.date() == local_after.date():
+            # A bare-date `latest` ends at the next midnight, which is still that day. Read
+            # as "a different day", it shrank a whole-day request ("kal", "Monday") to the
+            # first slot after opening - measured live, Monday answered "nothing free" with
+            # 16:00-18:00 open because 10:00 was taken.
+            that_day = bool(local_before and
+                            (local_before - timedelta(microseconds=1)).date() == local_after.date())
+            if that_day:
                 span = max(local_before - local_after, span)
             local_after = local_after.replace(
                 hour=work_start.hour, minute=work_start.minute, second=0, microsecond=0)
-            if (not local_before
-                    or local_before.date() != local_after.date()
+            if (not that_day
                     or local_before < local_after + timedelta(minutes=duration_minutes)):
                 local_before = local_after + span
             after, before = local_after, local_before
@@ -364,9 +367,9 @@ class AvailabilityService:
             day_to=local_before.time() if local_after and local_before and local_after.date() == local_before.date() else None,
             # The date half of `earliest`, which until now only narrowed the results.
             not_before=after,
-            # One day means spreading across days has nothing to spread over; the variety
-            # the founder wants is inside that day.
-            per_day_override=generate if same_day else None)
+            # Every grid point of every day - `_spread` chooses across days afterwards, from
+            # times already known to be free.
+            per_day_override=PER_DAY_ALL)
         # NOT_CONFIGURED travels intact - nobody has said when this company works, and no
         # fallback can invent that. NO_SLOTS is different: it means nothing fits inside the
         # working week, which for a general meeting is the exact case the fallback below
@@ -408,7 +411,7 @@ class AvailabilityService:
             wide = self._prefs.propose_slots(
                 company_id, duration_minutes=duration_minutes, count=generate,
                 day_from=_time_of(local_after), day_to=_time_of(local_before),
-                per_day_override=generate if same_day else None,
+                per_day_override=PER_DAY_ALL,
                 ignore_working_hours=True, not_before=after, lead_time_minutes=lead_time_minutes)
             outside = [t for t in (_parse(x) for x in wide.get("slots") or []) if t]
             if after:
