@@ -80,6 +80,8 @@ def _install_spies() -> None:
     # _speak inside _coordinate_departments - so the prompt spy above never sees it.
     import app.agents.ceo.agent as ceo
     ceo.CeoAgent._save_response_memory = lambda *a, **k: None
+    import app.services.chat_service as chat
+    chat._capture_turn = lambda *a, **k: None
     original_dispatch = ceo.CeoAgent._dispatch_tool
 
     def guarded_dispatch(self, name, args):

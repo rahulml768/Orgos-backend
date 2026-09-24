@@ -338,3 +338,13 @@ def test_protect_focus_is_not_a_slot_lookup():
     assert is_protect_focus("12 ghante ka focus block reserve karo") is True
     assert is_protect_focus("kal subah se next 2 hours mein free slots dikhao") is False
     assert is_protect_focus("kal 2 ghante focus time reserve kar do") is True
+def test_blog_brief_is_not_stolen_by_existing_copy_guard():
+    from app.agents.intent_router import IntentRouter
+    from app.agents.brief_checks import refers_to_existing_copy
+
+    router = object.__new__(IntentRouter)
+    assert not refers_to_existing_copy("Ask the content writer to write an introduction.")
+    assert not router._is_quinn_ops(
+        "Ask the content writer to draft a blog introduction. This is a fictional draft only.")
+    assert not router._is_quinn_ops("Shorten that same introduction to one paragraph.")
+    assert router._is_quinn_ops("Adapt this blog draft for LinkedIn.")

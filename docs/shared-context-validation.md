@@ -1,5 +1,19 @@
 Shared context validation — 2026-09-20
 
+Recheck — 2026-09-22:
+
+- Fixed cross-department selection: each team now receives its primary-agent fallback when it has no selected specialists, even if another team already supplied two specialists.
+- An unrepresented team returns an explicit error before model calls instead of running a partial team session or creating a zero-worker executor.
+- Added offline regression coverage for Marketing + Sales participation, original request and assignment visibility in both rounds and synthesis, and missing-agent cases.
+- After the user requested live Alex cases, network-enabled Cerebras runs succeeded. The earlier network/approval block no longer applies.
+- Added `scripts/live_alex_context_cases.py`: four two-turn cases through real ChatService, with labelled persisted chat sessions, provider auditing, per-turn checks and claim-gate traces. All actual LLM requests go to Cerebras; other provider attempts are blocked, not silently substituted.
+- Fixed missing shared context in nested JSON writing calls and preserved both the start and trailing constraints of long earlier requests.
+- Fixed community reply writing/gating using inconsistent comment contexts. Safe plain replies retain the user's output format; replies requiring human verification still show the warning.
+- Suppressed conversational introductions for constrained output; explicit whole-reply word limits are counted and overlong Phase-2 drafts get up to two revision attempts before streaming. If revision fails, the original is retained rather than silently cut off. Per-draft limits remain model instructions, checked by the live harness.
+- Added a cross-team synthesis review that distinguishes founder-provided facts from team-generated claims before presenting the final deliverable.
+- 187 targeted tests passed; Python compilation and `git diff --check` passed. Two existing Supabase deprecation warnings remain.
+- QA blocks outbound/business tools and disables conversation memory ingestion. Image requests are also blocked because this is a text/context harness; these attempts remain visible in the report but are not counted as outbound business actions. Image generation and real sending/publishing are not validated by these cases.
+
 Refinements made during validation:
 
 - Refresh employee prompt snapshots between tool rounds and read current notes when answering clarification callbacks.

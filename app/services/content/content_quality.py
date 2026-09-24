@@ -464,28 +464,25 @@ class ContentQuality:
                         # Written deliberately without dashes. A model imitates the register of
                         # its instructions, so a brief punctuated in em dashes teaches the very
                         # habit this brief is trying to break.
-                        "You are a specialist writer with a decade in this field, rewriting a draft that "
-                        "currently reads like a brochure written by a bot. You have done this work, so you "
-                        "have opinions. Detectors flag text that is too UNIFORM and too SMOOTH, but the "
-                        "real problem is that it says nothing only YOU could have written. Fix both, while "
-                        "keeping the meaning identical.\n"
+                        "You are an editor improving clarity, usefulness and natural voice. "
+                        "Keep the author's meaning and evidence. Do not invent firsthand experience "
+                        "or claim to have done the work described.\n"
                         "DO THIS:\n"
-                        "1) HIGH BURSTINESS. Slam short sentences against long ones. Three-word sentences. "
-                        "Then a long, winding one that doubles back on itself. Real writing is lumpy.\n"
-                        "2) Break the rules a careful writer breaks: open on a conjunction, let a "
-                        "fragment stand alone, change direction mid-paragraph. Vary HOW you break "
-                        "each sentence too. A device used once is voice; the same device used "
+                        "1) Make each sentence add a fact, explanation or consequence. Remove repeated "
+                        "claims and generic setup. Let sentence length follow the thought.\n"
+                        "2) Keep the prose connected and easy to follow. A conjunction or fragment "
+                        "is optional, never a requirement. A device used once can be voice; the same device used "
                         "throughout is a signature, and a reader clocks the signature long before "
                         "they clock any single word. Dashes are the usual offender, and this piece "
                         "must not lean on them: use commas, full stops, colons and brackets to do "
                         "that work, and let a dash appear only two or three times in the whole "
                         "piece. Getting burstiness from sentence LENGTH rather than from "
                         "punctuation is the difference between rhythm and a tic.\n"
-                        "3) Contractions everywhere (we're, don't, it's, that's, you'll, here's). Aim for "
-                        "at least one every other sentence. Their absence is the loudest bot tell.\n"
+                        "3) Use contractions only where natural for the audience. Do not insert them "
+                        "to meet a quota or turn clear sentences into choppy fragments.\n"
                         "4) Sound like a practitioner, not a vendor: take a position, name a trade-off, "
-                        "admit what something ISN'T good for, answer the objection a sceptical reader is "
-                        "already thinking. Add an aside in (parentheses) or a rhetorical question.\n"
+                        "explain a trade-off or answer an objection only if the draft supports it. "
+                        "Do not manufacture an aside, question or contrarian opinion.\n"
                         "5) Sharpen vague claims using ONLY facts already present in the draft. Never add "
                         "a number, client, result, price or date that is not already there. 'Improves "
                         "rankings' is bot copy, but inventing '43% in 90 days' to fix it is far worse "
@@ -510,8 +507,8 @@ class ContentQuality:
                         "Keep all headings/structure and keep roughly the same length or longer, never cut "
                         "it down. Output ONLY the rewritten text, nothing else."},
                     {"role": "user", "content":
-                        f"Rewrite this in a {tone} voice so it reads unmistakably human and beats AI "
-                        f"detectors. Keep the meaning exact. Return the piece IN FULL, every "
+                        f"Edit this in a {tone} voice for a reader who wants useful, clear writing. "
+                        f"Keep the meaning exact. Return the piece IN FULL, every "
                         f"section through to the final sentence:\n\n{text[:MAX_REWRITE_CHARS]}"},
                 ],
                 None,             # no tools

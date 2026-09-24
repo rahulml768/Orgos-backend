@@ -43,10 +43,15 @@ class ContentWriter(ContentBaseAgent):
             "like - and no word choice rescues it. Real writing is lumpy: a hook with no "
             "heading, one section that runs long, another that's a single line. Never open a "
             "section by restating its heading.\n"
-            "- Write like a real human expert sharing genuine insight. NOT like AI.\n"
-            "- Use contractions (we're, don't, it's). Write conversationally.\n"
-            "- Vary sentence length. Short punchy ones. Then longer flowing thoughts.\n"
-            "- Start some with 'And', 'But', 'So'. Use fragments where natural.\n"
+            "- Follow the requested format and word range before any default house style. "
+            "A single paragraph stays a single paragraph, including on revisions.\n"
+            "- Explain one useful point using the supplied facts and a clear consequence "
+            "for this reader. Each sentence should add information or develop the reasoning.\n"
+            "- Use conversational language where the audience calls for it. Let sentence "
+            "length follow the thought; never force fragments, contractions, rhetorical "
+            "questions or a punchy opening into every piece.\n"
+            "- Never invent personal experience, customer stories or observations to sound "
+            "authentic. If the evidence is thin, be specific about the proposed process.\n"
             "- Have a point of view. Take a position, name a trade-off, answer the reader's "
             "objection. Neutral, balanced, comprehensive = bot.\n"
             "- Cut any phrase that is there for register rather than meaning. The test is "
@@ -395,6 +400,70 @@ class ContentWriter(ContentBaseAgent):
             "questions_they_answer": list(dict.fromkeys(faqs))[:10],
         }
 
+    def _write_paragraph(self, topic: str, request: str):
+        """A requested excerpt keeps its format through editing and export."""
+        from app.agents.reply_constraints import reply_word_range
+
+        job = getattr(self, "_job", None)
+        earlier = "\n".join(getattr(job, "earlier_requests", []) or [])
+        sources = f"Earlier founder briefs:\n{earlier}\n\nCurrent brief (overrides earlier):\n{request}"
+        span = reply_word_range(request)
+        supplied_only = bool(re.search(r"\bfictional\b|\buse only\b", sources, re.I))
+        instruction = (
+            "Write the requested finished paragraph. Return JSON with one key: paragraph. "
+            "One connected paragraph only, no title, lists, notes or operational instructions. "
+            "Use the supplied facts; an earlier generated draft is not factual evidence. "
+            "Preserve names, exact requested ending, and word range. Every sentence must add "
+            "useful explanation. Develop why the supplied steps matter to the reader without "
+            "inventing capabilities, methods, guarantees, customer experiences or results. "
+            "Use plain verbs and address the reader directly where appropriate. Avoid "
+            "ceremonial openings and abstract business language. Do not add a slogan or "
+            "force fragments, rhetorical questions or contractions."
+        )
+        data = self._llm_json_ctx(instruction, sources, max_tokens=1600,
+                                  include_company_context=not supplied_only, critique_copy=False)
+        draft = str(data.get("paragraph") or "").strip()
+        if not draft:
+            return self._empty_llm("write_blog_post")
+        # Review against the founder's facts, not a stylistic detector score.
+        reviewed = self._llm_json_ctx(
+            instruction + " Edit the candidate below. For this review return JSON keys in "
+            "this order: unsupported_claims (quotes lacking support in the founder briefs), "
+            "style_issues (quotes that are filler, stiff or repetitive), paragraph (the full "
+            "corrected text). Do the checks BEFORE rewriting. A plausible business practice "
+            "is still unsupported if the brief never established it. Explain implications "
+            "of the supplied facts without describing extra inspection steps or services. "
+            "Replace formal noun phrases with plain verbs, keep causal explanation and "
+            "remove repetition. Count words before returning.",
+            sources + f"\n\nCandidate, NOT a factual source:\n{draft}",
+            max_tokens=1600, include_company_context=not supplied_only, critique_copy=False)
+        revised = str(reviewed.get("paragraph") or "").strip()
+        if revised:
+            draft = revised
+        if span and not span[0] <= len(draft.split()) <= span[1]:
+            fitted = self._llm_json_ctx(
+                instruction + f" The candidate has {len(draft.split())} words; revise it to "
+                f"{span[0]} to {span[1]} words. Add explanation only from the brief when "
+                "expanding. Return JSON with paragraph.",
+                sources + f"\n\nCandidate, NOT a factual source:\n{draft}",
+                max_tokens=1600, include_company_context=not supplied_only, critique_copy=False)
+            candidate = str(fitted.get("paragraph") or "").strip()
+            if candidate and span[0] <= len(candidate.split()) <= span[1]:
+                draft = candidate
+        draft = " ".join(draft.split())
+        self._primary_deliverable = draft
+        self._keep(self._files.write_doc(
+            self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
+            title=topic, markdown=draft))
+        count = len(draft.split())
+        return (
+            {"success": True, "content": draft, "word_count": count,
+             "word_count_met": not span or span[0] <= count <= span[1],
+             "instruction": "Return this exact finished paragraph. No title, introduction, "
+                            "QA notes or word-count label. It is a draft, not a completed external action."},
+            {"type": "write_blog_post", "topic": topic, "agent": self.ROLE},
+        )
+
     def _write_blog_post(self, args: dict):
         topic = (args.get("topic") or "").strip()
         if not topic:
@@ -406,12 +475,21 @@ class ContentWriter(ContentBaseAgent):
         # when the founder gave no number - so the writer honours the SEO brief.
         wc = args.get("word_count") or self._target_words(None) or "1000"
         destination = (args.get("destination") or "blog").lower()
+        job = getattr(self, "_job", None)
+        request = (getattr(job, "request", "") or self._task or "")
+        paragraph_only = bool(re.search(
+            r"\b(?:one|single)\s+(?:connected\s+)?paragraph\b", request, re.I))
+        supplied_only = bool(re.search(
+            r"\buse only (?:these )?(?:supplied|provided|following|exercise) facts\b",
+            request, re.I))
+        if paragraph_only:
+            return self._write_paragraph(topic, request)
 
         # Research BEFORE writing. Without this the article is generated from its own
         # title: nothing real to say, so the model pads with scaffolding (an opener, an
         # objection, a summary - every section, identically), and that template is what
         # reads like a bot. Evidence is what a writer turns into a specific sentence.
-        evidence = self._search_web(f"{topic} {kw}", max_results=6)
+        evidence = request if supplied_only else self._search_web(f"{topic} {kw}", max_results=6)
         if evidence:
             log.info(f"blog research: {len(evidence)} chars of evidence for '{topic[:60]}'")
         else:
@@ -424,7 +502,7 @@ class ContentWriter(ContentBaseAgent):
         # is skipped there. Best-effort - the piece still writes if the fetch fails.
         serp = {}
         serp_brief = ""
-        if destination in ("blog", "website"):
+        if destination in ("blog", "website") and not supplied_only and not paragraph_only:
             serp = self._serp_structure(kw)
             if serp:
                 import json as _json
@@ -456,15 +534,17 @@ class ContentWriter(ContentBaseAgent):
             "- Do NOT produce N tidy sections that each have a heading and 3 equal paragraphs. "
             "That uniform shape IS the tell. Real articles are lumpy.\n"
             "- Open with a hook - a claim, a scene, a blunt sentence. No heading above it.\n"
-            "- Vary section length wildly: one may run five paragraphs, the next a single line. "
+            "- Let each section run only as long as its idea needs. "
             "Use a heading only where a reader actually needs a signpost.\n"
             "- NEVER open a section by restating its heading.\n"
             "- Let one idea run into the next. A one-sentence paragraph is allowed, and lands hard.\n"
             "VOICE:\n"
             "- Write like a REAL human expert, NOT like AI. No corporate fluff or filler.\n"
             "- Contractions (we're, don't, it's). Write how people actually talk.\n"
-            "- Vary sentence length wildly. Short punchy ones. Then longer flowing ones that develop a thought.\n"
-            "- Start some sentences with 'And', 'But', 'So'. Use fragments. Be direct.\n"
+            "- Connect sentences through clear reasoning. Use natural rhythm without "
+            "forced fragments, contractions or rhetorical questions.\n"
+            "- The founder's requested paragraph count, format and word range override "
+            "these default article conventions. Do not add headings to a requested paragraph.\n"
             "- Have a POINT OF VIEW: neutral, balanced, comprehensive reads as a bot.\n"
             "- NEVER RUN THE SAME MOVE TWICE. This is the rule that matters most, and it "
             "overrides the one above. Given any list of techniques, a writer picks one when it "
@@ -530,7 +610,8 @@ class ContentWriter(ContentBaseAgent):
         # every article - an artefact no human would leave in.
         _first = final_md.lstrip().split("\n", 1)[0].strip()
         _has_own_title = _first.startswith("#") or _first.rstrip(":") == title.strip()
-        self._primary_deliverable = final_md if _has_own_title else f"# {title}\n\n{final_md}"
+        self._primary_deliverable = (final_md if _has_own_title or paragraph_only
+                                     else f"# {title}\n\n{final_md}")
 
         self._auto_save(f"Blog post '{title}' ({destination}): {len(sections)} sections, "
                         f"keyword='{kw}', tone={tone}")
@@ -992,6 +1073,10 @@ class ContentWriter(ContentBaseAgent):
         targets = args.get("target_formats") or []
         if not source or not targets:
             return self._err("repurpose_content", "source_content and target_formats required")
+        job = getattr(self, "_job", None)
+        request = getattr(job, "request", "") or self._task or ""
+        if re.search(r"\b(?:one|single)\s+(?:connected\s+)?paragraph\b", request, re.I):
+            return self._write_paragraph("Revised paragraph", request)
         source_fmt = args.get("source_format") or "content"
 
         data = self._llm_json_ctx(
@@ -1011,7 +1096,9 @@ class ContentWriter(ContentBaseAgent):
                             ["format", "title", "content", "platform_notes"], rows)
         self._auto_save(f"Repurposed {source_fmt} into {len(items)} formats: {', '.join(targets)}")
         return (
-            {"success": True, "source_format": source_fmt, "repurposed_count": len(items)},
+            {"success": True, "source_format": source_fmt, "repurposed_count": len(items),
+             "repurposed": items,
+             "instruction": "Show the full repurposed copy, not only the number of pieces."},
             {"type": "repurpose_content", "source_format": source_fmt, "agent": self.ROLE},
         )
 

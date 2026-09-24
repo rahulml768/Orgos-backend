@@ -1241,6 +1241,7 @@ class DelegationMixin:
         # 1. Ensure every department exists (create ephemeral if missing).
         dept_infos: list[dict] = []
         created_names: list[str] = []
+        unresolved: list[str] = []
         for name in dept_names:
             try:
                 info = es.ensure_department(self.company_id, name, task, session_id)
@@ -1250,6 +1251,14 @@ class DelegationMixin:
                     log.info(f"coordinate_departments: created ephemeral dept '{name}'")
             except Exception as e:
                 log.error(f"coordinate_departments: failed to ensure '{name}': {e}")
+
+                unresolved.append(name)
+
+        if unresolved:
+            return (
+                {"error": "Could not resolve departments: " + ", ".join(unresolved)},
+                {"type": "error", "tool": "coordinate_departments"},
+            )
 
         if not dept_infos:
             return (
@@ -1271,13 +1280,23 @@ class DelegationMixin:
             for node in self._select_specialists(task, dname, roster):
                 participants.append({"node": node, "dept": dname,
                                      "node_id": str(uuid.uuid4())})
-        # Safety net: if selection came up short, fall back to each team's primary agent.
-        if len(participants) < 2:
-            for info in dept_infos:
+        # Every team needs representation, even when another team supplies two specialists.
+        for info in dept_infos:
+            dname = info["dept"].get("name") or "Team"
+            if not any(p["dept"] == dname for p in participants):
                 ag = info.get("primary_agent")
-                if ag and not any(p["node"].get("id") == ag.get("id") for p in participants):
-                    participants.append({"node": ag, "dept": info["dept"].get("name") or "Team",
+                if ag:
+                    participants.append({"node": ag, "dept": dname,
                                          "node_id": str(uuid.uuid4())})
+
+        missing = [info["dept"].get("name") or "Team" for info in dept_infos
+                   if not any(p["dept"] == (info["dept"].get("name") or "Team")
+                              for p in participants)]
+        if missing:
+            return (
+                {"error": "No available agents for departments: " + ", ".join(missing)},
+                {"type": "error", "tool": "coordinate_departments"},
+            )
 
         def _pname(p): return p["node"].get("name") or "Specialist"
         def _prole(p): return (p["node"].get("role") or "specialist").replace("_", " ")
@@ -1336,6 +1355,11 @@ class DelegationMixin:
             "GROUND IN REALITY: Do NOT invent concrete business-critical specifics - prices, "
             "tier structure, usage limits, budgets, dates, or real customer/contact data - and "
             "present them as fact. Use the known facts above where they exist. Where a needed "
+            "product capability, integration, performance benefit or guarantee is not supplied, "
+            "do not infer it from the product name or another company's profile. For a fictional "
+            "exercise or unrelated brand, use only that exercise's supplied product facts. "
+            "When the user prohibits additional claims, write neutral copy around the supplied "
+            "facts; do not invent features or benefits to make it sound persuasive. Where a needed "
             "value is NOT known, either mark it as a clearly-labelled PROPOSED placeholder for the "
             "founder to confirm (e.g. 'Proposed - confirm: $X') OR raise it as an open question. "
             "NEVER call an invented value 'locked', 'source of truth', or 'final'. Proposing and "
@@ -1389,19 +1413,33 @@ class DelegationMixin:
             self._orch(event="node_done", id=p["node_id"])
 
         outputs: dict[str, str] = {}
+        silent: list[str] = []
         for i, p in enumerate(participants):
             txt = r2.get(i) or r1.get(i) or ""
             if txt:
                 outputs[f"{_pname(p)} ({p['dept']})"] = txt
                 if _job is not None:
                     _job.deliver(f"{_pname(p)} ({_prole(p)}, {p['dept']})", txt)
+            else:
+                silent.append(f"{_pname(p)} ({p['dept']})")
+
+        # A missing team contribution cannot be represented as completed joint work.
+        missing_outputs = [name for name in dict.fromkeys(p["dept"] for p in participants)
+                           if not any(p["dept"] == name and (r2.get(i) or r1.get(i))
+                                      for i, p in enumerate(participants))]
+        if missing_outputs:
+            return (
+                {"error": "No response from departments: " + ", ".join(missing_outputs),
+                 "silent_participants": silent},
+                {"type": "error", "tool": "coordinate_departments"},
+            )
 
         discussion = (transcript1 + "\n\n--- Round 2 (alignment) ---\n\n" + "\n\n".join(
             f"[{_pname(participants[i])} - {participants[i]['dept']}]\n{t}"
             for i, t in sorted(r2.items()) if t))[:6000]
 
         # 3. Synthesise the aligned specialist outputs into one cohesive deliverable.
-        synthesis = self._synthesise_cross_dept(task, outputs)
+        synthesis = self._synthesise_cross_dept(task, outputs, grounding=_mem)
 
         dept_names_final = list(dict.fromkeys(p["dept"] for p in participants))
         result: dict = {
@@ -1445,7 +1483,7 @@ class DelegationMixin:
         self._coordinate_result = ret
         return ret
 
-    def _synthesise_cross_dept(self, task: str, outputs: dict[str, str]) -> str:
+    def _synthesise_cross_dept(self, task: str, outputs: dict[str, str], *, grounding: str = "") -> str:
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
         from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, _use_primary_provider, _llm_call
@@ -1475,7 +1513,22 @@ class DelegationMixin:
                             "critical inputs the founder never gave (e.g. actual prices, tiers, "
                             "limits, budgets, real customer data), end with a short '⚠️ Needs your "
                             "input' list of exactly those items to confirm - so the founder knows "
-                            "what to fill in before acting."
+                            "what to fill in before acting.\n"
+                            "OUTPUT CONTRACT: The current original request in the JOB FILE overrides "
+                            "the default plan format above and any earlier draft. Follow its requested "
+                            "headings, audience, length and exact CTA. Copy exact required wording and "
+                            "punctuation literally, including product names. If asked for just drafts, "
+                            "return just those drafts, with no extra intro, alignment section, notes, "
+                            "or offer to revise. Apply a word limit to each requested draft including "
+                            "its subject/greeting/CTA. Do not add recipient placeholders to a generic "
+                            "outreach draft when no recipient was requested. When a correction changes "
+                            "the audience or CTA, replace the old value in every team's draft. "
+                            "Do not assume specialist prose is evidence of product facts. Remove "
+                            "capabilities, integrations, guarantees and performance benefits that "
+                            "have no basis in the supplied facts, especially when the user says no "
+                            "additional claims. For a fictional exercise, another company's profile "
+                            "is not evidence. Neutral name/price/date/CTA copy is a complete draft "
+                            "when those are the only facts supplied."
                         ),
                     },
                     {
@@ -1487,7 +1540,44 @@ class DelegationMixin:
                 temperature=GROQ_TEMPERATURE_CHAT,
                 max_tokens=4096,
             )
-            return (resp.choices[0].message.content or "").strip()
+            draft = (resp.choices[0].message.content or "").strip()
+            if not draft or job is None:
+                return draft
+            # Team outputs are proposals, not independent evidence. A second pass reads
+            # the founder's brief and source facts without the persuasive team pitches.
+            # This catches invented capabilities that agreement between teams can amplify.
+            earlier_requests = "\n".join(job.earlier_requests)
+            checked = _llm_call(
+                _use_primary_provider(), model=GROQ_MODEL, temperature=0, max_tokens=4096,
+                messages=[
+                    {"role": "system", "content": (
+                        "Edit a proposed team deliverable against the founder's original brief. "
+                        "Return JSON with unsupported_claims (a list of short unsupported claim "
+                        "quotes from the draft) and corrected_deliverable (the full corrected text). "
+                        "Identify unsupported claims BEFORE writing the corrected text. Preserve "
+                        "requested headings, exact wording/punctuation, CTA and word limits. "
+                        "Remove unrequested introductions, notes, variants and recipient placeholders. "
+                        "The draft is NOT a factual source. Remove product capabilities, integrations, "
+                        "performance benefits and guarantees not established in the founder's brief "
+                        "or applicable known facts. Never infer a product's purpose from its name. "
+                        "Company facts do not apply to an imaginary exercise product or another brand. "
+                        "If only name, price and date were supplied, neutral copy announcing those "
+                        "facts and the CTA is enough. Apply the latest correction over earlier "
+                        "audiences and CTAs. Keep every remaining substantive, supported detail."
+                    )},
+                    {"role": "user", "content": (
+                        f"CURRENT FOUNDER REQUEST:\n{job.request}\n\n"
+                        f"EARLIER FOUNDER REQUESTS (background, current corrections win):\n{earlier_requests}\n\n"
+                        f"KNOWN FACTS (only when applicable to this product):\n{grounding or '(none)'}\n\n"
+                        f"PROPOSED DRAFT TO CHECK, NOT EVIDENCE:\n{draft}"
+                    )},
+                ],
+            )
+            raw = (checked.choices[0].message.content or "").strip()
+            match = re.search(r"\{.*\}", raw, re.S)
+            review = json.loads(match.group(0)) if match else {}
+            corrected = review.get("corrected_deliverable")
+            return corrected.strip() if isinstance(corrected, str) and corrected.strip() else draft
         except Exception as e:
             log.warning(f"_synthesise_cross_dept failed: {e}")
             return sections[:4000]

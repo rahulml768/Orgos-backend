@@ -66,8 +66,8 @@ class CreativeDesigner(ContentBaseAgent):
         # request for a reference file instead of the image it was asked to produce.
         return (
             "\n\nThis is a delegated visual-design subtask. Call your generation tools "
-            "(generate_branded_graphic for anything carrying the brand, else "
-            "generate_social_graphic / design_carousel / generate_blog_header) NOW to "
+            "(design_creative for a branded social image when the renderer is available; "
+            "generate_branded_graphic if it is unavailable; design_carousel for a carousel) NOW to "
             "produce REAL image files.\n"
             "Do NOT ask questions - the director is waiting on the asset, not on a reply. "
             "A missing reference asset (a logo, an avatar, an existing photo) is NEVER a "
@@ -1026,7 +1026,7 @@ class CreativeDesigner(ContentBaseAgent):
         # Chosen once and used by both passes: the background has to be told what the
         # composer is about to do to it.
         layout = (args.get("layout") or "announcement").strip()
-        style = (args.get("style") or "").strip() or "gradient"
+        style = (args.get("style") or "").strip() or "general"
 
         # THE BRAND'S OWN COLOURS, NOT A FIXED MOOD. style was pinned to "dark" here,
         # which appends "dark background, moody lighting, dramatic shadows" to the
@@ -1076,16 +1076,27 @@ class CreativeDesigner(ContentBaseAgent):
         )
         if not out.get("success"):
             return self._err("generate_branded_graphic", str(out.get("error"))[:200])
-        self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=headline)
+        qa = self._inspect_design(
+            out.get("asset_id") or "", file_path=out.get("file_path") or "",
+            intended_platform=platform)
+        if qa.get("pass"):
+            self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=headline)
         return (
             {"success": True, "asset_id": out.get("asset_id"),
              "file_path": out.get("file_path"),
              "size": f"{out.get('width')}x{out.get('height')}",
              "logo_used": out.get("logo_used"),
+             "qa_pass": qa.get("pass"),
+             "qa_issues": qa.get("vision_review") if not qa.get("pass") else "",
              "instruction": (
                  "The graphic is generated and stored, with the real logo on it. Say what "
-                 "it shows and what the headline reads. Do not claim it was posted.")},
-            {"type": "branded_graphic", "asset_id": out.get("asset_id"), "agent": self.ROLE})
+                 "it shows and what the headline reads. "
+                 + ("QA passed; it can ship. " if qa.get("pass") else
+                    "QA failed; treat this as a preview and revise before publishing. ")
+                 + "Do not claim it was posted.")},
+            {"type": "branded_graphic",
+             "asset_id": out.get("asset_id") if qa.get("pass") else None,
+             "qa_pass": qa.get("pass"), "agent": self.ROLE})
 
     def _brand_palette(self) -> list[str]:
         """The brand's ACCENTS, from the identity capture_brand_from_site stored.
@@ -1873,8 +1884,9 @@ class CreativeDesigner(ContentBaseAgent):
         out = loop["out"]
         if not out.get("success"):
             return self._err("design_creative", str(out.get("error"))[:220])
-        self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=headline)
         qa = loop.get("qa") or {}
+        if qa.get("pass"):
+            self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=headline)
         return (
             {"success": True, "asset_id": out.get("asset_id"),
              "art_direction": out.get("direction"), "file_path": out.get("file_path"),
@@ -1885,12 +1897,15 @@ class CreativeDesigner(ContentBaseAgent):
              "asset_source": resolved_source,
              "qa_pass": qa.get("pass"),
              "qa_rerendered": loop.get("rerendered"),
+             "qa_issues": qa.get("vision_review") if not qa.get("pass") else "",
              "instruction": ("Rendered and stored, with the real logo and the exact "
                              "headline. Say which direction it uses and what it reads. "
-                             + ("QA failed once; the second render is what shipped."
-                                if loop.get("rerendered") else "QA passed; it can ship.")
+                             + ("QA passed; it can ship." if qa.get("pass") else
+                                "QA failed. This is a preview needing revision; do not "
+                                "offer it as a publish-ready social asset. Say what failed.")
                              + " Do not claim it was posted.")},
-            {"type": "creative_designed", "asset_id": out.get("asset_id"),
+            {"type": "creative_designed", "asset_id": out.get("asset_id") if qa.get("pass") else None,
+             "qa_pass": qa.get("pass"),
              "direction": out.get("direction"), "agent": self.ROLE})
 
     def _generate_video(self, args: dict):
@@ -2746,8 +2761,15 @@ class CreativeDesigner(ContentBaseAgent):
                     b64,
                     "Design QA. Return JSON only: "
                     '{"pass": true|false, "legible": true|false, "balanced": true|false, '
-                    '"issues": ["short strings"]}. pass=false only for unreadable type, '
-                    "clipped headlines, or a composition too cluttered to ship."
+                    '"social_ready": true|false, "issues": ["short strings"]}. '
+                    "Judge the actual image as a finished social post: readable type, "
+                    "unclipped headline, clear visual hierarchy, and a specific intentional "
+                    "subject. Mark social_ready=false for generic AI tropes such as floating "
+                    "glowing shapes, meaningless circuitry, fake interface elements, garbled "
+                    "lettering, or a scene that looks like a default image model demo. "
+                    "Do not reject a deliberate type-only editorial composition merely "
+                    "because it has no photograph. pass=false if the design is visually "
+                    "unready to publish; give concrete observable issues."
                     + brand_q)
                 blob = self._json_blob(vision_txt) if hasattr(self, "_json_blob") else None
                 if isinstance(blob, dict):
@@ -2758,12 +2780,14 @@ class CreativeDesigner(ContentBaseAgent):
                     # examples and were walked past by the next real output.
                     vision_flags = {"legible": blob.get("legible"),
                                     "balanced": blob.get("balanced")}
-                if isinstance(blob, dict) and blob.get("pass") is False:
+                if isinstance(blob, dict) and (blob.get("pass") is False
+                                               or blob.get("social_ready") is False):
                     vision_fail = True
                     failed.append("vision")
                     issues = blob.get("issues") or []
                     if issues:
                         vision_txt = "; ".join(str(i) for i in issues[:4])
+                    vision_flags["social_ready"] = blob.get("social_ready")
             except Exception as e:
                 vision_txt = f"(vision check unavailable: {e})"
 
@@ -2771,7 +2795,8 @@ class CreativeDesigner(ContentBaseAgent):
         # from the size the piece was rendered at; rendering it again at that same size
         # produces the identical file, so the loop used to pay for a second render and a
         # second vision call to reach the same verdict. Those are reported, not retried.
-        retryable = vision_fail
+        # Repositioning type cannot repair a generic or incoherent generated scene.
+        retryable = vision_fail and vision_flags.get("social_ready") is not False
         if vision_fail:
             fix = vision_txt or "heavier overlay, type in the quiet region"
         elif "resolution" in failed or "unreadable" in failed:
@@ -2793,7 +2818,7 @@ class CreativeDesigner(ContentBaseAgent):
         }
 
     def _qa_rerender_loop(self, *, render_once, inspect, platform: str = "") -> dict:
-        """On a fixable fail: one re-render, then ship. A second fail still ships.
+        """On a fixable fail: one re-render, then return the final QA verdict.
 
         Never a third, and never a second for a failure a re-render cannot move -
         see `retryable` in `_inspect_design`.
@@ -2826,7 +2851,7 @@ class CreativeDesigner(ContentBaseAgent):
                 f"No asset {asset_id[:8]} found for this company, or its file is missing.")
         rows = [[f["check"], f["value"], f["verdict"]] for f in qa.get("findings") or []]
         self._publish_table(f"Design QA - {asset_id[:8]}", ["check", "value", "verdict"], rows)
-        verdict = "ship" if qa.get("pass") else "fix-once then ship"
+        verdict = "ship" if qa.get("pass") else "revise before publishing"
         return (
             {"success": True, "asset_id": asset_id,
              "measured": qa.get("findings"), "vision_review": qa.get("vision_review"),
@@ -2835,8 +2860,7 @@ class CreativeDesigner(ContentBaseAgent):
              "instruction": (
                  "Report the measured checks (all from the real file) and the vision review. "
                  + ("Ship it." if qa.get("pass") else
-                    "It failed QA. The pipeline re-renders once, then ships - not a loop. "
-                    "Say what failed and that the second render is what goes out."))},
+                    "It failed QA. Describe the issue and revise before publishing."))},
             {"type": "design_qa", "asset_id": asset_id[:8], "agent": self.ROLE,
              "pass": qa.get("pass")},
         )
@@ -2850,7 +2874,7 @@ class CreativeDesigner(ContentBaseAgent):
             return self._err("campaign_creative_set", "campaign, message, and platforms all required")
         ident = self._load_brand_identity()
         style = (args.get("style") or "").strip() or \
-            ((ident or {}).get("imagery_style") or "").strip() or "bold"
+            ((ident or {}).get("imagery_style") or "").strip() or "general"
         brand_suffix = self._brand_prompt_suffix()
 
         generated: list[dict] = []

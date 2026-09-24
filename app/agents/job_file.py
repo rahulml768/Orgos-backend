@@ -97,6 +97,17 @@ def _clean(text: str, limit: int) -> str:
     return out[:limit].strip()
 
 
+def _earlier_excerpt(text: str) -> str:
+    """Keep the subject and trailing constraints when an earlier ask is too long."""
+    text = " ".join((text or "").split())
+    if len(text) <= EARLIER_CHARS:
+        return text
+    marker = " ... "
+    head = (EARLIER_CHARS - len(marker)) // 2
+    tail = EARLIER_CHARS - len(marker) - head
+    return text[:head] + marker + text[-tail:]
+
+
 class JobFile:
 
     def __init__(
@@ -112,7 +123,7 @@ class JobFile:
         self.requested_by = _clean(requested_by, 80) or "the founder"
         self.previous_reply = (previous_reply or "").strip()[:1200]
         self.earlier_requests = [
-            _clean(r, EARLIER_CHARS) for r in (earlier_requests or []) if (r or "").strip()
+            _earlier_excerpt(r) for r in (earlier_requests or []) if (r or "").strip()
         ][-EARLIER_MAX:]
         self._carried: list[dict] = [
             deepcopy(e) for e in (carried or []) if isinstance(e, dict) and e.get("text")

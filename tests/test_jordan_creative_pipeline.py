@@ -441,6 +441,30 @@ def test_inspect_design_passes_a_real_png_without_vision(tmp_path):
     assert qa["failed_checks"] == []
 
 
+def test_social_qa_rejects_generic_ai_scene_without_pointless_layout_retry(
+        tmp_path, monkeypatch):
+    from PIL import Image
+
+    agent = CreativeDesigner.__new__(CreativeDesigner)
+    agent.company_id = "co-1"
+    agent._load_brand_identity = lambda: None
+    path = tmp_path / "generic.png"
+    Image.new("RGB", (1200, 628), (20, 18, 28)).save(path)
+    monkeypatch.setattr("app.core.gemini_client.gemini_is_resting", lambda: False)
+    monkeypatch.setattr(
+        "app.core.vision.describe_image",
+        lambda *_: ('{"pass": true, "legible": true, "balanced": true, '
+                   '"social_ready": false, "issues": ["generic glowing shapes"]}'),
+    )
+
+    qa = agent._inspect_design("", file_path=str(path),
+                               intended_platform="linkedin")
+    assert qa["pass"] is False
+    assert "vision" in qa["failed_checks"]
+    assert qa["retryable"] is False
+    assert "generic glowing shapes" in qa["vision_review"]
+
+
 def test_platform_fit_compares_ratios_not_their_notation(tmp_path):
     """The bug this covers: 1200x628 reduces to 300:157 and the label reads 1.91:1.
 

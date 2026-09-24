@@ -158,6 +158,7 @@ class SocialMediaManager(ContentBaseAgent):
         )
 
     def _llm_json_ctx(self, instruction: str, evidence: str = "", **kwargs):
+        reply_comment = kwargs.pop("reply_comment", None)
         blob = f"{self._task or ''} {instruction}"
         from app.agents.marketing.reply_claims import (
             comment_from_task, gate_payload, looks_like_reply_work,
@@ -171,7 +172,8 @@ class SocialMediaManager(ContentBaseAgent):
             # Gate against the comment, not the instruction. The prompt itself
             # says "never invent a price" — treating that as the comment turned
             # a Slack question into a price hold.
-            comment = comment_from_task(self._task or "") or (self._task or "")
+            comment = (reply_comment if reply_comment is not None else
+                       comment_from_task(self._task or "") or (self._task or ""))
             data = gate_payload(comment, data, self._product_fact_sources())
         return data
 
@@ -283,6 +285,10 @@ class SocialMediaManager(ContentBaseAgent):
                     "subline": {"type": "string",
                                 "description": "One supporting line. Say something concrete "
                                                "in the company's own language."},
+                    "post_copy": {"type": "string",
+                                  "description": "The finished caption this image accompanies. "
+                                                 "The designer uses its subject and claim "
+                                                 "to choose a relevant visual."},
                     "platform": {"type": "string",
                                  "description": "linkedin, twitter, instagram - decides the "
                                                 "dimensions."},
@@ -926,6 +932,12 @@ class SocialMediaManager(ContentBaseAgent):
             return self._err("community_reply", "message (the comment/DM) required")
         platform = args.get("platform") or "social"
         context = args.get("context") or ""
+        job = getattr(self, "_job", None)
+        brief = job.render(viewer="Quinn") if job is not None else task
+        # Tool arguments sometimes contain the agent's proposed reply instead of the
+        # customer's comment. Keep the founder's brief beside the actual writing call,
+        # and use the same comment context for both claim checks.
+        comment = comment_from_task(task) or message
         data = self._llm_json_ctx(
             f"Draft a reply to this {platform} message, in our brand voice:\n\n\"{message}\"\n"
             + (f"\nContext: {context}\n" if context else "") +
@@ -935,12 +947,18 @@ class SocialMediaManager(ContentBaseAgent):
             "whether we do/support something and you cannot confirm it from the product "
             "facts in context, do NOT promise it - say we'll check and come back. Never "
             "invent a feature, price, date or integration to sound helpful.\n"
+            f"\nFOUNDER'S REPLY BRIEF (takes precedence over the tool's paraphrase):\n{brief}\n"
+            "Follow the brief's exact ending, word limit and language. If the quoted customer "
+            "demands an unsupported discount or guaranteed return, politely decline that promise "
+            "and address the requested workflow question; do not replace this with a price lookup. "
+            "Preserve the exact final question, not a paraphrase.\n"
             "Return JSON: {\"reply\": str, \"needs_human_check\": bool, \"why\": str (if it needs a check)}",
-            recall_query=f"product features {message[:60]}", max_tokens=800)
+            recall_query=f"product features {message[:60]}", max_tokens=800,
+            reply_comment=comment)
         if not data or not data.get("reply"):
             return self._empty_llm("community_reply")
         gated, needs_check, why = gate_community_reply(
-            message, str(data.get("reply") or ""), self._product_fact_sources())
+            comment, str(data.get("reply") or ""), self._product_fact_sources())
         if why:
             log.info(f"community_reply gated: {why}")
         card = format_community_reply_card(
@@ -1321,17 +1339,19 @@ class SocialMediaManager(ContentBaseAgent):
         """
         by_platform: dict = {}
         spare: list[str] = []
+        seen: set[str] = set()
 
         def _claim(asset_id, platform) -> None:
             aid = str(asset_id or "").strip()
-            if not aid or aid in spare or aid in by_platform.values():
+            if not aid or aid in seen:
                 return
+            seen.add(aid)
             plat = self._norm_platform(platform)
             # "general" and "social" name no feed - they are as good for one post as the
             # next, so they wait in spare rather than claiming a platform they were not
             # made for.
-            if plat and plat not in ("general", "social") and plat not in by_platform:
-                by_platform[plat] = aid
+            if plat and plat not in ("general", "social"):
+                by_platform.setdefault(plat, []).append(aid)
             else:
                 spare.append(aid)
 
@@ -1343,7 +1363,7 @@ class SocialMediaManager(ContentBaseAgent):
         ids = _re.findall(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
                           str(self._task or ""), _re.I)
         ids = [i for i in dict.fromkeys(ids)
-               if i not in spare and i not in by_platform.values()]
+               if i not in seen]
         if ids:
             try:
                 from app.services.content.asset_generation_service import AssetGenerationService
@@ -1495,6 +1515,7 @@ class SocialMediaManager(ContentBaseAgent):
             return
         assets = self._handoff_assets()
         spare = list(assets.get("_spare") or [])
+        self._draft_row_ids = {}
         for p in posts or []:
             if not isinstance(p, dict):
                 continue
@@ -1508,12 +1529,14 @@ class SocialMediaManager(ContentBaseAgent):
             # platform's. The post carries it too, so what the founder is shown and what
             # was stored are the same thing. Looked up under the normalised name, because
             # an "X" post and a "twitter" image are the same feed.
-            asset_id = (assets.get(self._norm_platform(plat))
+            platform_assets = assets.get(self._norm_platform(plat)) or []
+            asset_id = (p.get("asset_id")
+                        or (platform_assets.pop(0) if platform_assets else None)
                         or (spare.pop(0) if spare else None))
             if asset_id:
                 p["asset_id"] = asset_id
             try:
-                supabase.table("marketing_calendar_items").insert({
+                saved = supabase.table("marketing_calendar_items").insert({
                     "company_id": self.company_id,
                     "title": topic[:200],
                     "body": body,
@@ -1524,6 +1547,9 @@ class SocialMediaManager(ContentBaseAgent):
                     "department_id": self._dept_id,
                     "metadata": {"asset_id": asset_id} if asset_id else {},
                 }).execute()
+                row = (getattr(saved, "data", None) or [{}])[0]
+                if isinstance(row, dict) and row.get("id"):
+                    self._draft_row_ids[id(p)] = row["id"]
             except Exception as e:
                 log.debug(f"could not store draft: {e}")
                 return
@@ -1563,6 +1589,7 @@ class SocialMediaManager(ContentBaseAgent):
             return False
         res = self._request_image({
             "headline": (line1 + "\n" + line2).strip(),
+            "post_copy": str(first.get("copy") or ""),
             "subline": str((out or {}).get("subline") or "").strip(),
             "platform": str(first.get("platform") or "linkedin").strip().lower(),
             # THE FOUNDER STILL DECIDES. Their own words go down to the Creative Director,
@@ -1850,6 +1877,7 @@ class SocialMediaManager(ContentBaseAgent):
             if made:
                 bare = [str(p.get("platform") or "?") for p in posts
                         if isinstance(p, dict) and not str(p.get("asset_id") or "").strip()]
+                result["without_picture"] = bare or None
         if bare:
             # Logged so a run that produced no picture can be read afterwards: whether
             # this notice was ever put in front of the agent, or the posts came from

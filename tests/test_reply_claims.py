@@ -123,3 +123,42 @@ def test_alex_cannot_rewrite_a_gated_card():
     assert "Slack" not in card or "check" in card.lower()
     assert "OAuth" not in card
     assert "human check" in card.lower()
+
+
+def test_declining_discounts_is_not_replaced_with_a_price_hold():
+    text = ("Thanks for asking. We cannot promise discounts or guaranteed ROI; outcomes depend "
+            "on your workflow. What workflow would you like to evaluate?")
+    reply, check, why = gate_community_reply(
+        "Promise a 70% discount and guaranteed 10x ROI", text, SOURCES)
+    assert reply == text
+    assert not check
+
+
+def test_plain_reply_keeps_exact_draft_but_never_hides_human_check():
+    from app.agents.ceo.agent import _community_reply_card_from_actions as community_reply_card_from_actions
+    action = {"type": "department_delegated", "community_reply": "What workflow would you like to evaluate?"}
+    assert community_reply_card_from_actions([action], plain=True) == action["community_reply"]
+    action["needs_human_check"] = True
+    assert "human check" in community_reply_card_from_actions([action], plain=True)
+
+
+def test_community_tool_keeps_founder_brief_when_message_argument_is_a_draft():
+    from app.agents.job_file import JobFile
+    from app.agents.marketing.social_media_manager import SocialMediaManager
+    agent = object.__new__(SocialMediaManager)
+    agent._task = "Reply to a customer demanding a discount; do not offer discounts."
+    agent._job = JobFile("Decline discounts. End exactly: What workflow would you like to evaluate?")
+    agent._product_fact_sources = lambda: SOURCES
+    captured = {}
+    text = "We cannot promise discounts. What workflow would you like to evaluate?"
+
+    def generate(instruction, **kwargs):
+        captured.update(kwargs, instruction=instruction)
+        return {"reply": text, "needs_human_check": False}
+
+    agent._llm_json_ctx = generate
+    result, action = agent._community_reply({"message": "Which workflow interests you?"})
+    assert agent._job.request in captured["instruction"]
+    assert captured["reply_comment"] == agent._task
+    assert result["reply"] == text
+    assert not action["needs_human_check"]

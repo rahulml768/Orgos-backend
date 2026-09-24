@@ -2009,6 +2009,11 @@ class IntentRouter:
         if self._is_hire_or_job_listing(message):
             return False
         msg = (message or "").lower()
+        # "the content writer" and "this draft" also occur in blog briefs. Those
+        # phrases alone do not make a long-form writing request social work.
+        if re.search(r"\b(blog|article|newsletter|essay|ebook|introduction)\b", msg) and not re.search(
+                r"\b(linkedin|instagram|facebook|twitter|tiktok|social|caption)\b", msg):
+            return False
         if "ads" in msg or "ad budget" in msg or "ad spend" in msg:
             return False
         if any(k in msg for k in ("email", "invoice", "inbox", "gmail", "mailbox")):

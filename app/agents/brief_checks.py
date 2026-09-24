@@ -96,7 +96,7 @@ _POST_ACTION_RE = re.compile(
 _EXISTING_POST_RE = re.compile(
     r"\b(our|my|the|this|that|these|those|its|their|yesterday'?s?|today'?s?|"
     r"last|existing)\b[^.?!]{0,50}?"
-    r"\b(post|posts|reel|story|caption|announcement|copy|draft|content)\b",
+    r"\b(post|posts|reel|story|caption|announcement|copy|draft|content(?!\s+(?:writer|creator)\b))\b",
     re.IGNORECASE,
 )
 _LISTEN_ON_POST_RE = re.compile(

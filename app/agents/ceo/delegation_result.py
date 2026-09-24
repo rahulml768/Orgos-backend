@@ -362,10 +362,10 @@ def _community_inbox_card_from_actions(actions: list) -> str | None:
     return community_inbox_card_from_actions(actions)
 
 
-def _community_reply_card_from_actions(actions: list) -> str | None:
+def _community_reply_card_from_actions(actions: list, *, plain: bool = False) -> str | None:
     """Skip Phase-2 rewrite — Alex invented Slack OAuth around a gated holding line."""
     from app.agents.marketing.reply_claims import community_reply_card_from_actions
-    return community_reply_card_from_actions(actions)
+    return community_reply_card_from_actions(actions, plain=plain)
 
 
 def _harvest_connect_suggestions(agent_result: dict) -> list[dict]:

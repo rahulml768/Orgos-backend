@@ -28,7 +28,7 @@ _TOOL_RE = re.compile(
 
 _PRICE_ASK_RE = re.compile(
     r"\b(pric(?:e|ing)|cost|kitna|kitne|subscription|plan|charge|fee|how much|"
-    r"lakh|lpa|discount|quote)\b",
+    r"lakh|lpa|discounts?|quote)\b",
     re.IGNORECASE,
 )
 _FEATURE_ASK_RE = re.compile(
@@ -235,7 +235,7 @@ def harvest_community_reply(result: dict | None) -> dict | None:
     return None
 
 
-def community_reply_card_from_actions(actions: list) -> str | None:
+def community_reply_card_from_actions(actions: list, *, plain: bool = False) -> str | None:
     """Alex must not rewrite this — Phase-2 invented Slack OAuth around a gated hold."""
     for a in actions or []:
         if not isinstance(a, dict) or a.get("type") != "department_delegated":
@@ -243,6 +243,8 @@ def community_reply_card_from_actions(actions: list) -> str | None:
         reply = (a.get("community_reply") or "").strip()
         if not reply:
             continue
+        if plain and not a.get("needs_human_check"):
+            return reply
         return format_community_reply_card(
             reply,
             needs_check=bool(a.get("needs_human_check")),

@@ -2617,6 +2617,11 @@ class ContentBaseAgent(EmployeeAgent):
     # people what we do" actually lands - could not have a picture at all. Both writers
     # produce things that get posted; both can ask.
 
+    @staticmethod
+    def _norm_platform(name) -> str:
+        n = str(name or "").strip().lower()
+        return "twitter" if n in ("x", "x.com", "twitter/x", "twitter (x)") else n
+
     def _request_image(self, args: dict):
         """Ask the creative designer for one image, with nothing summarised in between.
 
@@ -2650,10 +2655,19 @@ class ContentBaseAgent(EmployeeAgent):
         # Same job, so anything the designer records lands where the rest of the team reads
         # it - this is a handoff like any other, just one specialist to another.
         designer._job = getattr(self, "_job", None)
+        platform = (args.get("platform") or "linkedin").strip()
+        post_copy = (args.get("post_copy") or "").strip()
+        if not post_copy:
+            post_copy = next((str(p.get("copy") or "").strip()
+                              for p in (getattr(self, "_posts_this_turn", None) or [])
+                              if isinstance(p, dict) and not p.get("asset_id")
+                              and self._norm_platform(p.get("platform")) ==
+                              self._norm_platform(platform)), "")
         brief = {
             "headline": headline,
+            "content": post_copy[:1500] or headline,
             "subline": (args.get("subline") or "").strip(),
-            "platform": (args.get("platform") or "linkedin").strip(),
+            "platform": platform,
             "footer": (self._company_website() or "").replace("https://", "").rstrip("/"),
             "request": (args.get("request") or "").strip(),
             "style_from": (args.get("style_from") or "").strip(),
@@ -2667,11 +2681,15 @@ class ContentBaseAgent(EmployeeAgent):
             result = out[0] if isinstance(out, tuple) else out
             if isinstance(result, dict) and result.get("success"):
                 break
-        if not isinstance(result, dict) or not result.get("success"):
-            why = str((result or {}).get("error") or (result or {}).get("why") or "")[:200]
+        if not isinstance(result, dict) or not result.get("success") or result.get("qa_pass") is not True:
+            why = str((result or {}).get("error") or (result or {}).get("why")
+                      or (result or {}).get("qa_issues")
+                      or "the image did not pass design QA")[:200]
             return self._err("request_image", why or "the designer returned nothing")
 
         asset_id = result.get("asset_id")
+        if not asset_id:
+            return self._err("request_image", "the designer returned no image asset id")
         self._record_asset_from_designer(asset_id, args.get("platform") or "")
         # The id, in the job file, as a fact. Whoever schedules or reuses this picture
         # later - another specialist this turn, or a follow-up message - needs the real id
@@ -2730,17 +2748,16 @@ class ContentBaseAgent(EmployeeAgent):
         """
         want = self._norm_platform(platform)
 
-        def claim(rows: list) -> bool:
-            for match_platform in (True, False):
-                for p in rows or []:
-                    if not isinstance(p, dict) or p.get("asset_id"):
-                        continue
-                    if match_platform and want and \
-                            self._norm_platform(p.get("platform")) != want:
-                        continue
-                    p["asset_id"] = asset_id
-                    return True
-            return False
+        def claim(rows: list) -> dict | None:
+            for p in rows or []:
+                if not isinstance(p, dict) or p.get("asset_id"):
+                    continue
+                if want not in ("", "general", "social") and \
+                        self._norm_platform(p.get("platform")) != want:
+                    continue
+                p["asset_id"] = asset_id
+                return p
+            return None
 
         posts = getattr(self, "_posts_this_turn", None)
         preview = getattr(self, "_preview_this_turn", None)
@@ -2748,8 +2765,17 @@ class ContentBaseAgent(EmployeeAgent):
             return
         # Both, because posts_for_founder copies into fresh dicts - patching only the
         # post would leave the card the founder actually sees without its picture.
-        took = claim(posts)
-        took = claim(preview) or took
-        if took:
+        attached_post = claim(posts)
+        claim(preview)
+        if attached_post:
+            row_id = (getattr(self, "_draft_row_ids", None) or {}).get(id(attached_post))
+            if row_id:
+                try:
+                    from app.db.client import supabase
+                    supabase.table("marketing_calendar_items").update(
+                        {"metadata": {"asset_id": asset_id}}).eq(
+                        "company_id", self.company_id).eq("id", row_id).execute()
+                except Exception as e:
+                    log.warning(f"could not attach image to saved draft {row_id}: {e}")
             log.info(f"attached {asset_id[:8]} to a post written earlier this turn")
 

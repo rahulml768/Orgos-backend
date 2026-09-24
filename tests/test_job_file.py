@@ -328,8 +328,9 @@ def test_alex_clarification_and_synthesis_read_latest_shared_notes(monkeypatch):
     alex._job.note("Taylor", "decision", "CTA: Book a demo")
     clarify("Which CTA?")
     alex._synthesise_cross_dept("Combine the drafts", {"Marketing": "Draft one"})
-    assert len(prompts) == 2
-    assert all("CTA: Book a demo" in p and REQUEST in p for p in prompts)
+    assert len(prompts) == 3
+    assert all("CTA: Book a demo" in p and REQUEST in p for p in prompts[:2])
+    assert REQUEST in prompts[2]
 
 
 def test_decomposer_sees_carried_decisions_for_short_followup(monkeypatch):
@@ -385,3 +386,54 @@ def test_followup_carries_actual_displayed_draft_not_only_specialist_excerpt():
     worst.note("Taylor", "constraint", "No discounts")
     assert len(worst.render()) <= RENDER_CHARS
     assert "No discounts" in worst.render()
+
+
+def test_nested_writing_call_receives_latest_shared_rules(monkeypatch):
+    from types import SimpleNamespace
+    from app.agents.base import EmployeeAgent
+    prompts = []
+
+    def respond(messages, *args, **kwargs):
+        prompts.append(messages)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+            content='{"reply": "What workflow would you like to evaluate?"}'))])
+
+    monkeypatch.setattr("app.agents.base.llm", respond)
+    agent = object.__new__(EmployeeAgent)
+    agent.node = {"name": "Quinn"}
+    agent._task = "Reply to the customer"
+    agent._job = JobFile("Decline discounts. At most 35 words. End: What workflow would you like to evaluate?")
+    agent._job.note("Alex", "constraint", "Do not promise ROI")
+    result = agent.llm_json('Return JSON with a reply field.', 'Customer wants a discount.')
+    context = "\n".join(m["content"] for m in prompts[0])
+    assert agent._job.request in context
+    assert "Do not promise ROI" in context
+    assert result["reply"] == "What workflow would you like to evaluate?"
+
+
+def test_long_previous_request_preserves_topic_and_trailing_exact_cta():
+    from app.agents.job_file import EARLIER_CHARS
+    original = "Draft a reply about workflow evaluation. " + "Background context. " * 30
+    original += "End exactly: What workflow would you like to evaluate? Draft only."
+    job = JobFile.open("Shorter, same final question.", history=[{"role": "user", "content": original}])
+    assert "workflow evaluation" in job.render()
+    assert "What workflow would you like to evaluate?" in job.render()
+    assert len(job.earlier_requests[0]) <= EARLIER_CHARS
+
+
+def test_exact_output_request_reaches_lead_in_classifier_untruncated(monkeypatch):
+    from types import SimpleNamespace
+    from app.agents.ceo.agent import CeoAgent
+    seen = {}
+
+    def respond(**kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="NO_LEAD_IN"))])
+
+    monkeypatch.setattr("app.agents.ceo.agent._llm_call_resilient", respond)
+    alex = object.__new__(CeoAgent)
+    request = "Background. " * 60 + "Return only the draft, no introductory text."
+    route = SimpleNamespace(role="writer", department="Marketing", departments=[])
+    assert alex._quick_lead_in(request, route) == ""
+    assert alex._reply_output_only
+    assert request in seen["messages"][-1]["content"]
