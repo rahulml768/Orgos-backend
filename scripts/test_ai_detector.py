@@ -21,13 +21,19 @@ import argparse
 import pathlib
 import sys
 
-from dotenv import load_dotenv
+# Runnable from anywhere - it failed with "No module named 'app'" unless PYTHONPATH was
+# set, which is exactly the moment someone just wants to know if their key works.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-load_dotenv()
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(pathlib.Path(__file__).resolve().parents[1] / ".env")
 
 from app.core.config import AI_DETECTOR_API_KEY, AI_DETECTOR_PROVIDER  # noqa: E402
-from app.services.content.ai_detector import _PROVIDERS, detect_ai_score, detector_enabled  # noqa: E402
-from app.services.content.content_quality import AI_TARGET, ai_likeness  # noqa: E402
+from app.services.content.ai_detector import (  # noqa: E402
+    _PROVIDERS, detect_ai_breakdown, detector_enabled,
+)
+from app.services.content.content_quality import AI_MAXIMUM, AI_TARGET, ai_likeness  # noqa: E402
 
 
 def main() -> int:
@@ -52,20 +58,30 @@ def main() -> int:
 
     heur = ai_likeness(text)
     try:
-        real = detect_ai_score(text)
+        result = detect_ai_breakdown(text)
     except Exception as e:
         print(f"DETECTOR CALL FAILED: {type(e).__name__}: {e}")
         print("\nThe key is set but the provider rejected it (wrong key, not subscribed,")
         print("or quota exhausted). In the app this fails silently back to the heuristic.")
         return 2
 
+    real, worst, sections = result["score"], result["worst"], result["sections"]
     words = len(text.split())
     print(f"words scored      : {words}")
     print(f"heuristic (proxy) : {heur}")
     print(f"{AI_DETECTOR_PROVIDER} (real)   : {real}")
     print(f"gap               : {real - heur:+d}  <- how far the proxy was off")
+    if len(sections) > 1:
+        print(f"\nscored in {len(sections)} sections:")
+        for i, s in enumerate(sections, 1):
+            flag = "  <- over the ceiling" if s["score"] > AI_MAXIMUM else ""
+            print(f"  section {i}: {s['score']:>3}%  ({s['chars']} chars){flag}")
     print()
-    print(f"target <= {AI_TARGET} -> {'PASS' if real <= AI_TARGET else 'FAIL (still reads AI)'}")
+    passed = real <= AI_TARGET and worst <= AI_MAXIMUM
+    reason = ("" if passed else
+              f"  (overall {real}% vs target {AI_TARGET}%; worst section {worst}% vs "
+              f"ceiling {AI_MAXIMUM}%)")
+    print(f"gate -> {'PASS' if passed else 'FAIL (still reads AI)'}{reason}")
     return 0
 
 

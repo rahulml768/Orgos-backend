@@ -27,3 +27,20 @@ def test_paragraph_revision_keeps_brief_and_exports_only_finished_copy():
     assert action["type"] == "write_blog_post"
     assert "Written estimate before repair" in calls[1]
     assert "overnight" not in calls[1].split("Candidate, NOT a factual source:")[0]
+
+
+def test_run_on_paragraph_gets_a_sentence_edit_before_export():
+    writer = object.__new__(ContentWriter)
+    writer.company_id = "test-company"
+    writer.node = {"department_id": "marketing"}
+    writer._job = SimpleNamespace(earlier_requests=[])
+    run_on = " ".join(["repair"] * 65) + ". Send a photo."
+    edited = "Cedar Bench repairs chairs. We provide a written estimate before repair. Send a photo."
+    replies = iter([run_on, run_on, edited])
+    writer._llm_json_ctx = lambda *a, **k: {"paragraph": next(replies)}
+    stored = []
+    writer._files = SimpleNamespace(write_doc=lambda *a, **k: stored.append(k) or {})
+    writer._keep = lambda result: None
+    result, _ = writer._write_paragraph("Chair repair", "One paragraph. End: Send a photo.")
+    assert result["content"] == edited
+    assert stored[0]["markdown"] == edited

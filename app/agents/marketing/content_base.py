@@ -2386,6 +2386,7 @@ class ContentBaseAgent(EmployeeAgent):
 
         report = self._quality.polish(full_text, content_type)
         final = report.get("final") or full_text
+        scored_final = final
 
         # Fabrication gate - AFTER humanising, because the humaniser is itself prompted
         # to sound concrete and will happily add a number of its own.
@@ -2422,6 +2423,13 @@ class ContentBaseAgent(EmployeeAgent):
         # count. Runs after every other rewrite so nothing can reintroduce them.
         final = self._strip_em_dashes(final)
         report["final"] = final
+        # Expansion and style edits can change the detector result. Never attach
+        # a passing score for an earlier draft to different delivered text.
+        if final != scored_final:
+            measurement = self._quality.measure_final(final)
+            report.update(measurement)
+            report["passed"] = bool(measurement["ai_target_met"]
+                                    and report.get("humanise_rounds") and not report.get("error"))
         report["dash_per_1000"] = round(self._dash_rate(final)[1], 1)
 
         counted = count_words(final)

@@ -42,6 +42,38 @@ from app.utils.provider_utils import is_provider_connected, normalize_provider
 log = get_logger(__name__)
 
 
+def _carry_content_quality(source: dict, target: dict) -> None:
+    """Keep the writer's measured status through direct and department handoffs."""
+    reports = []
+    seen = set()
+
+    def visit(value):
+        if isinstance(value, dict):
+            for report in value.get("content_quality") or []:
+                if not isinstance(report, dict) or not report.get("user_note"):
+                    continue
+                key = (report.get("item"), report.get("text_sha256"))
+                if key not in seen:
+                    seen.add(key)
+                    reports.append(report)
+            for key in ("delegations", "result", "results"):
+                visit(value.get(key))
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(source)
+    if reports:
+        target["content_quality"] = reports
+        target["instruction"] = (target.get("instruction") or "") + (
+            "\nShow the writer's final copy verbatim, then the exact content_quality "
+            "user_note (one note suffices if all items are unmeasured). These estimates "
+            "apply only to that exact copy. Never invent a percentage, certify human "
+            "authorship or claim the 25-30% target was achieved when unmeasured. "
+            "Respect an explicit copy-only/no-extra-notes request."
+        )
+
+
 #: A currency written into a field label - "(USD)", "(in dollars)", "($)". Removed from
 #: money fields so the account's real currency can be put there instead.
 _CURRENCY_IN_LABEL = re.compile(
@@ -484,6 +516,8 @@ class DelegationMixin:
                 dept_name=dept_name,
             ),
         }
+
+        _carry_content_quality(result, spec_result)
 
         # The same carry the department path does. A specialist's copy is lost exactly
         # as completely when `deliverable` is prose about it and the strings are absent.
@@ -946,6 +980,8 @@ class DelegationMixin:
                 dept_name=dept["name"],
             ),
         }
+
+        _carry_content_quality(result, tool_result)
 
         # THE COPY ITSELF, NOT A SUMMARY OF IT. `deliverable` is the director's prose
         # about the run; the posts were written by the specialist and, missing from here,

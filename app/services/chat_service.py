@@ -285,14 +285,14 @@ def _attach_job_file(meta: dict, agent) -> dict:
     It is what a follow-up needs and cannot otherwise get: the founder's next message is
     often a correction ("shorter", "not that angle") that means nothing without the
     decisions it is correcting, and the specialists who made those decisions never see the
-    chat. Stored only when the team actually recorded something - see agents/job_file.py.
+    chat. The auto brief is also retained when no specialist added a job-file note.
     """
     job = getattr(agent, "_job", None)
     if job is None:
         return meta
     try:
         data = job.to_persist()
-        if data.get("entries"):
+        if data.get("entries") or data.get("auto_brief"):
             meta["job_file"] = data
     except Exception as e:
         log.warning(f"job file persist failed: {e}")

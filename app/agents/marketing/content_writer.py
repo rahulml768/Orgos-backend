@@ -28,6 +28,21 @@ class ContentWriter(ContentBaseAgent):
 
     ROLE = "content_writer"
 
+    def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800) -> dict:
+        # Nested writing calls do not inherit the employee's specialty prompt.
+        # Apply the same editorial standard to every format and revision.
+        instruction += (
+            "\nEDITORIAL STANDARD for prose fields: Write for this reader's actual "
+            "question. Develop one clear point using supplied facts and explain why it "
+            "matters. Prefer concrete nouns and plain verbs. Cut repeated ideas, generic "
+            "introductions and empty praise. Let sentence and paragraph length follow "
+            "the thought; do not force punchy fragments, slang, contractions, questions "
+            "or contrarian opinions. Do not invent personal experience or details to "
+            "sound human. Preserve the requested language, format, facts and exact CTA. "
+            "Keep AI scores and process commentary out of the content itself."
+        )
+        return super().llm_json(instruction, evidence, max_tokens=max_tokens)
+
     def _specialty_brief(self) -> str:
         return (
             "You are the Content Writer - PRODUCE finished content, not outlines.\n"
@@ -38,11 +53,9 @@ class ContentWriter(ContentBaseAgent):
             "DO: blog posts, email sequences, social post drafts, case studies, ad copy, "
             "content calendars, repurposing.\n"
             "HUMAN-TOUCH WRITING (non-negotiable for ALL content):\n"
-            "- SHAPE FIRST: the giveaway is not vocabulary, it's uniformity. Evenly-sized "
-            "sections, each a heading plus three tidy paragraphs, is what AI content looks "
-            "like - and no word choice rescues it. Real writing is lumpy: a hook with no "
-            "heading, one section that runs long, another that's a single line. Never open a "
-            "section by restating its heading.\n"
+            "- Start with the reader's actual situation and the useful point they need. "
+            "Let structure follow the explanation, not a repeated hook/problem/solution/CTA "
+            "template. Never open a section by restating its heading.\n"
             "- Follow the requested format and word range before any default house style. "
             "A single paragraph stays a single paragraph, including on revisions.\n"
             "- Explain one useful point using the supplied facts and a clear consequence "
@@ -52,13 +65,18 @@ class ContentWriter(ContentBaseAgent):
             "questions or a punchy opening into every piece.\n"
             "- Never invent personal experience, customer stories or observations to sound "
             "authentic. If the evidence is thin, be specific about the proposed process.\n"
-            "- Have a point of view. Take a position, name a trade-off, answer the reader's "
-            "objection. Neutral, balanced, comprehensive = bot.\n"
+            "- Take a position or explain a trade-off when the evidence supports it. "
+            "Balanced, formal or technical writing is appropriate when the reader needs it.\n"
             "- Cut any phrase that is there for register rather than meaning. The test is "
             "deletion: if it can go and the sentence loses nothing but polish, it was "
             "sounding a note, not saying something. Work from that test, never from a list "
             "of banned words - given a list you write around it and keep the same voice.\n"
-            "- Include specific details, opinions, personality. Be direct and punchy.\n"
+            "- Use supplied details and plain verbs. Never add typos, fake anecdotes, "
+            "forced slang or random fragments to chase a detector score.\n"
+            "- Deliver the finished copy first, then the tool's exact user_note about AI "
+            "measurement. Aim for 25%, maximum 30% on a configured independent detector. "
+            "Never invent a percentage or claim human authorship. If the user explicitly "
+            "requests copy only, keep measurement metadata separate from their copy.\n"
             "- Social posts should sound like a founder sharing something they believe, not a PR team.\n"
             "- LANGUAGE: speak to the founder in their register. Captions and words on "
             "the image are English unless they asked for Hindi or Hinglish copy. Never "
@@ -326,29 +344,95 @@ class ContentWriter(ContentBaseAgent):
             ),
         ]
 
+    def _wants_paragraph(self, request: str) -> bool:
+        if re.search(r"\b(?:each|per)\b", request, re.I) and re.search(
+                r"\b(?:emails|posts|variants)\b", request, re.I):
+            return False
+        value = getattr(getattr(self, "_job", None), "brief_value", lambda key: "")
+        return bool(re.search(r"\b(?:one|single)\s+(?:connected\s+)?paragraph\b", request, re.I)
+                    or value("format") == "one paragraph")
+
     def _execute_extra(self, name: str, args: dict):
+        request = getattr(getattr(self, "_job", None), "request", "") or getattr(self, "_task", "")
+        if (name in {"write_social_posts", "write_email_sequence", "write_ad_copy",
+                     "write_case_study", "repurpose_content"}
+                and self._wants_paragraph(request)
+                and not re.search(r"\b(?:linkedin|twitter|instagram|facebook|social)\b", request, re.I)):
+            # Shortening an article does not turn it into social copy. Keep the
+            # paragraph editor and its factual/format review on follow-up turns.
+            name = "write_blog_post"
+            args = {**args, "topic": args.get("topic") or "Revised introduction"}
+        writers = {
+            "write_blog_post": self._write_blog_post,
+            "write_email_sequence": self._write_email_sequence,
+            "write_social_posts": self._write_social_posts,
+            "write_case_study": self._write_case_study,
+            "write_ad_copy": self._write_ad_copy,
+            "repurpose_content": self._repurpose_content,
+        }
+        if name in writers:
+            result, action = writers[name](args)
+            if result.get("success"):
+                self._attach_final_measurements(result)
+            return result, action
         if name == "publish_blog_post":
             return self._publish_blog_post(args)
-        if name == "write_blog_post":
-            return self._write_blog_post(args)
-        if name == "write_email_sequence":
-            return self._write_email_sequence(args)
         if name == "write_landing_page":
             # Kept as a hard refuse if an old plan still calls it — Sage owns pages.
             return self._write_landing_page(args)
         if name == "request_image":
             return self._request_image(args)
-        if name == "write_social_posts":
-            return self._write_social_posts(args)
-        if name == "write_case_study":
-            return self._write_case_study(args)
-        if name == "write_ad_copy":
-            return self._write_ad_copy(args)
         if name == "content_calendar":
             return self._content_calendar(args)
-        if name == "repurpose_content":
-            return self._repurpose_content(args)
         return None
+
+    def _attach_final_measurements(self, result: dict) -> None:
+        """Score finished deliverables, after all editing, separately for each item."""
+        pieces = []
+        if result.get("content"):
+            pieces.append(("content", result["content"]))
+        for key, fields in (
+            ("posts", ("copy", "hashtags")),
+            ("emails", ("subject_line", "preview_text", "body", "cta_text")),
+            ("variants", ("headline", "description", "cta", "hook")),
+            ("repurposed", ("title", "content")),
+        ):
+            for index, item in enumerate(result.get(key) or [], 1):
+                text = "\n\n".join(str(item[f]) for f in fields if item.get(f))
+                if text.strip():
+                    pieces.append((f"{key} {index}", text))
+        if not pieces:
+            return
+        reports = [{"item": label, **self._quality.measure_final(text)}
+                   for label, text in pieces]
+        result["content_quality"] = reports
+        if len(reports) == 1 and isinstance(result.get("quality"), dict):
+            result["quality"].update({key: reports[0][key] for key in (
+                "ai_score_after", "ai_score_source", "ai_score_verified")})
+            result["quality"]["human_touch_passed"] = bool(
+                result["quality"].get("human_touch_passed") and reports[0]["ai_target_met"])
+        result["instruction"] = (result.get("instruction") or "") + (
+            " Show the finished copy verbatim first. Then show each content_quality user_note "
+            "with its item label (one note suffices if all are unmeasured). Never turn an "
+            "unmeasured result into a percentage, a pass, or a human-written claim. "
+            "If ai_maximum_met is false, clearly label the copy as needing revision. "
+            "Preserve these notes in the handoff to Alex. If the user explicitly asks for "
+            "copy only/no extra notes, keep the notes in metadata instead."
+        )
+        self._content_quality_reports = reports
+
+    def _result(self, output: str, actions: list, delegations: list) -> dict:
+        result = super()._result(output, actions, delegations)
+        reports = getattr(self, "_content_quality_reports", None)
+        if reports:
+            result["content_quality"] = reports
+            # The base class can replace the employee reply with the exact document.
+            # Carry measurement instructions beside it so Alex still receives them.
+            result["instruction"] = (
+                "Present the finished content verbatim and then content_quality user_note. "
+                "Never invent an AI percentage. Respect an explicit copy-only request."
+            )
+        return result
 
     # ── Tool implementations ───────────────────────────────────────────────────
 
@@ -416,9 +500,15 @@ class ContentWriter(ContentBaseAgent):
             "Preserve names, exact requested ending, and word range. Every sentence must add "
             "useful explanation. Develop why the supplied steps matter to the reader without "
             "inventing capabilities, methods, guarantees, customer experiences or results. "
+            "Do not turn a written estimate into a promise of no surprises, a fixed final "
+            "bill or guaranteed repairability. Describe what it helps the reader decide. "
             "Use plain verbs and address the reader directly where appropriate. Avoid "
             "ceremonial openings and abstract business language. Do not add a slogan or "
-            "force fragments, rhetorical questions or contractions."
+            "force fragments, rhetorical questions or contractions. A connected paragraph "
+            "contains several complete sentences, not one sentence joined by commas and "
+            "semicolons. Split a sentence that carries several separate ideas; keep each "
+            "sentence under 40 words. Do not add intermediate service decisions or extra "
+            "inspection methods that the brief did not supply."
         )
         data = self._llm_json_ctx(instruction, sources, max_tokens=1600,
                                   include_company_context=not supplied_only, critique_copy=False)
@@ -451,6 +541,17 @@ class ContentWriter(ContentBaseAgent):
             if candidate and span[0] <= len(candidate.split()) <= span[1]:
                 draft = candidate
         draft = " ".join(draft.split())
+        if any(len(sentence.split()) > 45 for sentence in re.split(r"[.!?]+\s+", draft)):
+            edited = self._llm_json_ctx(
+                instruction + " The candidate contains a run-on sentence. Split it at the "
+                "idea boundaries into complete sentences, each under 40 words. Preserve "
+                "the existing meaning and final sentence. Return JSON with paragraph.",
+                sources + f"\n\nCandidate, NOT a factual source:\n{draft}",
+                max_tokens=1600, include_company_context=not supplied_only, critique_copy=False)
+            candidate = " ".join(str(edited.get("paragraph") or "").split())
+            if (candidate and (not span or span[0] <= len(candidate.split()) <= span[1])
+                    and all(len(s.split()) <= 45 for s in re.split(r"[.!?]+\s+", candidate))):
+                draft = candidate
         self._primary_deliverable = draft
         self._keep(self._files.write_doc(
             self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
@@ -477,8 +578,7 @@ class ContentWriter(ContentBaseAgent):
         destination = (args.get("destination") or "blog").lower()
         job = getattr(self, "_job", None)
         request = (getattr(job, "request", "") or self._task or "")
-        paragraph_only = bool(re.search(
-            r"\b(?:one|single)\s+(?:connected\s+)?paragraph\b", request, re.I))
+        paragraph_only = self._wants_paragraph(request)
         supplied_only = bool(re.search(
             r"\buse only (?:these )?(?:supplied|provided|following|exercise) facts\b",
             request, re.I))
@@ -530,32 +630,24 @@ class ContentWriter(ContentBaseAgent):
             f"Write a full article about '{topic}', targeting keyword '{kw}'"
             f"{self._opt('audience', audience)}, tone: {tone}, "
             f"target length: ~{wc} words.\n{dest_brief}\n"
-            "SHAPE - this is what gives AI writing away, more than any word choice:\n"
-            "- Do NOT produce N tidy sections that each have a heading and 3 equal paragraphs. "
-            "That uniform shape IS the tell. Real articles are lumpy.\n"
-            "- Open with a hook - a claim, a scene, a blunt sentence. No heading above it.\n"
+            "STRUCTURE:\n"
+            "- Begin with the reader's specific problem or the article's useful point. "
+            "Avoid generic scene-setting and invented anecdotes.\n"
             "- Let each section run only as long as its idea needs. "
             "Use a heading only where a reader actually needs a signpost.\n"
             "- NEVER open a section by restating its heading.\n"
-            "- Let one idea run into the next. A one-sentence paragraph is allowed, and lands hard.\n"
+            "- Connect ideas so the reader can follow the reasoning.\n"
             "VOICE:\n"
             "- Write like a REAL human expert, NOT like AI. No corporate fluff or filler.\n"
-            "- Contractions (we're, don't, it's). Write how people actually talk.\n"
+            "- Match the audience's register and the supplied brand voice.\n"
             "- Connect sentences through clear reasoning. Use natural rhythm without "
             "forced fragments, contractions or rhetorical questions.\n"
             "- The founder's requested paragraph count, format and word range override "
             "these default article conventions. Do not add headings to a requested paragraph.\n"
-            "- Have a POINT OF VIEW: neutral, balanced, comprehensive reads as a bot.\n"
-            "- NEVER RUN THE SAME MOVE TWICE. This is the rule that matters most, and it "
-            "overrides the one above. Given any list of techniques, a writer picks one when it "
-            "fits; a bot applies all of them to every section. That produces thirteen sections "
-            "that each say 'A common objection is…', then 'The reason for X is that…', then 'X "
-            "is not good for Y' - a formula so rigid it reads worse than the blandness it "
-            "replaced, and it forces sentences that aren't even English ('A utility "
-            "disconnection is not good for improvisation'). So: most sections should simply say "
-            "the thing and move on. Argue in one. State a fact from the research in another. "
-            "Ask nothing in a third. If two consecutive sections share a shape, you have "
-            "already failed.\n"
+            "- Explain a position or trade-off only when it is supported by the evidence.\n"
+            "- Avoid repeating the same rhetorical template in every section. Each section "
+            "should answer a different reader question or develop the preceding idea. "
+            "Do not vary structure merely to appear less uniform.\n"
             "- DO IT, DON'T ANNOUNCE IT. Never label or telegraph the move you're making. No "
             "'Opinion:', 'Objection you'll hear:', 'Deeper look:', 'Why it matters:', 'A common "
             "objection is…', 'The reason for X is that…'. A writer with a view just states it; a "
@@ -668,20 +760,20 @@ class ContentWriter(ContentBaseAgent):
                     f" It is SHORT of the {report['word_count_target']}-word target - say so "
                     "plainly and offer to expand it, rather than claiming the target was hit."
                 )
-            if report.get("error"):
+            if report.get("error") == "humaniser_unavailable":
                 result["instruction"] += (
                     " The human-touch gate could NOT run (humaniser unavailable), so this copy "
                     "is un-humanised - tell the user that honestly."
                 )
+            elif report.get("error"):
+                result["instruction"] += (
+                    " The quality gate could not complete; do not claim the AI target passed."
+                )
             if not report.get("ai_score_verified"):
                 result["instruction"] += (
-                    " NEVER quote the AI-likeness score. It came from an internal heuristic that "
-                    "grades exactly what the humaniser is told to change, so it is meaningless as "
-                    "a verdict (it scored 8/100 on text a real detector called 70% AI). Report the "
-                    "`craft` signals instead - burstiness, contractions per sentence, cliché hits. "
-                    "Those are raw measurements of the copy in front of you, and they name what to "
-                    "fix. If craft says 'mechanical' or 'robotic', say so plainly - do not call the "
-                    "draft human just because a number looked low."
+                    " The independent AI score is not measured. Never quote the internal "
+                    "heuristic as a percentage or claim this draft is human-written. "
+                    "Keep internal rhythm/contraction metrics out of the user-facing reply."
                 )
             if report.get("unsourced_claims"):
                 result["instruction"] += (
@@ -826,13 +918,12 @@ class ContentWriter(ContentBaseAgent):
             f"{product_line}"
             "CRITICAL WRITING RULES:\n"
             "- Write like a REAL human founder/marketer, NOT like AI. No corporate fluff.\n"
-            "- Use contractions (we're, don't, it's). Use informal language where natural "
-            "(unless the language rules below say otherwise).\n"
-            "- Vary sentence length. Start some with 'And' or 'But'. Use fragments.\n"
+            "- Match the audience's register. Contractions and informal language are "
+            "optional. Connect sentences naturally without forcing fragments or hooks.\n"
             "- Cut anything that is there to sound a certain way rather than to say "
             "something. If a phrase can be deleted and only polish is lost, delete it.\n"
             "- Sound like a person sharing genuine insight, not a press release.\n"
-            "- Add personality, opinions, specific details. Be direct and punchy.\n"
+            "- Use specific supplied details; explain their consequence for this reader.\n"
             "- The 'copy' field is the caption ONLY - never wrap it as a report, never "
             "include meta lines like 'Social posts -' or 'Your report is ready'.\n"
             f"{lang_rules}"
@@ -910,7 +1001,7 @@ class ContentWriter(ContentBaseAgent):
         self._auto_save(f"Social posts for '{topic}': {len(posts)} posts across {', '.join(platforms)}")
         return (
             {"success": True, "topic": topic, "posts_count": len(posts),
-             "posts": self._sample(posts),
+             "posts": posts,
              "over_limit": over or None,
              "trimmed_to_fit": trimmed or None,
              "unsourced_claims": unsourced or None,
@@ -1030,7 +1121,7 @@ class ContentWriter(ContentBaseAgent):
                             ["variant", "headline", "description", "cta", "hook"], rows)
         self._auto_save(f"Ad copy for '{product}' on {channel}: {len(vs)} variants, angle={angle}")
         return (
-            {"success": True, "channel": channel, "variants_count": len(vs), "variants": self._sample(vs)},
+            {"success": True, "channel": channel, "variants_count": len(vs), "variants": vs},
             {"type": "write_ad_copy", "channel": channel, "product": product, "agent": self.ROLE},
         )
 
@@ -1074,8 +1165,8 @@ class ContentWriter(ContentBaseAgent):
         if not source or not targets:
             return self._err("repurpose_content", "source_content and target_formats required")
         job = getattr(self, "_job", None)
-        request = getattr(job, "request", "") or self._task or ""
-        if re.search(r"\b(?:one|single)\s+(?:connected\s+)?paragraph\b", request, re.I):
+        request = getattr(job, "request", "") or getattr(self, "_task", "") or ""
+        if self._wants_paragraph(request):
             return self._write_paragraph("Revised paragraph", request)
         source_fmt = args.get("source_format") or "content"
 

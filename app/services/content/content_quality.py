@@ -16,6 +16,8 @@ Honest notes:
 
 import re
 import statistics
+import math
+import hashlib
 from app.core.http_client import get_client
 from app.core.logger import get_logger
 
@@ -24,6 +26,10 @@ log = get_logger(__name__)
 _LT_URL = "https://api.languagetool.org/v2/check"
 MEANING_MIN_SIM = 0.82   # rewrite must stay this similar to the original
 AI_TARGET = 25           # polish until estimated AI-likeness is below this
+# The hard ceiling - for the whole piece, AND for every section of a long one. The
+# overall number has to meet the target; no single section may read above this, because
+# a reader who reaches the one machine-sounding section does not experience an average.
+AI_MAXIMUM = 30
 MAX_HUMANISE_ROUNDS = 3
 # Input cap for a rewrite. This was 8000 - and a 1500-word article is ~11,700 chars, so
 # the humaniser was handed two thirds of the draft, rewrote what it saw, and polish()
@@ -179,6 +185,10 @@ class ContentQuality:
         self._detector = ai_detector
         # Whether the LAST ai_score() came from a real detector rather than the proxy.
         self._score_verified = False
+        # The LAST ai_score()'s per-section result, when the detector gives one and the
+        # copy needed more than one section. None otherwise.
+        self._sections: list[dict] | None = None
+        self._worst_section: int | None = None
         # Purpose-built humanizer, if one is configured. Our prompt-based rewrite is the
         # fallback - it moves the surface traits our own heuristic grades and little else.
         try:
@@ -190,7 +200,7 @@ class ContentQuality:
         self._humanizer_used = "llm_prompt"
 
     def _score_source(self) -> str:
-        if not self._detector:
+        if not self._score_verified:
             return "heuristic"
         try:
             from app.core.config import AI_DETECTOR_PROVIDER
@@ -410,15 +420,74 @@ class ContentQuality:
         """0..100. Sets `_score_verified` so callers can tell a real detector's verdict
         from the heuristic's guess - they are NOT interchangeable (measured: this
         heuristic scored a draft 8/100 that ZeroGPT scored 70.5% AI)."""
+        self._sections = None
+        self._worst_section = None
         if self._detector:
             try:
-                score = int(self._detector(text))
+                # A detector that can score in sections is asked for them: long copy is
+                # measured whole instead of refused, and the worst section is kept.
+                breakdown = getattr(self._detector, "breakdown", None)
+                if breakdown is not None:
+                    result = breakdown(text)
+                    raw = float(result["score"])
+                    sections = result.get("sections") or []
+                    if len(sections) > 1:
+                        self._sections = sections
+                        self._worst_section = int(result["worst"])
+                else:
+                    raw = float(self._detector(text))
+                if not math.isfinite(raw) or not 0 <= raw <= 100:
+                    raise ValueError("detector score outside 0..100")
+                score = int(round(raw))
                 self._score_verified = True
                 return score
             except Exception as e:
+                self._sections = None
+                self._worst_section = None
                 log.warning(f"ai detector failed, using heuristic: {e}")
         self._score_verified = False
         return ai_likeness(text)
+
+    def _sections_clear(self) -> bool:
+        """No section of the last-scored copy is above the hard ceiling. True for copy
+        short enough to be scored in one piece - there, the overall score IS the section."""
+        worst = getattr(self, "_worst_section", None)
+        return worst is None or worst <= AI_MAXIMUM
+
+    def measure_final(self, text: str, *, target: int = AI_TARGET) -> dict:
+        """Measure the exact delivered copy; never expose the proxy as a percentage."""
+        score = self.ai_score(text)
+        verified = self._score_verified
+        source = self._score_source()
+        worst = getattr(self, "_worst_section", None) if verified else None
+        sections = getattr(self, "_sections", None) if verified else None
+        clear = self._sections_clear()
+        if verified:
+            if score <= target and clear:
+                state = "target met"
+            elif not clear:
+                state = (f"one section reads {worst}% AI, above the {AI_MAXIMUM}% maximum; "
+                         "needs revision")
+            elif score <= AI_MAXIMUM:
+                state = f"within {AI_MAXIMUM}% maximum; above {target}% target"
+            else:
+                state = f"above {AI_MAXIMUM}% maximum; needs revision"
+            spread = (f" Scored in {len(sections)} sections; worst section {worst}%."
+                      if sections else "")
+            note = (f"AI detector estimate: {score}% ({source}; {state}).{spread} "
+                    "This is a detector estimate, not a measure of human authorship.")
+        else:
+            note = (f"AI score: not measured (independent detector unavailable). "
+                    f"Target: {target}%, maximum {AI_MAXIMUM}%.")
+        return {"ai_score_after": score if verified else None,
+                "ai_score_verified": verified, "ai_score_source": source,
+                "ai_target": target, "ai_maximum": AI_MAXIMUM,
+                "ai_target_met": (score <= target and clear) if verified else None,
+                "ai_maximum_met": (score <= AI_MAXIMUM and clear) if verified else None,
+                "ai_worst_section": worst,
+                "ai_sections": len(sections) if sections else (1 if verified else None),
+                "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "user_note": note}
 
     # ── Humanise (type-aware, meaning-preserving) ─────────────────────────────
 
@@ -584,7 +653,19 @@ class ContentQuality:
         # real AI text, so we must not let a low score skip the de-AI rewrite. Keep
         # going while still too AI-like, up to MAX rounds.
         best, best_score = current, ai_before
-        while (rounds < MIN_HUMANISE_ROUNDS or best_score > target) and rounds < MAX_HUMANISE_ROUNDS:
+        best_verified = self._score_verified
+        best_worst, best_sections = self._worst_section, self._sections
+
+        def rank(score: int, worst: int | None) -> tuple:
+            # A section over the ceiling outranks the overall number: a rewrite that
+            # clears the one machine-sounding section is better even if the average
+            # barely moved. For copy scored in one piece this is just the score.
+            return (max(0, (worst or 0) - AI_MAXIMUM), score)
+
+        def still_failing() -> bool:
+            return best_score > target or (best_worst is not None and best_worst > AI_MAXIMUM)
+
+        while (rounds < MIN_HUMANISE_ROUNDS or still_failing()) and rounds < MAX_HUMANISE_ROUNDS:
             rewrite = self.humanize(best, content_type)
             if rewrite is None:
                 # The humaniser could not run at all (provider down / no key). The gate
@@ -595,18 +676,35 @@ class ContentQuality:
                 break  # drifted or no change → keep what we have
             rounds += 1
             score = self.ai_score(rewrite)
+            worst, sections = self._worst_section, self._sections
+            # A failed detector's proxy cannot beat a measured result. Keep the
+            # provenance with the selected draft, not the last attempted rewrite.
+            verified = self._score_verified
+            if best_verified and not verified:
+                error = "detector_unavailable"
+                break
+            if best_verified and verified and rank(score, worst) >= rank(best_score, best_worst):
+                break
             if rounds == 1:
                 # Always take the first rewrite: the heuristic under-detects, so a
                 # "already low" score on raw AI prose must not veto the de-AI pass.
                 best, best_score = rewrite, score
-            elif score < best_score:
+                best_verified = verified
+                best_worst, best_sections = worst, sections
+            elif (verified and not best_verified) or rank(score, worst) < rank(best_score, best_worst):
                 best, best_score = rewrite, score
+                best_verified = verified
+                best_worst, best_sections = worst, sections
             else:
                 # A later round came back worse - keep the better draft rather than
                 # blindly adopting the last one, which is what this used to do.
                 break
         current, ai_now = best, best_score
-        verified = self._score_verified
+        verified = best_verified
+        self._score_verified = verified
+        # The sections belong to the draft that was kept, not to the last one scored.
+        self._worst_section = best_worst if verified else None
+        self._sections = best_sections if verified else None
         source = self._score_source()
         # A pass means the gate ran AND a REAL detector says the result is clean.
         #
@@ -616,9 +714,10 @@ class ContentQuality:
         # draft scored 8/100 here came back 70.5% AI from ZeroGPT. Reporting that 8 as a
         # pass is how AI copy ships with a clean bill of health. Without a real detector
         # the honest answer is "unverified", never "passed".
-        passed = ai_now <= target and rounds > 0 and error is None and verified
+        passed = (ai_now <= target and rounds > 0 and error is None and verified
+                  and self._sections_clear())
         if error:
-            log.error(f"content quality: {error} - {len(text)} chars shipped un-humanised")
+            log.error(f"content quality: {error} - quality gate incomplete for {len(text)} chars")
         elif not verified:
             log.warning(
                 "content quality: scored by HEURISTIC only (no AI_DETECTOR_PROVIDER) - "
@@ -632,6 +731,8 @@ class ContentQuality:
             "ai_score_after": ai_now,
             "ai_score_source": source,
             "ai_score_verified": verified,
+            "ai_worst_section": self._worst_section,
+            "ai_sections": len(self._sections) if self._sections else (1 if verified else None),
             # The honest half of the report: raw, specific, and free - no API needed.
             "craft": craft_signals(current),
             "humaniser": self._humanizer_used,

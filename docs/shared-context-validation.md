@@ -1,5 +1,11 @@
 Shared context validation — 2026-09-20
 
+Automatic briefs — 2026-09-26: [auto-brief.md](auto-brief.md) describes the derived user
+brief shared across Alex, specialists and nested writing calls, including follow-up persistence.
+
+Content writer follow-up — 2026-09-26: see [content-writer-validation.md](content-writer-validation.md)
+for Blake's natural-writing changes, final-copy AI measurement handoff and Alex live checks.
+
 Recheck — 2026-09-22:
 
 - Fixed cross-department selection: each team now receives its primary-agent fallback when it has no selected specialists, even if another team already supplied two specialists.

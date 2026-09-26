@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from app.api.v1.router import api_router
 from app.core.exceptions import AppException, app_exception_handler
 from app.core.logger import get_logger
+from app.core import memory_probe
 
 log = get_logger("orgos.heartbeat")
 
@@ -467,6 +468,10 @@ async def _heartbeat_loop():
             raise
         except Exception as e:
             log.warning(f"Heartbeat tick failed: {e}")
+        # One line per pass saying what this process actually weighs. A host that kills
+        # the service for exceeding its memory says only that it happened; this says what
+        # it was doing and what was holding the memory - see core/memory_probe.py.
+        memory_probe.tick("after heartbeat tick")
         await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
 
 
@@ -483,6 +488,7 @@ async def lifespan(_app: FastAPI):
         log.info(f"LLM_PROVIDER active = {LLM_PROVIDER}")
     except Exception:
         pass
+    memory_probe.start()
     log.info("Proactive heartbeat started")
     try:
         yield

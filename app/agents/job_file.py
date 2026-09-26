@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import threading
 from copy import deepcopy
+from app.agents.auto_brief import BRIEF_CHARS, brief_snapshot, compile_brief, render_brief
 
 # Caps. Every one of these is a prompt-size decision, not a storage decision.
 REQUEST_CHARS = 2000        # the request, verbatim
@@ -118,7 +119,10 @@ class JobFile:
         earlier_requests: list[str] | None = None,
         carried: list[dict] | None = None,
         previous_reply: str = "",
+        prior_brief: dict | None = None,
     ):
+        self._auto_brief = compile_brief(request, prior=prior_brief,
+                                        earlier_requests=earlier_requests or []) if request else {}
         self.request = (request or "").strip()[:REQUEST_CHARS]
         self.requested_by = _clean(requested_by, 80) or "the founder"
         self.previous_reply = (previous_reply or "").strip()[:1200]
@@ -171,8 +175,14 @@ class JobFile:
             ]
         previous_reply = next((m.get("content") or "" for m in reversed(history or [])
                                if m.get("role") == "assistant"), "")
-        return cls(request, requested_by=requested_by, previous_reply=previous_reply,
-                   earlier_requests=earlier, carried=carried)
+        job = cls(request, requested_by=requested_by, previous_reply=previous_reply,
+                  earlier_requests=earlier, carried=carried,
+                  prior_brief=prior.get("auto_brief") if isinstance(prior, dict) else None)
+        if job._auto_brief.get("mode") == "new task":
+            job.earlier_requests = []
+            job.previous_reply = ""
+            job._carried = []
+        return job
 
     # ── Writing ───────────────────────────────────────────────────────────────
 
@@ -236,6 +246,10 @@ class JobFile:
         alone - otherwise rendering it just spends tokens repeating the brief."""
         return bool(self.request or self.earlier_requests or self.previous_reply or self.entries())
 
+    def brief_value(self, field: str) -> str:
+        """Resolved user requirement for tool implementations, without shared mutation."""
+        return str(self._auto_brief.get("fields", {}).get(field, {}).get("value") or "")
+
     def render(self, viewer: str = "") -> str:
         """The block injected into an agent's prompt. `viewer` marks that agent's own
         row, so a roster reads as colleagues rather than as more instructions."""
@@ -251,9 +265,18 @@ class JobFile:
                 f"\nTHE REQUEST, WORD FOR WORD (from {self.requested_by}):\n"
                 f'"{self.request}"'
             )
+        # The generated brief shares the existing budget. Reserve space for current
+        # team decisions before adding background or excerpts of previous replies.
+        room = RENDER_CHARS - len("\n".join(out)) - len(_HOW_TO_USE) - 610
+        brief = render_brief(self._auto_brief, limit=min(BRIEF_CHARS, max(0, room)))
+        if brief:
+            out.append("\n" + brief)
         if self.earlier_requests:
             asked = "\n".join(f'- "{r}"' for r in self.earlier_requests)
-            out.append("\nEARLIER IN THIS CONVERSATION (oldest first):\n" + asked)
+            block = "\nEARLIER IN THIS CONVERSATION (oldest first):\n" + asked
+            room = RENDER_CHARS - len("\n".join(out)) - len(_HOW_TO_USE) - 610
+            if len(block) <= room:
+                out.append(block)
 
         if self.previous_reply:
             heading = ("\nPREVIOUS REPLY SHOWN TO THE FOUNDER (reference for edits, not a new task):\n"
@@ -364,7 +387,10 @@ class JobFile:
             e.setdefault("ask", self.request[:140])
         ranked = sorted(range(len(keep)), key=lambda i: (
             keep[i].get("kind") not in AGENT_KINDS, -i))[:PERSIST_MAX]
-        return {"v": 1, "entries": [keep[i] for i in sorted(ranked)]}
+        data = {"v": 1, "entries": [keep[i] for i in sorted(ranked)]}
+        if self._auto_brief:
+            data["auto_brief"] = brief_snapshot(self._auto_brief)
+        return data
 
     @staticmethod
     def latest_persisted(history: list[dict], *, look_back: int = 12) -> dict | None:
@@ -375,6 +401,6 @@ class JobFile:
         """
         for m in reversed((history or [])[-look_back:]):
             data = (m.get("metadata") or {}).get("job_file")
-            if isinstance(data, dict) and data.get("entries"):
+            if isinstance(data, dict) and (data.get("entries") or data.get("auto_brief")):
                 return data
         return None

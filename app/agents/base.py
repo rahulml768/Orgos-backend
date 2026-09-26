@@ -2672,9 +2672,8 @@ class EmployeeAgent:
         job = getattr(self, "_job", None)
         if job is None:
             return ""
-        if (job.request == self._job_text(getattr(self, "_task", "") or "")
-                and not job.entries() and not job.earlier_requests and not job.previous_reply):
-            return ""
+        # Even a standalone task now has a derived brief (format, facts and checks),
+        # so matching raw task text is no longer a reason to omit this block.
         rendered = job.render(viewer=self.node.get("name") or "")
         return f"\n\n{rendered}" if rendered else ""
 
@@ -2846,8 +2845,11 @@ class EmployeeAgent:
                             "delegations": out.get("delegations") or [],
                             "assets": out.get("assets") or [],
                             "artifacts": out.get("artifacts") or [],
+                            "content_quality": out.get("content_quality") or [],
                             "presentations": out.get("presentations") or []})
-        return ({"delegated_to": child.get("role"), "output": out["output"]},
+        return ({"delegated_to": child.get("role"), "output": out["output"],
+                 "content_quality": out.get("content_quality") or [],
+                 "instruction": out.get("instruction") or ""},
                 {"type": "delegated", "to": child.get("role"), "subtask": subtask})
 
     # ── Shared helpers for specialist agents ──────────────────────────────────
