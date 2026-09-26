@@ -919,7 +919,9 @@ class ContentWriter(ContentBaseAgent):
             "CRITICAL WRITING RULES:\n"
             "- Write like a REAL human founder/marketer, NOT like AI. No corporate fluff.\n"
             "- Match the audience's register. Contractions and informal language are "
-            "optional. Connect sentences naturally without forcing fragments or hooks.\n"
+            "optional. Connect sentences naturally without forcing fragments. Open with "
+            "one plain, strong sentence that says the point - not a gimmick hook.\n"
+            "- No em dashes or en dashes.\n"
             "- Cut anything that is there to sound a certain way rather than to say "
             "something. If a phrase can be deleted and only polish is lost, delete it.\n"
             "- Sound like a person sharing genuine insight, not a press release.\n"
@@ -949,6 +951,9 @@ class ContentWriter(ContentBaseAgent):
         # SHORT POSTS ARE REWRITTEN ONE AT A TIME - see grow_thin. Sent the batch and
         # told which post was short, the writer grew the wrong one.
         posts = self.grow_thin(posts, self.post_targets(), topic)
+        # Humanised AFTER growing - every stage that writes prose puts the tells back -
+        # and before the URL, language and limit checks, which then run on what ships.
+        posts = self.humanize_social(posts)
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}",
         )
@@ -977,6 +982,7 @@ class ContentWriter(ContentBaseAgent):
             if retry.get("posts"):
                 posts = self.merge_rewrite(posts, retry["posts"],
                                            [o["platform"] for o in over])
+                posts = self.strip_social_dashes(posts)
             over = self.enforce_post_limits(posts, self.account_post_limits())
             if over:
                 # Same floor as Quinn's path - see ContentBase.fit_to_limit. A post one

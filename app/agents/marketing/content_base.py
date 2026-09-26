@@ -1425,7 +1425,14 @@ class ContentBaseAgent(EmployeeAgent):
         for plat, label, shape in (
                 ("twitter", "Twitter", " including hashtags"),
                 ("linkedin", "LinkedIn", ", three or four short paragraphs - it is a "
-                                         "place people actually read"),
+                                         "place people actually read. Only the first "
+                                         "line or two show before '...see more', so the "
+                                         "FIRST LINE is one sentence under 150 "
+                                         "characters that states the sharpest point - "
+                                         "not a greeting, not a question, not a setup. "
+                                         "A blank line between paragraphs. End on a "
+                                         "real question or a clear next step, not a "
+                                         "slogan"),
                 ("instagram", "Instagram", "")):
             lo, hi = bands[plat]
             lengths += (f"  {label}: aim {lo}-{hi} characters{shape}. Never over "
@@ -2463,6 +2470,8 @@ class ContentBaseAgent(EmployeeAgent):
         tone = {
             "cold_email": "a real person typing a short, direct note - not a marketing sequence",
             "linkedin": "a peer sending a short message, not a pitch",
+            "social_post": ("someone who knows the field posting in their own feed - plain "
+                            "words, specific, no guru voice, no motivational wrap-up"),
         }.get(destination, "natural and human")
         try:
             from app.agents.base import llm
@@ -2472,6 +2481,9 @@ class ContentBaseAgent(EmployeeAgent):
                     "any real facts EXACTLY. Contractions, short sentences, no corporate voice, "
                     "no 'I hope this email finds you well', no 'I wanted to reach out'. Do NOT "
                     "invent names, numbers, companies or results.\n"
+                    "Keep each piece about the same length, its line breaks, any links and "
+                    "hashtags, and its language and script - a Hindi piece stays Hindi.\n"
+                    "No em dashes or en dashes.\n"
                     "Vary the pieces - if every one opens the same way it reads generated, which "
                     "is the whole problem you are solving.\n"
                     f"The pieces are separated by {sep.strip()}. Return EXACTLY the same number "
@@ -2492,6 +2504,39 @@ class ContentBaseAgent(EmployeeAgent):
             )
             return items
         return parts
+
+    #: Posts per humanise call. A batch of ten LinkedIn posts is ~18k characters and
+    #: overruns the rewrite's token budget; the count check then keeps every original,
+    #: so nothing gets humanised at all. Small batches keep each call well inside it.
+    _SOCIAL_HUMANISE_BATCH = 3
+
+    def humanize_social(self, posts: list) -> list:
+        """The human-touch pass for social captions, which never had one.
+
+        Blog posts, emails and LinkedIn DMs all went through a humaniser; the posts that
+        go out on the company's own feed - the copy most people actually see - went out
+        as the first draft. Only `copy` is rewritten; platform, hashtags and CTA are left
+        alone. A failed or mismatched rewrite keeps the originals (see _humanize_items).
+        """
+        rows = [p for p in (posts or [])
+                if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+        step = self._SOCIAL_HUMANISE_BATCH
+        for i in range(0, len(rows), step):
+            chunk = rows[i:i + step]
+            out = self._humanize_items([str(p["copy"]) for p in chunk],
+                                       destination="social_post")
+            for p, text in zip(chunk, out):
+                p["copy"] = text
+        return self.strip_social_dashes(posts)
+
+    @classmethod
+    def strip_social_dashes(cls, posts: list) -> list:
+        """No em or en dash ships in a caption. Deterministic, so it runs last - after
+        every rewrite that could put one back."""
+        for p in posts or []:
+            if isinstance(p, dict) and p.get("copy"):
+                p["copy"] = cls.plain_social(cls._strip_em_dashes(str(p["copy"])))
+        return posts
 
     def _humanize_publish(self, title: str, full_text: str, *, destination: str = "blog",
                           target_words: int | None = None, sources: str | None = None) -> dict | None:

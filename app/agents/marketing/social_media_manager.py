@@ -1768,6 +1768,9 @@ class SocialMediaManager(ContentBaseAgent):
         # SHORT POSTS ARE REWRITTEN ONE AT A TIME - see grow_thin. Sent the batch and
         # told which post was short, the writer grew the wrong one.
         posts = self.grow_thin(posts, bands, topic)
+        # Humanised AFTER growing - every stage that writes prose puts the tells back -
+        # and before the URL, language and limit checks, which then run on what ships.
+        posts = self.humanize_social(posts)
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
         )
@@ -1801,6 +1804,7 @@ class SocialMediaManager(ContentBaseAgent):
             if retry.get("posts"):
                 posts = self.merge_rewrite(posts, retry["posts"],
                                            [o["platform"] for o in over])
+                posts = self.strip_social_dashes(posts)
             over = self.enforce_post_limits(posts, self.account_post_limits())
             if over:
                 # The rewrite has had its turn and the post still cannot be published.
