@@ -143,3 +143,23 @@ def test_scene_image_is_one_of_jordans_tools():
     j = CreativeDesigner.__new__(CreativeDesigner)
     names = [t["function"]["name"] if "function" in t else t.get("name") for t in j._extra_tools()]
     assert "generate_scene_image" in names
+
+
+def test_no_text_brief_turns_headline_tools_toward_scene_image():
+    """Live: with generate_scene_image available, 'no text' still went down the branded
+    path, found no logo, and asked the founder to send one."""
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    j = CreativeDesigner.__new__(CreativeDesigner)
+    for task in ("Make one LinkedIn image. No text in the image.",
+                 "craft a text-free LinkedIn image", "image without any words"):
+        j._task = task
+        for tool_name in ("generate_branded_graphic", "design_creative"):
+            out, action = j._before_dispatch(tool_name, {"background": "a desk"})
+            assert out["use_instead"] == "generate_scene_image", (task, tool_name)
+
+
+def test_a_headline_brief_is_not_redirected():
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    j = CreativeDesigner.__new__(CreativeDesigner)
+    j._task = "A LinkedIn graphic that says 'Delegate the work'"
+    assert not j._wants_no_text({"headline": "Delegate the work"})

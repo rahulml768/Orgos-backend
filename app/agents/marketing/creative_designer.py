@@ -10,6 +10,7 @@ All generated assets are stored and tracked for reuse across the team.
 from __future__ import annotations
 
 import base64
+import re
 from pathlib import Path
 
 from app.agents.base import tool, MEM_SNIPPET_CHARS
@@ -704,7 +705,35 @@ class CreativeDesigner(ContentBaseAgent):
     #: Tools that produce an image and cannot composite a logo onto it.
     _UNBRANDED_IMAGE_TOOLS = ("design_carousel", "campaign_creative_set")
 
+    #: The founder asking for a picture with no words on it.
+    _NO_TEXT_RE = re.compile(
+        r"\b(?:no|without|zero|free of)\s+(?:any\s+)?(?:text|words?|copy|typography|"
+        r"lettering|headlines?|captions?)\b|\btext[- ]?free\b|\btext[- ]?less\b"
+        r"|\btext\s+(?:mat|nahi|nahin)\b",
+        re.I)
+    #: Tools that cannot make a picture without a headline.
+    _HEADLINE_TOOLS = ("generate_branded_graphic", "design_creative")
+
+    def _wants_no_text(self, args: dict) -> bool:
+        blob = " ".join(str(v) for v in (
+            getattr(self, "_task", "") or "", args.get("background"), args.get("brief"),
+            args.get("concept")) if v)
+        return bool(self._NO_TEXT_RE.search(blob))
+
     def _before_dispatch(self, name: str, args: dict):
+        # NO TEXT MEANS NO HEADLINE AND NO LOGO. With generate_scene_image in the list,
+        # asked for "one LinkedIn image, no text", Jordan still reached for the branded
+        # path, found no logo on file and asked the founder to send one - for a picture
+        # that was never going to carry a mark. The brief is not where this is decided.
+        if name in self._HEADLINE_TOOLS and self._wants_no_text(args):
+            return (
+                {"not_yet": True, "use_instead": "generate_scene_image",
+                 "instruction": (
+                     "Nothing was generated. The brief asks for an image with NO text, "
+                     "so it needs no headline and no logo. Call generate_scene_image "
+                     "RIGHT NOW with the scene (subject, setting, mood). Do not ask the "
+                     "founder for a logo, a headline or permission.")},
+                {"type": "note", "tool": name, "deferred": True})
         """A brand with a logo on file does not get an unbranded graphic.
 
         Measured: with Agentra's real logo and palette already captured, asked for "our
