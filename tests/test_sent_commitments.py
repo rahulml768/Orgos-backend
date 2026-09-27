@@ -132,19 +132,58 @@ def test_nothing_is_read_without_the_separate_consent(env, monkeypatch):
     assert promises.consenting_companies() == []
 
 
-def test_consent_needs_mailbox_reading_and_off_stops_every_mailbox(env):
+def test_without_gmail_nothing_is_turned_on(env, monkeypatch):
     _, db = env
+    monkeypatch.setattr(promises, "_primary_gmail", lambda *_: None)
     db.tables["gmail_sync_state"] = [{"id": "s1", "company_id": "co-b", "enabled": False}]
-    assert promises.set_enabled("co-b", True) == {"enabled": False, "available": False}
+    out = promises.set_enabled("co-b", True)
+    assert out == {"ready": True, "gmail_connected": False, "available": False, "enabled": False}
     assert not db.tables["gmail_sync_state"][0].get("commitments_enabled")
 
+
+def test_opting_in_turns_on_reading_for_the_primary_account_only(env, monkeypatch):
+    _, db = env
+    monkeypatch.setattr(promises, "_primary_gmail", lambda *_: {"account_ref": "asha@co.com"})
+    enabled = []
+
+    def enable_for(company_id, *, account_ref=""):
+        enabled.append(account_ref)
+        db.tables["gmail_sync_state"].append(
+            {"id": "s9", "company_id": company_id, "account_ref": account_ref, "enabled": True})
+        return {"id": "s9"}
+
+    monkeypatch.setattr("app.services.inbox.gmail_inbox_sync.enable_for", enable_for)
+    db.tables["gmail_sync_state"] = []
+    out = promises.set_enabled("co-b", True)
+    assert enabled == ["asha@co.com"]
+    assert out == {"ready": True, "gmail_connected": True, "available": True, "enabled": True}
+    assert db.tables["gmail_sync_state"][0]["commitments_enabled"] is True
+
+
+def test_off_stops_every_mailbox_and_leaves_inbox_reading_alone(env, monkeypatch):
+    _, db = env
+    monkeypatch.setattr(promises, "_primary_gmail", lambda *_: {"account_ref": ""})
+    monkeypatch.setattr("app.services.inbox.gmail_inbox_sync.enable_for",
+                        lambda *a, **k: pytest.fail("reading is already on"))
     db.tables["gmail_sync_state"] = [
         {"id": "s1", "company_id": "co-b", "enabled": True, "commitments_enabled": False},
         {"id": "s2", "company_id": "co-b", "enabled": False, "commitments_enabled": True}]
     assert promises.set_enabled("co-b", True)["enabled"] is True
-    assert promises.status("co-b") == {"available": True, "enabled": True}
     promises.set_enabled("co-b", False)
     assert not any(r["commitments_enabled"] for r in db.tables["gmail_sync_state"])
+    assert db.tables["gmail_sync_state"][0]["enabled"] is True
+
+
+def test_status_says_when_the_migration_is_missing(env, monkeypatch):
+    monkeypatch.setattr(promises, "_primary_gmail", lambda *_: {"account_ref": ""})
+
+    class Broken:
+        def table(self, _name):
+            raise RuntimeError('column "commitments_enabled" does not exist')
+
+    monkeypatch.setattr(promises, "supabase", Broken())
+    assert promises.status("co-b") == {"ready": False, "gmail_connected": True,
+                                       "available": False, "enabled": False}
 
 
 def test_the_sent_folder_is_read_with_its_own_backfill(monkeypatch):

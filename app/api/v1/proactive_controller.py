@@ -132,13 +132,20 @@ def promise_settings(auth: dict = Depends(get_current_user_with_session),
 def update_promise_settings(body: PromiseSettings,
                             auth: dict = Depends(get_current_user_with_session),
                             _rbac: dict = Depends(require_full_access_ctx)):
-    """Consent to reading sent mail for promises. Requires mailbox reading to be on."""
+    """Consent to reading mail for promises.
+
+    Where no mailbox is read yet, this also turns reading on for the primary Gmail account:
+    the button that calls it says it reads the inbox and the sent folder.
+    """
     from app.services.inbox import sent_commitment_service as promises
     company_id = auth["session"]["active_company_id"]
     result = promises.set_enabled(company_id, body.enabled)
-    if body.enabled and not result["available"]:
-        return error("Connect mailbox reading first - promises are read from the same mailbox.",
-                     code="MAILBOX_NOT_CONNECTED", status_code=409)
+    if body.enabled and not result["ready"]:
+        return error("Promises are not set up on this server yet (migration 121).",
+                     code="NOT_READY", status_code=503)
+    if body.enabled and not result["enabled"]:
+        return error("Connect Gmail first - promises are read from the mail you send.",
+                     code="GMAIL_NOT_CONNECTED", status_code=409)
     if result["enabled"]:
         # Read now rather than on the next heartbeat, so turning it on shows something.
         _run_bg(_first_promise_read, company_id)

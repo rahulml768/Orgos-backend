@@ -341,31 +341,74 @@ class SentCommitmentReader:
             log.warning(f"sent commitments: could not mark {email_id}: {e}")
 
 
-def set_enabled(company_id: str, enabled: bool) -> dict:
-    """The consent itself: one way in, on every mailbox the workspace connected.
+def _primary_gmail(company_id: str) -> dict | None:
+    """The connected Gmail account the founder sends from, or None when none is connected."""
+    from app.repositories.integration_repository import IntegrationRepository
+    for account in IntegrationRepository().get_accounts(company_id, "gmail"):
+        if (account.get("status") or "").lower() == "connected":
+            return account          # primary first - see get_accounts
+    return None
 
-    Turning it on requires mailbox reading to be on already - this widens an existing
-    yes to one more folder and purpose, it does not create mailbox access. Turning it off
-    stops new reading at once; promises already on the ledger stay visible, because they
-    are a record of what was found and the founder can close them.
+
+def set_enabled(company_id: str, enabled: bool) -> dict:
+    """The consent itself: one way in, from the one button that asks for it.
+
+    ON. Promises are read from a mailbox Alex already reads. Where none is read yet but
+    Gmail is connected, this is also the yes to reading it: the button that calls this
+    says so in as many words - the inbox and the sent folder - so it turns reading on for
+    the PRIMARY account only (the one the founder sends from) through `enable_for`, the
+    single way in that consent has. Other connected accounts stay off.
+
+    OFF. Stops reading for promises at once, on every mailbox. Inbox reading stays as it
+    was - it serves other features and was its own yes. Promises already on the ledger
+    stay visible, because they are a record of what was found and the founder can close
+    them.
     """
     rows = (supabase.table("gmail_sync_state").select("id,enabled")
             .eq("company_id", company_id).execute().data or [])
-    connected = [r for r in rows if r.get("enabled")]
-    if enabled and not connected:
-        return {"enabled": False, "available": False}
-    for row in (connected if enabled else rows):
+    if not enabled:
+        for row in rows:
+            supabase.table("gmail_sync_state").update(
+                {"commitments_enabled": False}).eq("id", row["id"]).execute()
+        return status(company_id)
+
+    reading = [r for r in rows if r.get("enabled")]
+    if not reading:
+        account = _primary_gmail(company_id)
+        if not account:
+            return status(company_id)
+        from app.services.inbox.gmail_inbox_sync import enable_for
+        if not enable_for(company_id, account_ref=str(account.get("account_ref") or "")):
+            return status(company_id)
+        reading = [r for r in (supabase.table("gmail_sync_state").select("id,enabled")
+                               .eq("company_id", company_id).execute().data or [])
+                   if r.get("enabled")]
+    for row in reading:
         supabase.table("gmail_sync_state").update(
-            {"commitments_enabled": bool(enabled)}).eq("id", row["id"]).execute()
-    return {"enabled": bool(enabled and connected), "available": bool(connected)}
+            {"commitments_enabled": True}).eq("id", row["id"]).execute()
+    return status(company_id)
 
 
 def status(company_id: str) -> dict:
+    """What the Promises section needs to decide what to show.
+
+        ready            the database has migration 121 - without it nothing here works
+        gmail_connected  there is a Gmail account to read
+        available        a mailbox is already being read
+        enabled          promises are being read from it
+    """
+    try:
+        gmail = _primary_gmail(company_id) is not None
+    except Exception as e:
+        log.debug(f"sent commitments: gmail lookup failed ({e})")
+        gmail = False
     try:
         rows = (supabase.table("gmail_sync_state").select("enabled,commitments_enabled")
                 .eq("company_id", company_id).execute().data or [])
-    except Exception:
-        return {"available": False, "enabled": False}
-    connected = [r for r in rows if r.get("enabled")]
-    return {"available": bool(connected),
-            "enabled": any(r.get("commitments_enabled") for r in connected)}
+    except Exception as e:
+        # Almost always: migration 121 not applied yet.
+        log.warning(f"sent commitments: status unavailable ({e})")
+        return {"ready": False, "gmail_connected": gmail, "available": False, "enabled": False}
+    reading = [r for r in rows if r.get("enabled")]
+    return {"ready": True, "gmail_connected": gmail, "available": bool(reading),
+            "enabled": any(r.get("commitments_enabled") for r in reading)}
