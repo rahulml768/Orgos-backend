@@ -1,0 +1,104 @@
+"""Jordan's pictures and clips on the Gemini key: Nano Banana for images, Veo for video."""
+
+from __future__ import annotations
+
+import base64
+
+import app.services.content.asset_generation_service as ags
+from app.services.content.asset_generation_service import AssetGenerationService
+
+
+class _Resp:
+    def __init__(self, status, payload=None, content=b""):
+        self.status_code, self._payload, self.content = status, payload or {}, content
+        self.text = str(payload)
+
+    def json(self):
+        return self._payload
+
+
+class _Client:
+    """Replays scripted responses; records every URL hit."""
+
+    def __init__(self, script, seen):
+        self.script, self.seen = script, seen
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def post(self, url, **kw):
+        self.seen.append(("POST", url))
+        return self.script["POST"].pop(0)
+
+    def get(self, url, **kw):
+        self.seen.append(("GET", url))
+        return self.script["GET"].pop(0)
+
+
+def _svc(monkeypatch, script, seen):
+    monkeypatch.setattr(ags, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(ags.httpx, "Client", lambda *a, **k: _Client(script, seen))
+    monkeypatch.setattr(ags.time, "sleep", lambda s: None)
+    return AssetGenerationService.__new__(AssetGenerationService)
+
+
+def test_veo_skips_a_retired_model_polls_and_downloads(monkeypatch):
+    seen: list = []
+    done = {"done": True, "response": {"generateVideoResponse": {
+        "generatedSamples": [{"video": {"uri": "https://files.example/v.mp4"}}]}}}
+    script = {"POST": [_Resp(404), _Resp(200, {"name": "operations/abc"})],
+              "GET": [_Resp(200, {"done": False}), _Resp(200, done), _Resp(200, content=b"MP4")]}
+    svc = _svc(monkeypatch, script, seen)
+
+    data, meta, err = svc._veo_video("a founder at a desk", 5, "16:9", None)
+
+    assert (data, err) == (b"MP4", "")
+    assert meta["model"] == ags._VEO_MODELS[1] and meta["seconds"] == 6
+    assert seen[0][1].endswith(f"{ags._VEO_MODELS[0]}:predictLongRunning")
+    assert seen[2][1].endswith("/operations/abc")
+
+
+def test_veo_filtered_prompt_is_reported_not_crashed(monkeypatch):
+    script = {"POST": [_Resp(200, {"name": "operations/x"})],
+              "GET": [_Resp(200, {"done": True, "response": {}})]}
+    svc = _svc(monkeypatch, script, [])
+    data, _, err = svc._veo_video("x", 8, "9:16", None)
+    assert data is None and "filtered" in err
+
+
+def test_gemini_image_moves_past_a_missing_model(monkeypatch):
+    seen: list = []
+    img = base64.b64encode(b"PNG").decode()
+    ok = {"candidates": [{"content": {"parts": [{"inlineData": {"data": img}}]}}]}
+    script = {"POST": [_Resp(404), _Resp(200, ok)], "GET": []}
+    svc = _svc(monkeypatch, script, seen)
+
+    assert svc._call_gemini_image("a poster", "1:1") == b"PNG"
+    assert ags._GEMINI_IMAGE_MODELS[1] in seen[1][1]
+
+
+def test_video_falls_back_to_zerog_when_veo_declines(monkeypatch):
+    monkeypatch.setattr(ags, "GEMINI_API_KEY", "g")
+    monkeypatch.setattr(ags, "ZEROG_API_KEY", "z")
+    monkeypatch.setattr(ags, "VIDEO_PROVIDER", "auto")
+    svc = AssetGenerationService.__new__(AssetGenerationService)
+    svc._veo_video = lambda *a: (None, {}, "Veo refused (429)")
+    svc._zerog_video = lambda *a: (b"MP4", {"model": "seedance"}, "")
+    stored = {}
+    svc._store_video = lambda company_id, data, **kw: stored.update(kw, data=data) or {"success": True}
+
+    assert svc.generate_video("co", prompt="p", seconds=5)["success"]
+    assert stored["data"] == b"MP4" and stored["model"] == "seedance"
+
+
+def test_gemini_leads_both_chains(monkeypatch):
+    assert AssetGenerationService._PROVIDER_ORDER[0] == "gemini"
+    monkeypatch.setattr(ags, "GEMINI_API_KEY", "g")
+    monkeypatch.setattr(ags, "ZEROG_API_KEY", "z")
+    monkeypatch.setattr(ags, "VIDEO_PROVIDER", "auto")
+    assert AssetGenerationService._video_order() == ["gemini", "zerog"]
+    assert AssetGenerationService._veo_aspect("instagram", "720p") == "9:16"
+    assert AssetGenerationService._veo_aspect("linkedin", "720p") == "16:9"

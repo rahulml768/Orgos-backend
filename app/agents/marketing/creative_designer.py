@@ -1922,7 +1922,7 @@ class CreativeDesigner(ContentBaseAgent):
         if not self._assets.video_available():
             return self._err(
                 "generate_video",
-                "No video provider is configured (ZEROG_API_KEY). Offer the storyboard "
+                "No video provider is configured (GEMINI_API_KEY or ZEROG_API_KEY). Offer the storyboard "
                 "from create_video_brief instead, and say plainly that no clip can be "
                 "produced yet.")
 

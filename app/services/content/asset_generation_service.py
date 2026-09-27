@@ -38,7 +38,22 @@ log = get_logger(__name__)
 _STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "assets"
 _IMAGEN_URL = "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
 _GEMINI_IMAGE_URL_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image-preview")
+# Tried in order. Google renames and retires these (the Imagen :predict models closed to
+# new keys without notice), so a 404 on one moves to the next instead of failing the
+# creative. The newest Flash image model leads: best text-in-image of the set, at Flash
+# prices; 2.5 stays last as the long-standing one.
+_GEMINI_IMAGE_MODELS = tuple(dict.fromkeys(m for m in (
+    GEMINI_IMAGE_MODEL, "gemini-3.1-flash-image-preview", "gemini-3.1-flash-image",
+    "gemini-2.5-flash-image") if m))
+_GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+# Veo, newest and cheapest first. Same 404-then-next rule as the image models.
+_VEO_MODELS = tuple(dict.fromkeys(m for m in (
+    os.getenv("VEO_MODEL", "").strip(), "veo-3.1-fast-generate-preview",
+    "veo-3.1-generate-preview", "veo-3.0-fast-generate-001", "veo-3.0-generate-001") if m))
+# auto: Veo when a Gemini key is set (the account the founder funds), 0G otherwise; the
+# other one is the fallback. "gemini" / "zerog" pin one with no fallback.
+VIDEO_PROVIDER = os.getenv("VIDEO_PROVIDER", "auto").strip().lower()
 # Gemini only accepts this fixed set of ratios; anything else (1.91:1, say) is rejected,
 # so snap to the closest supported one rather than silently getting a square back.
 _GEMINI_RATIOS = {
@@ -350,7 +365,9 @@ class AssetGenerationService:
     #: twice engraved a letter nobody asked for - a habit that costs nothing on an
     #: abstract backdrop and ruins a product still. Hugging Face is last because its free
     #: inference no longer serves image models at all (410 deprecated).
-    _PROVIDER_ORDER = ("recraft", "gemini", "zerog", "huggingface")
+    # Gemini first: the key the founder funds, and the Nano Banana models match Recraft
+    # for social creatives. Recraft stays as the next rung when Gemini declines.
+    _PROVIDER_ORDER = ("gemini", "recraft", "zerog", "huggingface")
 
 
     @staticmethod
@@ -709,7 +726,6 @@ class AssetGenerationService:
         if not key:
             return None
 
-        url = f"{_GEMINI_IMAGE_URL_BASE}/{GEMINI_IMAGE_MODEL}:generateContent"
         ratio = _gemini_aspect(aspect_ratio)
         parts: list[dict] = []
         if reference_bytes:
@@ -724,14 +740,18 @@ class AssetGenerationService:
 
         try:
             with httpx.Client(timeout=120) as client:
-                resp = client.post(
-                    url,
-                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                    json={
-                        "contents": [{"parts": parts}],
-                        "generationConfig": {"imageConfig": {"aspectRatio": ratio}},
-                    },
-                )
+                for model in _GEMINI_IMAGE_MODELS:
+                    resp = client.post(
+                        f"{_GEMINI_IMAGE_URL_BASE}/{model}:generateContent",
+                        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                        json={
+                            "contents": [{"parts": parts}],
+                            "generationConfig": {"imageConfig": {"aspectRatio": ratio}},
+                        },
+                    )
+                    if resp.status_code != 404:
+                        break
+                    log.warning(f"Gemini image model {model} not available (404) - trying the next")
 
             if resp.status_code >= 400:
                 detail = resp.text[:200]
@@ -1515,7 +1535,87 @@ class AssetGenerationService:
 
     def video_available(self) -> bool:
         """Whether a video can be generated at all. Cheap enough to ask before promising."""
-        return bool(ZEROG_API_KEY)
+        return bool(ZEROG_API_KEY or GEMINI_API_KEY)
+
+    @staticmethod
+    def _video_order() -> list[str]:
+        have = {"gemini": bool(GEMINI_API_KEY), "zerog": bool(ZEROG_API_KEY)}
+        if VIDEO_PROVIDER in have:
+            return [VIDEO_PROVIDER] if have[VIDEO_PROVIDER] else []
+        return [p for p in ("gemini", "zerog") if have[p]]
+
+    @staticmethod
+    def _veo_aspect(platform: str, size: str) -> str:
+        """Veo takes 16:9 or 9:16 only. Vertical where the feed is vertical."""
+        low = f"{platform} {size}".lower()
+        vertical = ("instagram", "reel", "story", "stories", "tiktok", "short", "9:16",
+                    "vertical")
+        return "9:16" if any(w in low for w in vertical) else "16:9"
+
+    def _veo_video(self, prompt: str, seconds: int, aspect: str,
+                   ref_bytes: bytes | None) -> tuple[bytes | None, dict, str]:
+        """One clip from Veo on the Gemini API: start the job, poll it, download it.
+
+        Returns (video bytes or None, meta, error). Veo 3.1 takes 4, 6 or 8 seconds and
+        3.0 only 8, so the asked length is snapped rather than refused.
+        """
+        key = GEMINI_API_KEY or ""
+        headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+        instance: dict = {"prompt": prompt.strip()}
+        if ref_bytes:
+            mime = "image/jpeg" if ref_bytes[:3] == b"\xff\xd8\xff" else "image/png"
+            instance["image"] = {"bytesBase64Encoded": base64.b64encode(ref_bytes).decode(),
+                                 "mimeType": mime}
+        last = "no Veo model is available to this key"
+        try:
+            with httpx.Client(timeout=120, follow_redirects=True) as client:
+                for model in _VEO_MODELS:
+                    dur = 8 if "veo-3.0" in model else (4 if seconds <= 4 else 6 if seconds <= 6 else 8)
+                    r = client.post(
+                        f"{_GEMINI_API_BASE}/models/{model}:predictLongRunning",
+                        headers=headers,
+                        json={"instances": [instance],
+                              "parameters": {"aspectRatio": aspect, "durationSeconds": dur}},
+                    )
+                    if r.status_code == 404:
+                        last = f"{model} not available (404)"
+                        log.warning(f"Veo model {model} not available - trying the next")
+                        continue
+                    if r.status_code >= 400:
+                        return None, {"model": model}, f"Veo refused ({r.status_code}): {r.text[:200]}"
+                    name = (r.json() or {}).get("name")
+                    if not name:
+                        return None, {"model": model}, f"Veo returned no job: {r.text[:200]}"
+
+                    # Asynchronous with no callback, like 0G: wait for it.
+                    waited, op = 0, {}
+                    while waited < self._VIDEO_POLL_SECONDS:
+                        time.sleep(self._VIDEO_POLL_EVERY)
+                        waited += self._VIDEO_POLL_EVERY
+                        p = client.get(f"{_GEMINI_API_BASE}/{name}", headers=headers)
+                        if p.status_code == 200:
+                            op = p.json() or {}
+                            if op.get("done"):
+                                break
+                    meta = {"model": model, "seconds": dur}
+                    if not op.get("done"):
+                        return None, meta, f"Veo did not finish after {waited}s"
+                    if op.get("error"):
+                        return None, meta, f"Veo failed: {str(op['error'])[:200]}"
+                    samples = (((op.get("response") or {}).get("generateVideoResponse") or {})
+                               .get("generatedSamples") or [])
+                    uri = ((samples[0] if samples else {}).get("video") or {}).get("uri")
+                    if not uri:
+                        return None, meta, ("Veo returned no video - the prompt was probably "
+                                            "filtered by its safety check")
+                    c = client.get(uri, headers={"x-goog-api-key": key})
+                    if c.status_code != 200 or not c.content:
+                        return None, meta, f"Veo video could not be downloaded ({c.status_code})"
+                    return c.content, meta, ""
+        except Exception as e:
+            log.error(f"Veo generation failed: {e}")
+            return None, {}, f"Veo generation failed: {e}"
+        return None, {}, last
 
     def generate_video(
         self,
@@ -1538,20 +1638,45 @@ class AssetGenerationService:
         Returns the same shape as `generate_image` so callers do not need a second code
         path: success, asset_id, file_path, plus what it cost.
         """
-        if not ZEROG_API_KEY:
+        order = self._video_order()
+        if not order:
             return {
                 "success": False,
-                "error": ("No video provider configured. Set ZEROG_API_KEY in .env - "
-                          "no other configured provider generates video."),
+                "error": ("No video provider configured. Set GEMINI_API_KEY (Veo) or "
+                          "ZEROG_API_KEY in .env."),
             }
         seconds = max(1, min(int(seconds or 5), 15))
+        ref_bytes = self._read_image_bytes(reference_image_path)
+        video_bytes, meta, errors, model_used = None, {}, [], ZEROG_VIDEO_MODEL
+        for prov in order:
+            if prov == "gemini":
+                video_bytes, meta, err = self._veo_video(
+                    prompt, seconds, self._veo_aspect(platform, size), ref_bytes)
+            else:
+                video_bytes, meta, err = self._zerog_video(prompt, seconds, size, ref_bytes)
+            if video_bytes:
+                model_used = meta.get("model") or model_used
+                seconds = int(meta.get("seconds") or seconds)
+                break
+            errors.append(f"{prov}: {err}")
+            log.warning(f"video provider {prov} produced nothing: {err}")
+        if not video_bytes:
+            return {"success": False, "error": "; ".join(errors)[:400]}
+        return self._store_video(company_id, video_bytes, prompt=prompt, seconds=seconds,
+                                 size=size, platform=platform, agent_role=agent_role,
+                                 department_id=department_id, tags=tags,
+                                 model=model_used, usage=(meta or {}).get("usage"))
+
+    def _zerog_video(self, prompt: str, seconds: int, size: str,
+                     ref_bytes: bytes | None) -> tuple[bytes | None, dict, str]:
+        """One clip from 0G. Returns (video bytes or None, meta, error)."""
         headers = {"Authorization": f"Bearer {ZEROG_API_KEY}",
                    "Content-Type": "application/json"}
         body: dict = {"model": ZEROG_VIDEO_MODEL, "prompt": prompt.strip(),
                       "seconds": seconds, "size": size}
-        if reference_image_path:
+        if ref_bytes:
             try:
-                raw = Path(reference_image_path).read_bytes()
+                raw = ref_bytes
                 # An OBJECT, not a string. The router rejects a bare data URI with
                 # "cannot unmarshal string into ... input_reference of type struct
                 # { ImageURL string }" - found the first time this ran for real.
@@ -1565,13 +1690,11 @@ class AssetGenerationService:
             with httpx.Client(timeout=120) as client:
                 r = client.post(f"{ZEROG_BASE_URL}/videos", headers=headers, json=body)
                 if r.status_code != 200:
-                    return {"success": False,
-                            "error": f"video request refused ({r.status_code}): "
-                                     f"{r.text[:200]}"}
+                    return None, {}, f"video request refused ({r.status_code}): {r.text[:200]}"
                 job = r.json()
                 job_id = job.get("id")
                 if not job_id:
-                    return {"success": False, "error": f"no job id in response: {str(job)[:200]}"}
+                    return None, {}, f"no job id in response: {str(job)[:200]}"
 
                 # The job is asynchronous and there is no callback, so this waits.
                 waited, status, meta = 0, job.get("status"), {}
@@ -1585,19 +1708,22 @@ class AssetGenerationService:
                     meta = p.json()
                     status = meta.get("status")
                 if status not in ("completed", "succeeded"):
-                    return {"success": False,
-                            "error": f"video did not finish (status={status} after {waited}s)"}
+                    return None, {}, f"video did not finish (status={status} after {waited}s)"
 
                 c = client.get(f"{ZEROG_BASE_URL}/videos/{job_id}/content", headers=headers)
                 if c.status_code != 200 or not c.content:
-                    return {"success": False,
-                            "error": f"video finished but could not be downloaded "
-                                     f"({c.status_code})"}
+                    return None, {}, f"video finished but could not be downloaded ({c.status_code})"
                 video_bytes = c.content
         except Exception as e:
             log.error(f"video generation failed: {e}")
-            return {"success": False, "error": f"video generation failed: {e}"}
+            return None, {}, f"video generation failed: {e}"
+        return video_bytes, {"model": ZEROG_VIDEO_MODEL, "usage": (meta or {}).get("usage")}, ""
 
+    def _store_video(self, company_id: str, video_bytes: bytes, *, prompt: str,
+                     seconds: int, size: str, platform: str, agent_role: str,
+                     department_id: str | None, tags: list[str] | None, model: str,
+                     usage=None) -> dict:
+        """Write the clip, pull a poster frame, record it - whichever provider drew it."""
         asset_id = str(uuid.uuid4())
         base = _STORAGE_ROOT / company_id
         base.mkdir(parents=True, exist_ok=True)
@@ -1641,10 +1767,10 @@ class AssetGenerationService:
             "seconds": seconds,
             "size": size,
             "bytes": len(video_bytes),
-            "model": ZEROG_VIDEO_MODEL,
+            "model": model,
             "db_row": bool(record),
             # Carried so a caller can say what it cost rather than guessing.
-            "usage": (meta or {}).get("usage"),
+            "usage": usage,
         }
 
     # ── Adapt / cutout / path helpers ─────────────────────────────────────────
