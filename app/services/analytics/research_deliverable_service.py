@@ -898,10 +898,17 @@ class ResearchDeliverableService:
         report_id = str(uuid.UUID(report_id)) if report_id else str(uuid.uuid4())
         base = _STORAGE_ROOT / company_id / report_id
         base.mkdir(parents=True, exist_ok=True)
-        md_path = base / "content.md"
-        md_path.write_text(
-            self._clean_text(f"# {title}\n\n{markdown}\n"), encoding="utf-8")
-        files = [self._file_entry(md_path, "markdown", "content.md")]
+        # Named after the piece, like every other export here. Every document was
+        # "content.md", so a five-article series arrived as five identical chips.
+        name = f"{_slug(title, 'document')}.md"
+        md_path = base / name
+        # The piece's own headline is kept; the title is added only when it has none.
+        # Prepending it always printed the headline twice at the top of every article
+        # that already opened with its H1.
+        body = (markdown or "").lstrip()
+        text = body if body.startswith("#") else f"# {title}\n\n{body}"
+        md_path.write_text(self._clean_text(f"{text}\n"), encoding="utf-8")
+        files = [self._file_entry(md_path, "markdown", name)]
         manifest = {"report_id": report_id, "title": title, "report_type": "document",
                     "department_id": department_id, "files": files}
         (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

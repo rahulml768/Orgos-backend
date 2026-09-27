@@ -169,8 +169,8 @@ class ContentWriter(ContentBaseAgent):
                 "studies, and pushing a finished draft live",
                 # write_case_study is also CONVERSION (a case study is proof that sells);
                 # repurpose_content lands here too when it spins existing work into an article.
-                ("write_blog_post", "write_case_study", "publish_blog_post",
-                 "repurpose_content"),
+                ("write_blog_post", "write_blog_series", "write_case_study",
+                 "publish_blog_post", "repurpose_content"),
             ),
             "CONVERSION": (
                 "copy written to make someone act - ads, email sequences and case "
@@ -222,7 +222,8 @@ class ContentWriter(ContentBaseAgent):
             ),
             tool(
                 "write_blog_post",
-                "Write a full long-form article: SEO-aware, on-brand, with headers, intro, body, CTA. "
+                "Write ONE full long-form article: SEO-aware, on-brand, with headers, intro, body, CTA. "
+                "For more than one article in the same ask, use write_blog_series instead. "
                 "Exports the structure as CSV/xlsx AND a humanised .md (passes a human-touch gate: "
                 "grammar fixed, de-AI'd, reads human-written - meaning unchanged).",
                 {
@@ -238,6 +239,27 @@ class ContentWriter(ContentBaseAgent):
                                     "authoritative, no salesy tone). Default blog."},
                 },
                 ["topic"],
+            ),
+            tool(
+                "write_blog_series",
+                "Write SEVERAL full articles at once - any ask for two or more blogs. Each article "
+                "is researched and written on its own in the background and posted into this chat "
+                "the moment it is finished, with its .md file. A single researched article takes "
+                "two to three minutes, so several are never written inside one reply. Give every "
+                "article its own distinct angle; do not write one topic five times. Reply that "
+                "they are being written and will arrive here one by one - do not paste articles "
+                "yourself and do not claim any is finished.",
+                {
+                    "articles": {"type": "array", "items": {"type": "object", "properties": {
+                        "topic": {"type": "string"},
+                        "target_keyword": {"type": "string"},
+                        "audience": {"type": "string"}}, "required": ["topic"]},
+                        "description": "One entry per article, each a different angle"},
+                    "word_count": {"type": "string", "description": "Target per article"},
+                    "tone": {"type": "string"},
+                    "destination": {"type": "string", "description": "blog | website | third_party"},
+                },
+                ["articles"],
             ),
             tool(
                 "write_email_sequence",
@@ -364,6 +386,7 @@ class ContentWriter(ContentBaseAgent):
             args = {**args, "topic": args.get("topic") or "Revised introduction"}
         writers = {
             "write_blog_post": self._write_blog_post,
+            "write_blog_series": self._write_blog_series,
             "write_email_sequence": self._write_email_sequence,
             "write_social_posts": self._write_social_posts,
             "write_case_study": self._write_case_study,
@@ -565,6 +588,51 @@ class ContentWriter(ContentBaseAgent):
             {"type": "write_blog_post", "topic": topic, "agent": self.ROLE},
         )
 
+    @staticmethod
+    def _drop_repeated_title(md: str, title: str) -> str:
+        """Remove a line that repeats the headline right under it.
+
+        Measured: an article opened "# Why Small Businesses..." and the next line was the
+        same sentence in bold - the model writing its own H1 and then a title card. A person
+        would never leave the headline printed twice at the top of their piece.
+        """
+        def norm(line: str) -> str:
+            return re.sub(r"[^a-z0-9]+", " ", line.lower()).strip()
+        lines = (md or "").split("\n")
+        firsts = [i for i, ln in enumerate(lines) if ln.strip()][:2]
+        if len(firsts) == 2:
+            a, b = (norm(lines[i]) for i in firsts)
+            if b and (b == a or b == norm(title)):
+                del lines[firsts[1]]
+        return "\n".join(lines)
+
+    def _write_blog_series(self, args: dict):
+        """Several articles, each on its own writer, delivered into the chat as each is done
+        - see blog_series_service for why they cannot be written inside one reply."""
+        from app.services.content.blog_series_service import start
+        items = [a for a in (args.get("articles") or []) if isinstance(a, dict)]
+        if len(items) < 2:
+            if items:
+                return self._write_blog_post({**args, **items[0]})
+            return self._err("write_blog_series", "list the articles, one entry per topic")
+        job = getattr(self, "_job", None)
+        base = (getattr(job, "request", "") or getattr(self, "_task", "") or "").strip()
+        out = start(self.company_id, self.node, getattr(self, "_chat_session_id", None),
+                    items, {k: args.get(k) for k in ("word_count", "tone", "destination")},
+                    base_task=base[:2000])
+        if not out.get("success"):
+            return self._err("write_blog_series", out.get("error") or "could not start")
+        where = ("posted into this chat one by one as each finishes"
+                 if out.get("delivered_to_chat") else
+                 "saved to Documents as each finishes (this chat could not be reached)")
+        return (
+            {"success": True, "queued": out["queued"], "topics": out["topics"],
+             "instruction": (
+                 f"{out['queued']} articles are being written now, about two to three minutes "
+                 f"each, two at a time. They will be {where}. List the {out['queued']} topics "
+                 "and say that. Do not paste any article and do not say any is finished.")},
+            {"type": "blog_series_started", "count": out["queued"], "agent": self.ROLE})
+
     def _write_blog_post(self, args: dict):
         topic = (args.get("topic") or "").strip()
         if not topic:
@@ -696,7 +764,7 @@ class ContentWriter(ContentBaseAgent):
                                         target_words=self._target_words(wc))
 
         # Surface the FULL article so the user reads it in chat (not just a summary).
-        final_md = report["final"] if report else body
+        final_md = self._drop_repeated_title(report["final"] if report else body, title)
         # The writer owns the structure now, so the markdown usually opens with its own
         # H1. Prepending the title regardless printed the headline twice at the top of
         # every article - an artefact no human would leave in.

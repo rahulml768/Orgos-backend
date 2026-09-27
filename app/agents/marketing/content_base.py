@@ -7,6 +7,7 @@ Memory-aware LLM calls, auto-save, file publishing, and dynamic role briefs
 from __future__ import annotations
 
 import re
+import threading
 
 from app.agents.base import EmployeeAgent, MEM_SNIPPET_CHARS
 from app.services.content.content_quality import ContentQuality
@@ -46,7 +47,7 @@ _CLAIM_RULE = (
     "Where it is silent, WRITE NOTHING on that subject - do not reason from what is "
     "usually true of products like this, and never fill a gap because a section seems to "
     "need filling.\n"
-    "These four are forbidden unless the context states them outright:\n"
+    "These are forbidden unless the context states them outright:\n"
     "- SECURITY and compliance: encryption, certifications, where data is stored, access "
     "controls. Say nothing rather than something plausible.\n"
     "- PRICING and billing: amounts, per-seat, per-department, subscriptions, discounts, "
@@ -55,6 +56,10 @@ _CLAIM_RULE = (
     "- CUSTOMER RESULTS: named customers, testimonials, percentages achieved.\n"
     "- HOW TO GET IT: a waitlist, a demo booking, a trial length or a sign-up step the "
     "context does not describe. Point to what the context says exists, or to nothing.\n"
+    "- WHAT THE PRODUCT DOES, STRONGER THAN SAID: how fast ('within minutes'), how "
+    "automatically, where results appear, or that it learns and improves on its own. "
+    "Describe a capability exactly as the context does - an inflated one is an invented "
+    "claim too, and the easiest kind to write without noticing.\n"
     "If an objection or a section cannot be answered from the context, drop it. Copy that "
     "says less and is true beats copy that answers everything and cannot be defended."
 )
@@ -235,7 +240,10 @@ _SOCIAL_PROOF_RE = re.compile(
     r"\b(trusted by|relied on by|rely on (?:us|our|the platform|orgos)|loved by|"
     r"(?:customers?|users?|clients?|teams?|marketers?)\s+(?:report|say|love|rave|trust|choose|prefer)|"
     r"rated\s+\d|reviews?\s+from|award[\s-]winning|industry[\s-]leading|"
-    r"(?:#\s?1|number\s+one|leading|best[\s-]in[\s-]class)\b)",
+    # "leading" only as a ranking claim ("a leading platform"), never the verb: bare, it
+    # flagged "leading to burnout" as fake social proof and told the founder so.
+    r"(?:#\s?1|number\s+one|best[\s-]in[\s-]class|leading\s+(?:provider|platform|solution|"
+    r"company|brand|tool|agency|vendor|player|choice|expert)s?)\b)",
     re.IGNORECASE)
 
 
@@ -398,6 +406,46 @@ def words_from_task(task: str | None) -> int | None:
 
 
 class ContentBaseAgent(EmployeeAgent):
+
+    # ── Per-piece state that survives parallel tool calls ─────────────────────
+    #
+    # A round's tool calls run in parallel threads on ONE agent. Two plain attributes were
+    # shared between them: `_primary_deliverable`, which the last article to finish
+    # overwrote (asked for several, the founder saw one), and `_last_sources`, which the
+    # fabrication gate of one article read while another article's research sat in it.
+
+    @property
+    def _last_sources(self) -> str:
+        tls = self.__dict__.get("_sources_tls")
+        return getattr(tls, "value", "") if tls is not None else ""
+
+    @_last_sources.setter
+    def _last_sources(self, value: str) -> None:
+        tls = self.__dict__.setdefault("_sources_tls", threading.local())
+        tls.value = value or ""
+
+    @property
+    def _primary_deliverable(self) -> str:
+        pieces = self.__dict__.get("_deliverables") or []
+        return "\n\n---\n\n".join(p for p in pieces if p)
+
+    @_primary_deliverable.setter
+    def _primary_deliverable(self, value: str) -> None:
+        """Adds a piece; a new version of a piece already here (same first line - its
+        title) replaces it rather than printing both. Empty resets."""
+        lock = self.__dict__.setdefault("_deliverables_lock", threading.Lock())
+        with lock:
+            pieces = self.__dict__.setdefault("_deliverables", [])
+            text = (value or "").strip()
+            if not text:
+                pieces.clear()
+                return
+            head = text.split("\n", 1)[0].strip().lstrip("#").strip().lower()
+            for i, p in enumerate(pieces):
+                if p.split("\n", 1)[0].strip().lstrip("#").strip().lower() == head:
+                    pieces[i] = text
+                    return
+            pieces.append(text)
     """Shared executor base for content-side marketing specialists."""
 
     ROLE: str = ""
@@ -2250,8 +2298,14 @@ class ContentBaseAgent(EmployeeAgent):
         # a dash already sitting next to sentence punctuation: drop it, keep the mark
         text = re.sub(r"\s*[—–]\s*([.,;:!?])", r"\1", text)
         text = re.sub(r"([.,;:!?])\s*[—–]\s*", r"\1 ", text)
-        # remaining break dashes -> comma (spaced) so clauses stay separated, not run on
-        text = re.sub(r"\s*[—–]\s*", ", ", text)
+        # A single dash that opens an explanation or a list is a colon, not a comma. As a
+        # comma it broke the sentence: "into real departments, marketing, sales, and soon
+        # HR" reads as a list of four things, one of them "real departments". Only a dash
+        # before a joining word ("fast - but costly") is a comma.
+        text = re.sub(
+            r"\s*[—–]\s*(?=(?:but|and|or|so|yet|which|while|because|though|although|"
+            r"whereas|then)\b)", ", ", text, flags=re.I)
+        text = re.sub(r"\s*[—–]\s*", ": ", text)
         # tidy artefacts a blind swap can leave: ", ," / doubled spaces / space-before-comma
         text = re.sub(r",\s*,", ",", text)
         text = re.sub(r"\s+,", ",", text)

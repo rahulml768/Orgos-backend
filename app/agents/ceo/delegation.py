@@ -359,6 +359,9 @@ class DelegationMixin:
         t0 = time.time()
         sub = agent_for(self.company_id, specialist, depth=1)
         sub._orch_emit = self._orch
+        # Which chat this work belongs to, so work that finishes after the reply (a blog
+        # series) can post into the same thread.
+        sub._chat_session_id = getattr(self, "_thread_id", None)
         sub._orch_node_id = node_id
         # An unsupervised run's boundary has to survive the handoff, or delegating IS the
         # way around it - see EmployeeAgent._apply_restriction.
@@ -842,6 +845,7 @@ class DelegationMixin:
         t0 = time.time()
         agent = agent_for(self.company_id, director)
         agent._orch_emit = self._orch
+        agent._chat_session_id = getattr(self, "_thread_id", None)
         agent._orch_node_id = director_id
         agent._restricted = (getattr(self, "_tools_override", None) is not None
                              or getattr(self, "_chat_readonly", False))

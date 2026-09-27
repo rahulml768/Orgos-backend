@@ -2883,6 +2883,7 @@ class EmployeeAgent:
         t0 = time.time()
         log.info(f"[{self.node.get('role')}] delegating to {child.get('role')}: {subtask[:60]}")
         sub = agent_for(self.company_id, child, depth=self.depth + 1)
+        sub._chat_session_id = getattr(self, "_chat_session_id", None)
         # Carried down, always. A boundary that stops at the first hop is not a boundary:
         # the restricted caller would simply delegate the forbidden thing one level deeper.
         sub._restricted = getattr(self, "_restricted", False)
