@@ -3982,7 +3982,18 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             # official website", and the first is how a mouthwash brand came back as a
             # rival to an agent marketplace.
             ours = self._our_market()
-            hint = (" " + " ".join(ours.split()[:14])) if ours else ""
+            # The QUERY gets the market, never our own identity. The hint used to be the
+            # first words of _our_market(), which open "We are <us>." - so the search for
+            # "Lindy official website We are Zavorik ..." returned Zavorik's own pages, and
+            # five of seven well-known rivals came back "no official website found". Our
+            # name and description stay in the JUDGING step below, where they disambiguate.
+            try:
+                from app.repositories.agent_repository import AgentRepository
+                industry = str((AgentRepository().get_company(self.company_id) or {})
+                               .get("industry") or "").strip()
+            except Exception:
+                industry = ""
+            hint = (" " + " ".join(industry.split()[:8])) if industry else ""
             out = ContextualSearch().search(
                 self.company_id, f"{name} official website{hint}",
                 max_results=5, factual=True,
