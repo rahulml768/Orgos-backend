@@ -1096,6 +1096,14 @@ class CreativeDesigner(ContentBaseAgent):
         prompt = scene
         if palette:
             prompt += (" Lean on this brand's own colours: " + ", ".join(palette[:3]) + ".")
+        # NO ROBOTS. Asked for "founders delegating work to AI employees", the model drew
+        # a woman at a desk beside a chrome humanoid robot - the stock picture of AI that
+        # every company in the category already posts, and nothing to do with how we show
+        # our own AI employees. The work is shown by what it produces.
+        prompt += (" Never depict AI as a robot, android, humanoid machine, hologram, "
+                   "glowing brain or circuitry. Show AI's part through its effect: work "
+                   "visibly organised and moving, a calm person with time back, real "
+                   "results on a screen seen at an angle so nothing on it is legible.")
         out = self._assets.generate_image(
             self.company_id,
             prompt=prompt, platform=platform, style=style, aspect_ratio=ratio,

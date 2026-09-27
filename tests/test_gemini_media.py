@@ -272,3 +272,10 @@ def test_a_rerolled_scene_replaces_the_earlier_one_on_screen():
     for _ in range(3):
         j._generate_scene_image({"scene": "a calm office"})
     assert [a["asset_id"] for a in j._generated_assets] == ["a3"]
+
+
+def test_scene_prompt_rules_out_the_robot_trope():
+    """Live: 'AI employees' came back as a chrome humanoid robot beside the founder."""
+    j, calls = _jordan()
+    j._generate_scene_image({"scene": "a founder delegating work to AI employees"})
+    assert "Never depict AI as a robot" in calls[0]["prompt"]
