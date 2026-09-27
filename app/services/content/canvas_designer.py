@@ -33,8 +33,14 @@ log = get_logger(__name__)
 #: costs a browser launch per section.
 _SITE_TTL = 7 * 24 * 3600
 
-_CANVAS_MODELS = ("gemini-3-pro-image", "gemini-3-pro-image-preview",
-                  "gemini-3.1-flash-image")
+#: AN ESCALATION LADDER, NOT A DEFAULT. Pro draws small interface text more reliably and
+#: costs several times more per image; flash gets the headline and layout right and
+#: occasionally garbles a tiny label - which the read-back check catches. So every canvas
+#: is drawn by flash first, and pro is paid for only when flash's attempt failed review.
+_FIRST_MODELS = ("gemini-3.1-flash-image", "gemini-3.1-flash-image-preview",
+                 "gemini-2.5-flash-image")
+_ESCALATE_MODELS = ("gemini-3-pro-image", "gemini-3-pro-image-preview",
+                    "gemini-3.1-flash-image")
 
 _BRIEF = """You are the senior brand designer for this company, briefing one social
 creative. Everything the team knows is above: who buys this, why they need it, what is
@@ -48,8 +54,10 @@ real and showable. Think like a designer, not a template:
    last resort, never the first.
 3. Write the words. A headline of at most 7 words that makes someone stop - specific to
    this product, never a slogan that would fit any company. At most one short supporting
-   line. Any words inside the product elements (a message, a button, a label) are short
-   and concrete. Every word that will appear goes in `texts`, exactly as it should read.
+   line. Keep words inside the product elements (a message, a button, a label) FEW and
+   large enough to read on a phone - three or four short ones, not a screen full of
+   interface: small dense text is what comes out garbled, and it was never what made a
+   post stop anyone. Every word that will appear goes in `texts`, exactly as it reads.
 4. Pick the site section whose look and content this frame should borrow from.
 
 Never show a customer name, a result, a metric or a claim the evidence does not hold.
@@ -302,11 +310,9 @@ def design(agent, *, headline: str, content: str, platform: str,
         if issues:
             prompt += (f"\n\nA FIRST VERSION FAILED REVIEW: {issues}. Fix exactly that; keep "
                        "everything else.")
-        # The pro model first: a designed canvas is mostly type, and small interface text
-        # is exactly where the flash model garbles ("Llench artmaten copy"). Flash stays
-        # behind it for when pro is busy.
-        data = svc._call_gemini_image(prompt, _aspect_for(plat), reference_bytes=refs,
-                                      image_size="2K", models=_CANVAS_MODELS)
+        data = svc._call_gemini_image(
+            prompt, _aspect_for(plat), reference_bytes=refs, image_size="2K",
+            models=_FIRST_MODELS if attempt == 0 else _ESCALATE_MODELS)
         if not data:
             return {"success": False,
                     "error": getattr(svc, "_last_image_error", "") or "no image returned"}
