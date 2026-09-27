@@ -609,3 +609,15 @@ def root():
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"success": True}
+
+
+@app.get("/health/renderer")
+def health_renderer():
+    """Can this server draw a creative with a real browser?
+
+    Separate from /health because it launches Chromium once (cached after). A build that
+    passed while shipping no browser is how every branded image in production fell back to
+    the PIL composer unnoticed - this makes that state visible from outside.
+    """
+    from app.services.content.html_render import renderer_available
+    return {"success": True, "renderer": renderer_available()}
