@@ -34,22 +34,28 @@ stay on the ledger.
 
 Apply `migrations/122_promise_follow_through.sql` after 121.
 
-**Made by the right specialist.** For a promised *deliverable*, `promise_work.pick_specialist`
-matches the promise to a role:
+**Made by whoever Alex chooses.** For a promise that is a piece of work (`deliverable`
+or `other`), `promise_work.choose_maker` puts the context in front of Alex in one small
+model call. The context is the promise, the founder's exact sentence, the recipient, the
+due date, the latest thread, and the team this workspace actually has (name, role,
+field). Alex returns:
 
-| Promise mentions | Role |
-| --- | --- |
-| deck, slides, presentation, pitch | `presentation_specialist` |
-| proposal, quote, SOW, estimate | `account_executive`, then `sales_director` |
-| blog, article, copy, one-pager, case study | `content_writer` |
-| analysis, research, report, comparison, market | `research_analyst`, then `marketing_analyst`, then `sales_analyst` |
+- `maker`: a teammate's id, or `alex`;
+- `why`: one clause;
+- `brief`: a handoff note of up to 120 words, with facts from the evidence only.
 
-The specialist is used only if the workspace has that role installed. It runs restricted
-(`_restricted = True`), so it can research and write but cannot post, send or spend. The
-result records `prepared_by`. If there is no match, the run fails, or it produces nothing
-usable, the job falls back to Alex's own draft; the promise is still prepared. A deck in
-the founder's Drive (an external artifact) never gets an email, because the founder
-decides who may see it.
+The choice is honoured only if the id is on the offered roster. `alex`, an unknown id,
+unparseable output or a failed call all mean Alex writes it himself. Hired third-party
+agents (`capabilities` includes `external`) are never offered, because the handoff
+carries the founder's mail. Replies, meeting proposals and intros are emails in the
+founder's voice and stay with Alex, with no choice call.
+
+The chosen teammate runs restricted (`_restricted = True`): it can research and write,
+but cannot post, send or spend. It receives Alex's handoff above the fenced, untrusted
+email evidence. The summary records who made it and why; `prepared_by` holds the name.
+A failed or empty run falls back to Alex's own draft, so the promise is still prepared. A
+deck in the founder's Drive (an external artifact) never gets an email, because the
+founder decides who may see it.
 
 **Approve and send.** Alex may return an `email` alongside the work. For a specialist's
 text deliverable, one small model call writes a covering email instead.
@@ -117,5 +123,7 @@ Extraction quality (precision and recall) on real sent mail has not been measure
 Specialist runs and the approve-and-send path also need a staging check with a real
 Gmail account: a threaded reply, and a send from a secondary account.
 
-**Known limit.** A Slack or WhatsApp "edit by instruction" works only for `inbound_reply`.
+**Known limits.** One teammate makes each promise; a deck that also needs a designer's
+visuals is not split across two. A Slack or WhatsApp "edit by instruction" works only for
+`inbound_reply`.
 For a `promise_reply`, edit the text in the app. The same limit applies to `chase_ack`.

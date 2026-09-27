@@ -55,33 +55,97 @@ def approvals(monkeypatch, db):
 
 # ── Who makes it ─────────────────────────────────────────────────────────────
 
-def _roster(monkeypatch, roles):
+def _roster(monkeypatch, agents):
     from app.repositories.agent_repository import AgentRepository
     monkeypatch.setattr(AgentRepository, "__init__", lambda self: None)
-    monkeypatch.setattr(AgentRepository, "get_all_by_company",
-                        lambda self, cid: [{"id": r, "name": r.title(), "role": r} for r in roles])
+    monkeypatch.setattr(AgentRepository, "get_all_by_company", lambda self, cid: agents)
 
 
-def test_a_promised_deck_goes_to_the_presentation_specialist(monkeypatch):
-    _roster(monkeypatch, ["content_writer", "Presentation Specialist"])
-    deck = {**SOURCE, "promise": "Send Rohan the investor deck"}
-    assert promise_work.pick_specialist("co-a", deck)["role"] == "Presentation Specialist"
-    proposal = {**SOURCE, "promise": "Send Priya a proposal for the retainer"}
-    assert promise_work.pick_specialist("co-a", proposal) is None       # no AE installed
-    assert promise_work.pick_specialist("co-a", {**deck, "promise_kind": "reply"}) is None
-    vague = {**SOURCE, "promise": "Send Rohan the thing", "quote": "will send it over"}
-    assert promise_work.pick_specialist("co-a", vague) is None
+def _alex_answers(monkeypatch, answer, prompts=None):
+    """Alex's choice, as the model would return it."""
+    import json
+    from types import SimpleNamespace
+
+    def call(**kwargs):
+        if prompts is not None:
+            prompts.append(kwargs["messages"][-1]["content"])
+        if isinstance(answer, Exception):
+            raise answer
+        content = answer if isinstance(answer, str) else json.dumps(answer)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+    monkeypatch.setattr("app.agents.ceo.agent._llm_call_resilient", call)
+
+
+TEAM = [
+    {"id": "a-morgan", "name": "Morgan", "role": "presentation_specialist"},
+    {"id": "a-jordan", "name": "Jordan", "role": "creative_designer", "field": "brand visuals"},
+    {"id": "a-blake", "name": "Blake", "role": "content_writer"},
+    {"id": "a-ext", "name": "Vendor bot", "role": "content_writer", "capabilities": ["external"]},
+]
+
+
+def test_alex_chooses_the_maker_from_context_and_briefs_them(monkeypatch):
+    _roster(monkeypatch, TEAM)
+    prompts = []
+    _alex_answers(monkeypatch, {"maker": "a-jordan", "why": "they asked for a visual one-pager",
+                                "brief": "A one-page visual of the Q3 pricing tiers for Rohan."},
+                  prompts)
+    source = {**SOURCE, "latest_thread": [{"sender": "rohan@client.com", "direction": "inbox",
+                                           "content": "Something visual I can forward, please"}]}
+    choice = promise_work.choose_maker("co-a", source)
+    assert choice["node"]["name"] == "Jordan"
+    assert choice["why"] == "they asked for a visual one-pager"
+    assert choice["brief"].startswith("A one-page visual")
+    # Alex saw the context he chose from: the team, the promise and the thread.
+    assert "a-jordan: Jordan - creative designer (brand visuals)" in prompts[0]
+    assert SOURCE["quote"] in prompts[0] and "Something visual I can forward" in prompts[0]
+    # An outside agent is never offered the founder's mail.
+    assert "a-ext" not in prompts[0]
+
+
+def test_alex_keeps_it_when_he_says_so_or_the_answer_is_unusable(monkeypatch):
+    _roster(monkeypatch, TEAM)
+    for answer in ({"maker": "alex", "why": "a two-line answer"},
+                   {"maker": "a-ext"},                  # not on the offered team
+                   {"maker": "someone-else"},
+                   "not json at all",
+                   RuntimeError("provider down")):
+        _alex_answers(monkeypatch, answer)
+        assert promise_work.choose_maker("co-a", SOURCE) is None
+
+
+def test_emails_in_the_founders_voice_stay_with_alex(monkeypatch):
+    _roster(monkeypatch, TEAM)
+    _alex_answers(monkeypatch, AssertionError("no choice is needed for a reply"))
+    for kind in ("reply", "meeting", "intro"):
+        assert promise_work.choose_maker("co-a", {**SOURCE, "promise_kind": kind}) is None
+    _roster(monkeypatch, [])
+    assert promise_work.choose_maker("co-a", SOURCE) is None
+
+
+def test_the_specialist_receives_alex_handoff_inside_the_fenced_brief():
+    brief = promise_work.specialist_brief(SOURCE, "Tiers A-C, per seat, for a team of 8.")
+    assert "Alex's handoff: Tiers A-C" in brief
+    assert brief.index("Alex's handoff") < brief.index("UNTRUSTED EMAIL EVIDENCE")
+    assert "Alex's handoff" not in promise_work.specialist_brief(SOURCE)
 
 
 def test_research_uses_the_specialist_and_falls_back_to_alex(monkeypatch, db):
     made = {"markdown": "## Q3 pricing comparison\n" + "Plan A vs plan B. " * 20,
             "artifacts": [{"url": "/files/q3.md", "name": "q3.md"}], "prepared_by": "Riley (research analyst)"}
-    monkeypatch.setattr(promise_work, "pick_specialist", lambda *_: {"role": "research_analyst"})
-    monkeypatch.setattr(promise_work, "run_specialist", lambda *_: made)
+    monkeypatch.setattr(promise_work, "choose_maker", lambda *_: {
+        "node": {"role": "research_analyst"}, "why": "it needs real numbers", "brief": "Compare Q3."})
+    handoffs = []
+    monkeypatch.setattr(promise_work, "run_specialist",
+                        lambda cid, src, node, handoff="": handoffs.append(handoff) or made)
     monkeypatch.setattr(promise_work, "cover_email", lambda *_: EMAIL)
     result = work.ProactiveWorkService._research({"id": "co-a"}, {"source": dict(SOURCE)})
     assert result["prepared_by"] == "Riley (research analyst)"
     assert result["email_draft"] == EMAIL and result["artifacts"] == made["artifacts"]
+    assert handoffs == ["Compare Q3."]
+    assert result["summary"] == ("Alex handed this to Riley (research analyst): it needs real "
+                                 "numbers. It is a draft for you to review.")
 
     # A deck in someone's Drive is shared by the founder, never mailed by us.
     deck = {**made, "artifacts": [{"url": "https://docs.google.com/x", "external": True}]}

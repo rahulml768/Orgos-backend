@@ -318,17 +318,18 @@ class ProactiveWorkService:
 
     @staticmethod
     def _made_by_specialist(company_id: str, source: dict) -> dict | None:
-        """A promised deliverable made by the specialist whose job it is, or None.
+        """The promised work, made by the teammate Alex chose for it, or None.
 
-        None sends the job down Alex's own path, so a missing specialist, a failed run or
-        an empty one costs quality, never the promise.
+        None sends the job down Alex's own path: Alex choosing to write it himself, no
+        suitable teammate, a failed run or an empty one all cost quality, never the promise.
         """
         from app.services.company import promise_work
-        node = promise_work.pick_specialist(company_id, source)
-        if not node:
+        choice = promise_work.choose_maker(company_id, source)
+        if not choice:
             return None
+        node = choice["node"]
         try:
-            made = promise_work.run_specialist(company_id, source, node)
+            made = promise_work.run_specialist(company_id, source, node, choice["brief"])
         except Exception as e:
             log.warning(f"proactive work: specialist {node.get('role')} failed: "
                         f"{type(e).__name__}: {e}")
@@ -344,7 +345,9 @@ class ProactiveWorkService:
         return {
             "status": "ready",
             "title": promise[:180] if len(promise) >= 5 else "Promised deliverable",
-            "summary": f"{who} prepared this for your promise, as a draft for you to review."[:600],
+            "summary": (f"Alex handed this to {who}"
+                        + (f": {choice['why'].rstrip('.')}" if choice["why"] else "")
+                        + ". It is a draft for you to review.")[:600],
             "markdown": made["markdown"] or f"{who} prepared the files listed below.",
             "artifacts": made["artifacts"],
             "prepared_by": who,
