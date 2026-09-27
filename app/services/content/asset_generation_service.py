@@ -32,6 +32,7 @@ from app.core.config import (
     ZEROG_API_KEY, ZEROG_BASE_URL, ZEROG_VIDEO_MODEL, ZEROG_IMAGE_MODEL,
 )
 from app.core.logger import get_logger
+from app.core.page_render import CHROMIUM_ARGS
 
 log = get_logger(__name__)
 
@@ -1563,7 +1564,7 @@ class AssetGenerationService:
             out = Path(out_path)
             out.parent.mkdir(parents=True, exist_ok=True)
             with sync_playwright() as p:
-                browser = p.chromium.launch()
+                browser = p.chromium.launch(args=CHROMIUM_ARGS)
                 page = browser.new_page(viewport={"width": width, "height": height},
                                         device_scale_factor=2)
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)

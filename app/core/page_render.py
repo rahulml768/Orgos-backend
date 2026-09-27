@@ -22,6 +22,12 @@ log = get_logger(__name__)
 #: reads as "this site says nothing" to everything downstream.
 DEFAULT_WAIT_MS = 9000
 
+#: Every Chromium launch in the codebase takes these. In a container /dev/shm is 64 MB and
+#: Chromium keeps its shared memory there by default; a full-size creative exhausts it and
+#: the renderer dies mid-shot. `--disable-dev-shm-usage` moves that to /tmp, and the other
+#: two drop work a headless screenshot never needs.
+CHROMIUM_ARGS = ["--disable-dev-shm-usage", "--disable-gpu", "--no-zygote"]
+
 _available: bool | None = None
 
 
@@ -32,7 +38,7 @@ def renderer_available() -> bool:
         try:
             from playwright.sync_api import sync_playwright
             with sync_playwright() as p:
-                p.chromium.launch().close()
+                p.chromium.launch(args=CHROMIUM_ARGS).close()
             _available = True
         except Exception as e:
             log.info(f"page renderer unavailable, HTTP-only reads: {e}")
@@ -80,7 +86,7 @@ def render_page(url: str, *, wait_ms: int = DEFAULT_WAIT_MS,
         return None
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = p.chromium.launch(args=CHROMIUM_ARGS)
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             # `domcontentloaded`, not `networkidle`: a page holding a socket or a wallet
             # connection never goes idle, and waiting for idle times out on a page that

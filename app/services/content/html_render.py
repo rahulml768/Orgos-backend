@@ -20,6 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.core.logger import get_logger
+from app.core.page_render import CHROMIUM_ARGS
 
 log = get_logger(__name__)
 
@@ -128,7 +129,7 @@ def renderer_available() -> bool:
         try:
             from playwright.sync_api import sync_playwright
             with sync_playwright() as p:
-                browser = p.chromium.launch()
+                browser = p.chromium.launch(args=CHROMIUM_ARGS)
                 browser.close()
             _available = True
         except Exception as e:
@@ -157,7 +158,7 @@ def render_html(
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(args=["--font-render-hinting=none"])
+            browser = p.chromium.launch(args=CHROMIUM_ARGS + ["--font-render-hinting=none"])
             page = browser.new_page(
                 viewport={"width": width, "height": height},
                 device_scale_factor=scale,
