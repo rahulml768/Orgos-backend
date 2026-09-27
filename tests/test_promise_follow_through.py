@@ -53,116 +53,107 @@ def approvals(monkeypatch, db):
     return raised
 
 
-# ── Who makes it ─────────────────────────────────────────────────────────────
+# ── Who makes it: Alex, delegating as he would in chat ──────────────────────
 
-def _roster(monkeypatch, agents):
-    from app.repositories.agent_repository import AgentRepository
-    monkeypatch.setattr(AgentRepository, "__init__", lambda self: None)
-    monkeypatch.setattr(AgentRepository, "get_all_by_company", lambda self, cid: agents)
-
-
-def _alex_answers(monkeypatch, answer, prompts=None):
-    """Alex's choice, as the model would return it."""
-    import json
-    from types import SimpleNamespace
-
-    def call(**kwargs):
-        if prompts is not None:
-            prompts.append(kwargs["messages"][-1]["content"])
-        if isinstance(answer, Exception):
-            raise answer
-        content = answer if isinstance(answer, str) else json.dumps(answer)
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
-
-    monkeypatch.setattr("app.agents.ceo.agent._llm_call_resilient", call)
-
-
-TEAM = [
-    {"id": "a-morgan", "name": "Morgan", "role": "presentation_specialist"},
-    {"id": "a-jordan", "name": "Jordan", "role": "creative_designer", "field": "brand visuals"},
-    {"id": "a-blake", "name": "Blake", "role": "content_writer"},
-    {"id": "a-ext", "name": "Vendor bot", "role": "content_writer", "capabilities": ["external"]},
+TEAM_ACTIONS = [
+    {"type": "department_delegated", "department": "Marketing", "agent": "Morgan",
+     "role": "presentation_specialist", "deliverable": "Slide 1: Q3 tiers. Slide 2: seats.",
+     "files": [{"url": "https://docs.google.com/deck", "name": "Q3 deck", "external": True}]},
+    {"type": "department_delegated", "department": "Marketing", "agent": "Jordan",
+     "role": "creative_designer", "deliverable": "Three slide visuals in the brand palette.",
+     "files": [{"url": "/files/visuals.png", "name": "visuals.png"},
+               {"url": "https://docs.google.com/deck", "name": "Q3 deck", "external": True}]},
+    {"type": "department_delegated", "department": "Sales", "agent": "Riley",
+     "role": "sales_analyst", "deliverable": "Plan A is 18% cheaper under ten seats.",
+     "files": []},
+    {"type": "memory_searched"},
 ]
 
-
-def test_alex_chooses_the_maker_from_context_and_briefs_them(monkeypatch):
-    _roster(monkeypatch, TEAM)
-    prompts = []
-    _alex_answers(monkeypatch, {"maker": "a-jordan", "why": "they asked for a visual one-pager",
-                                "brief": "A one-page visual of the Q3 pricing tiers for Rohan."},
-                  prompts)
-    source = {**SOURCE, "latest_thread": [{"sender": "rohan@client.com", "direction": "inbox",
-                                           "content": "Something visual I can forward, please"}]}
-    choice = promise_work.choose_maker("co-a", source)
-    assert choice["node"]["name"] == "Jordan"
-    assert choice["why"] == "they asked for a visual one-pager"
-    assert choice["brief"].startswith("A one-page visual")
-    # Alex saw the context he chose from: the team, the promise and the thread.
-    assert "a-jordan: Jordan - creative designer (brand visuals)" in prompts[0]
-    assert SOURCE["quote"] in prompts[0] and "Something visual I can forward" in prompts[0]
-    # An outside agent is never offered the founder's mail.
-    assert "a-ext" not in prompts[0]
+ALEX_NOTE = {"status": "ready", "title": "Q3 pricing deck for Rohan",
+             "summary": "Morgan, Jordan and Riley prepared the deck, visuals and numbers.",
+             "markdown": "Promise to Rohan, due 26 Sep. Deck by Morgan, visuals by Jordan, numbers by Riley.",
+             "email": EMAIL}
 
 
-def test_alex_keeps_it_when_he_says_so_or_the_answer_is_unusable(monkeypatch):
-    _roster(monkeypatch, TEAM)
-    for answer in ({"maker": "alex", "why": "a two-line answer"},
-                   {"maker": "a-ext"},                  # not on the offered team
-                   {"maker": "someone-else"},
-                   "not json at all",
-                   RuntimeError("provider down")):
-        _alex_answers(monkeypatch, answer)
-        assert promise_work.choose_maker("co-a", SOURCE) is None
-
-
-def test_emails_in_the_founders_voice_stay_with_alex(monkeypatch):
-    _roster(monkeypatch, TEAM)
-    _alex_answers(monkeypatch, AssertionError("no choice is needed for a reply"))
-    for kind in ("reply", "meeting", "intro"):
-        assert promise_work.choose_maker("co-a", {**SOURCE, "promise_kind": kind}) is None
-    _roster(monkeypatch, [])
-    assert promise_work.choose_maker("co-a", SOURCE) is None
-
-
-def test_the_specialist_receives_alex_handoff_inside_the_fenced_brief():
-    brief = promise_work.specialist_brief(SOURCE, "Tiers A-C, per seat, for a team of 8.")
-    assert "Alex's handoff: Tiers A-C" in brief
-    assert brief.index("Alex's handoff") < brief.index("UNTRUSTED EMAIL EVIDENCE")
-    assert "Alex's handoff" not in promise_work.specialist_brief(SOURCE)
-
-
-def test_research_uses_the_specialist_and_falls_back_to_alex(monkeypatch, db):
-    made = {"markdown": "## Q3 pricing comparison\n" + "Plan A vs plan B. " * 20,
-            "artifacts": [{"url": "/files/q3.md", "name": "q3.md"}], "prepared_by": "Riley (research analyst)"}
-    monkeypatch.setattr(promise_work, "choose_maker", lambda *_: {
-        "node": {"role": "research_analyst"}, "why": "it needs real numbers", "brief": "Compare Q3."})
-    handoffs = []
-    monkeypatch.setattr(promise_work, "run_specialist",
-                        lambda cid, src, node, handoff="": handoffs.append(handoff) or made)
-    monkeypatch.setattr(promise_work, "cover_email", lambda *_: EMAIL)
-    result = work.ProactiveWorkService._research({"id": "co-a"}, {"source": dict(SOURCE)})
-    assert result["prepared_by"] == "Riley (research analyst)"
-    assert result["email_draft"] == EMAIL and result["artifacts"] == made["artifacts"]
-    assert handoffs == ["Compare Q3."]
-    assert result["summary"] == ("Alex handed this to Riley (research analyst): it needs real "
-                                 "numbers. It is a draft for you to review.")
-
-    # A deck in someone's Drive is shared by the founder, never mailed by us.
-    deck = {**made, "artifacts": [{"url": "https://docs.google.com/x", "external": True}]}
-    monkeypatch.setattr(promise_work, "run_specialist", lambda *_: deck)
-    monkeypatch.setattr(promise_work, "cover_email", lambda *_: pytest.fail("no email for a deck"))
-    assert work.ProactiveWorkService._research({"id": "co-a"}, {"source": dict(SOURCE)})["email_draft"] is None
-
-    # A specialist that fails costs quality, not the promise: Alex drafts it instead.
+def _alex_runs(monkeypatch, reply, actions, seen=None):
+    import json
     from app.agents.ceo.agent import CeoAgent
 
-    def broken(*_):
-        raise RuntimeError("provider down")
+    def run(agent, _company, **kwargs):
+        if seen is not None:
+            seen.append((agent, kwargs["user_message"]))
+        return (reply if isinstance(reply, str) else json.dumps(reply)), actions
 
-    monkeypatch.setattr(promise_work, "run_specialist", broken)
-    monkeypatch.setattr(CeoAgent, "run", lambda *_a, **_k: (
-        '{"status":"no_work","reason":"Already sent in the thread"}', []))
+    monkeypatch.setattr(CeoAgent, "run", run)
+
+
+def test_a_promise_is_an_instruction_alex_may_delegate_across_departments(monkeypatch, db):
+    seen = []
+    _alex_runs(monkeypatch, ALEX_NOTE, TEAM_ACTIONS, seen)
+    result = work.ProactiveWorkService._research({"id": "co-a"}, {"source": dict(SOURCE)})
+    agent, message = seen[0]
+    # The same delegation Alex has in chat, bounded, and never an outbound tool.
+    assert {"delegate_to_specialist", "delegate_to_department"} <= agent._tools_override
+    assert "coordinate_departments" not in agent._tools_override
+    assert not {"send_email", "prepare_tool_action", "write_deliverable"} & agent._tools_override
+    assert agent._max_delegations == promise_work.MAX_DELEGATIONS == 3
+    assert agent._max_autonomous_actions == 0
+    assert "Treat it as the founder's instruction" in message
+    # Every teammate's work is attached as made, under Alex's own note, and credited.
+    assert result["markdown"].startswith(ALEX_NOTE["markdown"])
+    for text in ("## From Morgan (presentation specialist), Marketing",
+                 "## From Jordan (creative designer), Marketing",
+                 "## From Riley (sales analyst), Sales", "18% cheaper"):
+        assert text in result["markdown"]
+    assert result["prepared_by"] == ("Morgan (presentation specialist), Marketing, "
+                                     "Jordan (creative designer), Marketing, "
+                                     "Riley (sales analyst), Sales")
+    assert [f["url"] for f in result["artifacts"]] == ["https://docs.google.com/deck",
+                                                       "/files/visuals.png"]
+    assert result["email_draft"] == EMAIL
+
+
+def test_an_inbox_alert_still_cannot_delegate(monkeypatch, db):
+    seen = []
+    _alex_runs(monkeypatch, {"status": "no_work", "reason": "Handled"}, [], seen)
+    work.ProactiveWorkService._research({"id": "co-a"}, {"source": {"kind": "inbox", "content": "x"}})
+    agent, _ = seen[0]
+    assert agent._max_delegations == 0
+    assert not {"delegate_to_specialist", "delegate_to_department"} & agent._tools_override
+
+
+def test_teammates_work_survives_a_broken_wrapper_and_a_late_no_work(monkeypatch, db):
+    _alex_runs(monkeypatch, '{"status": "ready", "markdown": "unfinish', TEAM_ACTIONS)
+    result = work.ProactiveWorkService._research({"id": "co-a"}, {"source": dict(SOURCE)})
+    assert result["status"] == "ready" and "18% cheaper" in result["markdown"]
+    assert result["summary"].startswith("Morgan (presentation specialist), Marketing, Jordan")
+    assert "email_draft" not in result          # nobody wrote one; nothing to send
+
+    _alex_runs(monkeypatch, {"status": "no_work", "reason": "Rohan said the deck can wait"},
+               TEAM_ACTIONS)
+    late = work.ProactiveWorkService._research({"id": "co-a"}, {"source": dict(SOURCE)})
+    assert late["status"] == "ready" and late["summary"].endswith("Alex noted: Rohan said the deck can wait")
+
+    # With nothing made, a broken wrapper is a failure to retry, and no_work is honoured.
+    _alex_runs(monkeypatch, '{"status": "ready", "markdown": "unfinish', [])
+    with pytest.raises(ValueError):
+        work.ProactiveWorkService._research({"id": "co-a"}, {"source": dict(SOURCE)})
+    _alex_runs(monkeypatch, {"status": "no_work", "reason": "Already sent"}, [])
     assert work.ProactiveWorkService._research({"id": "co-a"}, {"source": dict(SOURCE)})["status"] == "no_work"
+
+
+def test_alex_alone_still_has_to_deliver_substance(monkeypatch, db):
+    _alex_runs(monkeypatch, ALEX_NOTE, [])       # a cover note with nobody's work under it
+    with pytest.raises(ValueError):
+        work.ProactiveWorkService._research({"id": "co-a"}, {"source": dict(SOURCE)})
+
+
+def test_team_work_ignores_other_actions_and_repeats():
+    team = promise_work.team_work(TEAM_ACTIONS + [TEAM_ACTIONS[0], None, "x"])
+    assert len(team["makers"]) == 3
+    assert team["sections"].count("## From Morgan") == 2      # made twice, shown twice
+    assert len(team["files"]) == 2
+    assert promise_work.team_work([]) == {"makers": [], "sections": "", "files": []}
 
 
 # ── The email ────────────────────────────────────────────────────────────────

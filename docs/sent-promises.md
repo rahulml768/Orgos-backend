@@ -34,27 +34,39 @@ stay on the ledger.
 
 Apply `migrations/122_promise_follow_through.sql` after 121.
 
-**Made by whoever Alex chooses.** For a promise that is a piece of work (`deliverable`
-or `other`), `promise_work.choose_maker` puts the context in front of Alex in one small
-model call. The context is the promise, the founder's exact sentence, the recipient, the
-due date, the latest thread, and the team this workspace actually has (name, role,
-field). Alex returns:
+**A promise is an instruction to Alex.** Alex handles a promise the way he handles
+the same request in chat. He may put teammates to work with `delegate_to_specialist` and
+`delegate_to_department`: several of them, across departments. For example, a deck from
+the presentation specialist, its visuals from the designer, and the numbers from a sales
+analyst. He writes a reply, meeting proposal, intro or short answer himself.
 
-- `maker`: a teammate's id, or `alex`;
-- `why`: one clause;
-- `brief`: a handoff note of up to 120 words, with facts from the evidence only.
+- **Delegation limits.** Up to `promise_work.MAX_DELEGATIONS` (3) delegations per promise,
+  enforced in code by the same cap as the daily review.
+- **Nothing outbound.** Every teammate reached from here runs restricted
+  (`EmployeeAgent._apply_restriction`): it can research and write, but cannot post, send
+  or spend.
+- **No new departments.** `coordinate_departments` is not offered, because it creates
+  departments. A department the workspace does not have yields a proposal, not a new
+  department.
+- **Other proactive work unchanged.** Inbox and report jobs still cannot delegate at all.
 
-The choice is honoured only if the id is on the offered roster. `alex`, an unknown id,
-unparseable output or a failed call all mean Alex writes it himself. Hired third-party
-agents (`capabilities` includes `external`) are never offered, because the handoff
-carries the founder's mail. Replies, meeting proposals and intros are emails in the
-founder's voice and stay with Alex, with no choice call.
+`promise_work.team_work` reads what each teammate delivered from Alex's delegation
+actions, rather than from his summary of them:
 
-The chosen teammate runs restricted (`_restricted = True`): it can research and write,
-but cannot post, send or spend. It receives Alex's handoff above the fenced, untrusted
-email evidence. The summary records who made it and why; `prepared_by` holds the name.
-A failed or empty run falls back to Alex's own draft, so the promise is still prepared. A
-deck in the founder's Drive (an external artifact) never gets an email, because the
+- **Content.** Alex's own markdown is a cover note (who made what). Each teammate's work
+  is attached under it as `## From <name> (<role>), <department>`.
+- **Credit and files.** `prepared_by` credits them all, and their files become the job's
+  artifacts.
+- **Grounding check.** It runs on what Alex wrote, with the teammates' work counted as
+  evidence, so an email quoting their figures is grounded.
+
+**Work is not lost.** If teammates delivered real work but Alex's JSON wrapper is broken,
+or he returns `no_work` after delegating, their work is still handed over. In the
+`no_work` case his reservation is added as "Alex noted: ...". A retry would make them
+redo everything. With nothing delegated, a broken wrapper is a failure to retry, and
+`no_work` is honoured.
+
+A deck in the founder's Drive (an external artifact) never gets an email, because the
 founder decides who may see it.
 
 **Approve and send.** Alex may return an `email` alongside the work. For a specialist's
@@ -123,7 +135,10 @@ Extraction quality (precision and recall) on real sent mail has not been measure
 Specialist runs and the approve-and-send path also need a staging check with a real
 Gmail account: a threaded reply, and a send from a secondary account.
 
-**Known limits.** One teammate makes each promise; a deck that also needs a designer's
-visuals is not split across two. A Slack or WhatsApp "edit by instruction" works only for
-`inbound_reply`.
-For a `promise_reply`, edit the text in the app. The same limit applies to `chase_ack`.
+**Known limits.**
+
+- **Slack/WhatsApp edits.** "Edit by instruction" works only for `inbound_reply`.
+- **Run time.** A promise with three delegations can take longer than the heartbeat
+  step's 15 minutes. It keeps running in its thread; if it outlives the 20-minute lease,
+  the job can be claimed again. The first run's save is then refused by the lease guard.
+  For a `promise_reply`, edit the text in the app. The same limit applies to `chase_ack`.

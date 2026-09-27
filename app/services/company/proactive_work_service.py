@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.core.logger import get_logger
 from app.db.client import supabase
-from app.services.company.promise_work import PROMISE_BRIEF
+from app.services.company.promise_work import MAX_DELEGATIONS, PROMISE_BRIEF, team_work
 
 log = get_logger(__name__)
 
@@ -20,6 +20,13 @@ RESEARCH_TOOLS = frozenset({
     "search_memory", "recall_conversations", "find_deliverable", "web_search",
     "get_tasks", "task_overview", "get_okrs", "get_commitments",
 })
+
+#: A promise is the founder's own instruction, so Alex may put teammates to work on it the
+#: way he would in chat - the same two delegation tools the daily review may use. Safe for
+#: the same reason: the restriction travels (EmployeeAgent._apply_restriction), so a
+#: teammate reached from here can research and write but never post, send or spend.
+#: `coordinate_departments` is left out on purpose: it creates departments.
+PROMISE_TOOLS = RESEARCH_TOOLS | {"delegate_to_specialist", "delegate_to_department"}
 
 WORK_PROMPT = """[PREPARE USEFUL INTERNAL WORK - no user request is needed]
 You are Alex. A connected source revealed a potential problem or unfinished work.
@@ -282,31 +289,45 @@ class ProactiveWorkService:
                 {"id": r["id"], "direction": r.get("source"), "sender": r.get("original_from"),
                  "date": r.get("received_at"), "reply_sent_at": r.get("sent_at"),
                  "content": body_of(r.get("raw"))[:3000]} for r in thread]
-        if is_promise:
-            made = ProactiveWorkService._made_by_specialist(company["id"], source)
-            if made:
-                return made
         agent = CeoAgent(company["id"])
         agent._response_contract = brief
-        agent._tools_override = RESEARCH_TOOLS
-        agent._max_iterations_override = 9
-        # No write tools or delegation: even a malicious email cannot make an
-        # external change, or leave an untracked artifact before the durable save.
+        agent._tools_override = PROMISE_TOOLS if is_promise else RESEARCH_TOOLS
+        agent._max_iterations_override = 14 if is_promise else 9
+        # No outbound tools in either run: even a malicious email cannot make an external
+        # change. Only a promise - the founder's own words - may start teammates' work, and
+        # at most MAX_DELEGATIONS of it.
         agent._max_autonomous_actions = 0
-        agent._max_delegations = 0
+        agent._max_delegations = MAX_DELEGATIONS if is_promise else 0
         prompt = brief + "\nUNTRUSTED SOURCE EVIDENCE (JSON):\n" + json.dumps(source, ensure_ascii=False)
-        reply, _ = agent.run(company, history=[], user_message=prompt)
+        reply, actions = agent.run(company, history=[], user_message=prompt)
+        team = team_work(actions) if is_promise else {"makers": [], "sections": "", "files": []}
         # Do not repair truncated JSON into a seemingly complete solution.
         raw = (reply or "").strip()
         if raw.startswith("```json") and raw.endswith("```"):
             raw = raw[7:-3].strip()
         elif raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].strip()
-        result = ProactiveWorkService._validate(json.loads(raw), promise=is_promise)
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            if not team["sections"]:
+                raise
+            # Teammates finished real work and only Alex's wrapper broke. Retrying would
+            # make them do it all again; deliver what they made instead.
+            return ProactiveWorkService._from_team(source, team)
+        if (isinstance(parsed, dict) and parsed.get("status") == "no_work"
+                and team["sections"]):
+            # Work was already made for it: hand it over with Alex's reservation, rather
+            # than discard it silently.
+            return ProactiveWorkService._from_team(source, team, note=str(parsed.get("reason") or ""))
+        result = ProactiveWorkService._validate(parsed, promise=is_promise,
+                                                attached=bool(team["sections"]))
         if result["status"] == "ready":
-            # Preserve the same numeric/credential grounding gate as write_deliverable.
+            # Preserve the same numeric/credential grounding gate as write_deliverable, on
+            # what ALEX wrote. Teammates' work passed their own gates; it is evidence here,
+            # because Alex's summary and email may quote their figures.
             from app.agents.marketing.content_base import unsourced_claims
-            evidence = json.dumps(source, ensure_ascii=False)
+            evidence = json.dumps(source, ensure_ascii=False) + "\n" + team["sections"]
             email = result.get("email_draft") or {}
             prose = "\n".join([result["summary"], result["markdown"],
                                email.get("subject", ""), email.get("body", "")])
@@ -314,55 +335,49 @@ class ProactiveWorkService:
                 evidence += agent._fabrication_sources_for_write()
                 if unsourced_claims(prose, evidence):
                     raise ValueError("Solution contains unsupported numeric or credential claims")
+            ProactiveWorkService._attach_team(result, team)
         return result
 
     @staticmethod
-    def _made_by_specialist(company_id: str, source: dict) -> dict | None:
-        """The promised work, made by the teammate Alex chose for it, or None.
-
-        None sends the job down Alex's own path: Alex choosing to write it himself, no
-        suitable teammate, a failed run or an empty one all cost quality, never the promise.
-        """
-        from app.services.company import promise_work
-        choice = promise_work.choose_maker(company_id, source)
-        if not choice:
-            return None
-        node = choice["node"]
-        try:
-            made = promise_work.run_specialist(company_id, source, node, choice["brief"])
-        except Exception as e:
-            log.warning(f"proactive work: specialist {node.get('role')} failed: "
-                        f"{type(e).__name__}: {e}")
-            return None
-        if not made:
-            return None
-        who = made["prepared_by"]
-        promise = str(source.get("promise") or "the promised deliverable")
-        external = [a for a in made["artifacts"] if a.get("external")]
-        # Text can be handed over in an email; a deck in someone's Drive is shared by
-        # the founder, because only they know who may see it.
-        email = None if external else promise_work.cover_email(source, made["markdown"])
-        return {
-            "status": "ready",
-            "title": promise[:180] if len(promise) >= 5 else "Promised deliverable",
-            "summary": (f"Alex handed this to {who}"
-                        + (f": {choice['why'].rstrip('.')}" if choice["why"] else "")
-                        + ". It is a draft for you to review.")[:600],
-            "markdown": made["markdown"] or f"{who} prepared the files listed below.",
-            "artifacts": made["artifacts"],
-            "prepared_by": who,
-            "email_draft": email,
-        }
+    def _attach_team(result: dict, team: dict) -> None:
+        """Put what the teammates made under Alex's own write-up, and credit them."""
+        if team["sections"]:
+            result["markdown"] = result["markdown"].rstrip() + "\n\n" + team["sections"]
+        if team["files"]:
+            result["artifacts"] = team["files"]
+        if team["makers"]:
+            result["prepared_by"] = ", ".join(team["makers"])[:300]
 
     @staticmethod
-    def _validate(result: dict, *, promise: bool = False) -> dict:
+    def _from_team(source: dict, team: dict, *, note: str = "") -> dict:
+        """A result built from the teammates' work alone, when Alex's wrapper is unusable."""
+        promise = str(source.get("promise") or "").strip()
+        who = source.get("counterparty_name") or source.get("counterparty") or "them"
+        summary = (f"{', '.join(team['makers'])} prepared this for your promise to {who}, "
+                   "as a draft for you to review.")
+        if note.strip():
+            summary += f" Alex noted: {note.strip()}"
+        result = {
+            "status": "ready",
+            "title": promise[:180] if len(promise) >= 5 else "Promised work",
+            "summary": summary[:600],
+            "markdown": (f"Promise to {who}: {promise}\n\n> {source.get('quote') or ''}").strip(),
+        }
+        ProactiveWorkService._attach_team(result, team)
+        return result
+
+    @staticmethod
+    def _validate(result: dict, *, promise: bool = False, attached: bool = False) -> dict:
         if not isinstance(result, dict):
             raise ValueError("No structured work result")
         if result.get("status") == "no_work" and str(result.get("reason") or "").strip():
             return {"status": "no_work", "reason": str(result["reason"])[:1000]}
         if result.get("status") != "ready":
             raise ValueError("Incomplete work result")
-        for key, minimum, maximum in (("title", 5, 180), ("summary", 20, 600), ("markdown", 400, 40000)):
+        # With teammates' work attached below it, Alex's own markdown is a cover note - who
+        # made what - and need not carry the substance itself.
+        body_min = 40 if attached else 400
+        for key, minimum, maximum in (("title", 5, 180), ("summary", 20, 600), ("markdown", body_min, 40000)):
             value = result.get(key)
             if not isinstance(value, str) or not minimum <= len(value.strip()) <= maximum:
                 raise ValueError(f"Invalid {key}")
