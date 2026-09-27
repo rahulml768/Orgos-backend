@@ -1637,6 +1637,12 @@ class SocialMediaManager(ContentBaseAgent):
         # The founder's own signal, not a guess from the words. A launch is theirs to
         # declare: everything reads a bit like news to whoever wrote it.
         announce = bool(args.get("announcement"))
+        # Unless they asked for posts that are NOT about us - see
+        # ContentBase.brief_rules_out_announcement.
+        if announce and self.brief_rules_out_announcement(
+                f"{getattr(self, '_task', '') or ''}\n{topic}"):
+            log.info("announcement dropped: the brief asks for posts not about us")
+            announce = False
         # A length the founder named. Sanity-bounded rather than trusted outright: this
         # is a target, so a wrong one costs a badly-sized post, and the platform cap is
         # applied on top of it by post_targets either way.
@@ -1771,6 +1777,7 @@ class SocialMediaManager(ContentBaseAgent):
         # Humanised AFTER growing - every stage that writes prose puts the tells back -
         # and before the URL, language and limit checks, which then run on what ships.
         posts = self.humanize_social(posts)
+        posts = self.dedupe_within_platform(posts)
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
         )
@@ -1815,6 +1822,8 @@ class SocialMediaManager(ContentBaseAgent):
                 trimmed = self.fit_to_limit(posts, self.account_post_limits())
                 over = self.enforce_post_limits(posts, self.account_post_limits())
 
+        # Figures and waitlists we hold nothing for are cut, not just reported.
+        removed_claims = self.drop_invented_specifics(posts)
         # The same check Blake's path runs - see ContentBase.strip_unsourced.
         unsourced = self.strip_unsourced(posts)
 
@@ -1859,6 +1868,7 @@ class SocialMediaManager(ContentBaseAgent):
                   "over_limit": over or None,
                   "trimmed_to_fit": trimmed or None,
                   "unsourced_claims": unsourced or None,
+                  "removed_claims": removed_claims or None,
                   "status": "DRAFT - needs user approval before publishing",
                   "instruction": "REPRODUCE THIS COPY, DO NOT REWRITE IT. The text in "
                                  "`posts` is the deliverable, and it has already been "
@@ -1909,6 +1919,13 @@ class SocialMediaManager(ContentBaseAgent):
                 ". Do not soften this into 'you may want to verify' - name the sentences "
                 "and say we could not source them, so they can fix or cut them. THEN give "
                 "the post. " + result["instruction"])
+
+        if removed_claims:
+            cut = "; ".join(" | ".join(r["removed"][:3]) for r in removed_claims)
+            result["instruction"] = (
+                "BEFORE the post, say that you cut these sentences because nothing on file "
+                "backs them (a figure or a waitlist we do not have), and quote them: "
+                + cut[:600] + ". THEN give the post. " + result["instruction"])
 
         if trimmed:
             # Said plainly, once, after the post. A cut nobody mentions is how a founder

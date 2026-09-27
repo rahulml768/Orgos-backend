@@ -55,3 +55,64 @@ def test_both_writers_humanise_after_growing():
     for fn in (ContentWriter._write_social_posts, SocialMediaManager._adapt_posts_for_platforms):
         src = inspect.getsource(fn)
         assert src.index("grow_thin(") < src.index("humanize_social(") < src.index("enforce_post_limits(")
+
+
+# ── What the first real launch-week set got wrong ────────────────────────────
+
+def _checker(sources=""):
+    w = ContentWriter.__new__(ContentWriter)
+    w.claim_sources = lambda: sources  # type: ignore[method-assign]
+    w._task = "Write 3 LinkedIn posts for this week"
+    return w
+
+
+def test_invented_result_and_waitlist_are_cut_and_reported():
+    w = _checker("Free during early access, no card needed.")
+    posts = [{"platform": "LinkedIn", "copy":
+              "Founders juggle too many tools.\n\n"
+              "In our early-access cohort, the AI organisation boosted lead generation by 35 % "
+              "in the first month. You stay in control.\n\n"
+              "Join the waitlist for a personal demo."}]
+    report = w.drop_invented_specifics(posts)
+    copy = posts[0]["copy"]
+    assert "35" not in copy and "waitlist" not in copy.lower()
+    assert "Founders juggle too many tools." in copy and "You stay in control." in copy
+    assert len(report[0]["removed"]) == 2
+
+
+def test_figures_and_waitlist_on_file_are_kept():
+    w = _checker("Join our waitlist. 35% of beta users replied within a day.")
+    posts = [{"platform": "LinkedIn", "copy": "35% replied within a day. Join the waitlist."}]
+    assert w.drop_invented_specifics(posts) == []
+
+
+def test_not_an_ad_brief_turns_the_announcement_off():
+    brief = "Write 3 LinkedIn posts for this week for our early-access launch. " \
+            "Founder voice. Mostly useful for founders, not ads about us."
+    assert ContentWriter.brief_rules_out_announcement(brief)
+    assert not ContentWriter.brief_rules_out_announcement("Announce our launch on LinkedIn")
+    src = inspect.getsource(SocialMediaManager._adapt_posts_for_platforms)
+    assert "brief_rules_out_announcement" in src
+
+
+def test_tagline_repeated_across_one_platforms_posts_is_kept_once():
+    tag = "Don't build agents. Build organisations."
+    posts = [
+        {"platform": "LinkedIn", "copy": f"First point here.\n\n{tag}"},
+        {"platform": "LinkedIn", "copy": f"Second point here.\n\n{tag}"},
+        {"platform": "Twitter", "copy": f"Short take. {tag}"},
+    ]
+    ContentWriter.dedupe_within_platform(posts)
+    assert tag in posts[0]["copy"]
+    assert "Build organisations" not in posts[1]["copy"] and "Second point here." in posts[1]["copy"]
+    assert tag in posts[2]["copy"]
+
+
+def test_non_breaking_hyphens_become_plain_ones():
+    assert ContentWriter.plain_social("Early‑access, AI‑driven") == "Early-access, AI-driven"
+
+
+def test_a_list_between_two_dashes_becomes_brackets():
+    out = ContentWriter._strip_em_dashes(
+        "A stack of point solutions — copy generators, SEO tools, dashboards — each with a login.")
+    assert out == "A stack of point solutions (copy generators, SEO tools, dashboards) each with a login."

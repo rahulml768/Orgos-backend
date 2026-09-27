@@ -53,6 +53,8 @@ _CLAIM_RULE = (
     "what is charged for. \"Free while in early access\" is not a subscription model.\n"
     "- GUARANTEES: uptime, delivery times, results, refunds, SLAs.\n"
     "- CUSTOMER RESULTS: named customers, testimonials, percentages achieved.\n"
+    "- HOW TO GET IT: a waitlist, a demo booking, a trial length or a sign-up step the "
+    "context does not describe. Point to what the context says exists, or to nothing.\n"
     "If an objection or a section cannot be answered from the context, drop it. Copy that "
     "says less and is true beats copy that answers everything and cannot be defended."
 )
@@ -1030,6 +1032,10 @@ class ContentBaseAgent(EmployeeAgent):
     def plain_social(cls, text: str) -> str:
         """Strip what a feed will print as punctuation rather than render."""
         out = cls._MD_EMPH.sub(r"\1", str(text or ""))
+        # Non-breaking hyphens and spaces: invisible in the draft, odd on the feed, and
+        # a tell - "Early\u2011access" is not how anybody types.
+        out = (out.replace("\u2011", "-").replace("\u2010", "-")
+                  .replace("\u00a0", " ").replace("\u202f", " "))
         out = cls._MD_HEAD.sub("", out)
         return cls._no_stutter(out.replace("`", "").strip())
 
@@ -1480,6 +1486,10 @@ class ContentBaseAgent(EmployeeAgent):
             + "Anything you assert about the WORLD - a release, a number, what someone "
               "shipped - has to come from research in context, never from memory."
         ]
+        parts.append(
+            "MORE THAN ONE POST FOR THE SAME PLATFORM: each is a different post, not the "
+            "same one reworded. Different first sentence, different point, different "
+            "ending. A tagline or sign-off appears in one of them at most.")
         if recent:
             parts.append(
                 "These are how our recent posts OPENED. Start differently - a different "
@@ -2212,6 +2222,10 @@ class ContentBaseAgent(EmployeeAgent):
             return text
         # numeric range: 2020—2021, 10–20  -> hyphen
         text = re.sub(r"(?<=\d)\s*[—–]\s*(?=\d)", "-", text)
+        # a list set off by a PAIR of dashes -> brackets. Turned into commas it ran into
+        # the sentence around it: "point solutions, copy generators, SEO tools, each with
+        # its own login" reads as one list that never ends.
+        text = re.sub(r"\s*[—–]\s*([^—–.!?\n]*,[^—–.!?\n]*?)\s*[—–]\s*", r" (\1) ", text)
         # a dash already sitting next to sentence punctuation: drop it, keep the mark
         text = re.sub(r"\s*[—–]\s*([.,;:!?])", r"\1", text)
         text = re.sub(r"([.,;:!?])\s*[—–]\s*", r"\1 ", text)
@@ -2485,7 +2499,8 @@ class ContentBaseAgent(EmployeeAgent):
                     "hashtags, and its language and script - a Hindi piece stays Hindi.\n"
                     "No em dashes or en dashes.\n"
                     "Vary the pieces - if every one opens the same way it reads generated, which "
-                    "is the whole problem you are solving.\n"
+                    "is the whole problem you are solving. No two pieces may start with the same "
+                    "words.\n"
                     f"The pieces are separated by {sep.strip()}. Return EXACTLY the same number "
                     "of pieces, in the same order, separated by that same marker. No preamble, "
                     "no numbering, no commentary."},
@@ -2504,6 +2519,96 @@ class ContentBaseAgent(EmployeeAgent):
             )
             return items
         return parts
+
+    #: "Not an ad", "useful for founders", "teach" - the founder asking for posts that are
+    #: not about us. That outranks the announcement brief, whose first rule is to open
+    #: with our news: told "mostly useful for founders, not ads about us" for a launch
+    #: week, all three posts opened "Early-access launch is live: Zavorik...".
+    _NOT_ABOUT_US_RE = re.compile(
+        r"\bnot (?:an? )?(?:ads?|adverts?|advertisements?|pitch\w*|promo\w*|sales\w*)\b"
+        r"|\bnot about us\b|\buseful for\b|\bvalue[- ]first\b|\beducational\b"
+        r"|\bteach\w*\b|\blessons?\b",
+        re.I)
+
+    @classmethod
+    def brief_rules_out_announcement(cls, text: str) -> bool:
+        return bool(cls._NOT_ABOUT_US_RE.search(text or ""))
+
+    #: How to get the product is the other thing a post invents. A waitlist on a product
+    #: with open sign-up sends every reader who acts on the post to something that does
+    #: not exist. Kept only when our own sources mention one.
+    _WAITLIST_RE = re.compile(r"\bwait[\s-]?list\b", re.I)
+
+    @staticmethod
+    def _drop_sentences(text: str, needles: list[str]) -> tuple[str, list[str]]:
+        """Remove every sentence containing one of `needles`; keep paragraph breaks."""
+        removed: list[str] = []
+        paras: list[str] = []
+        for para in (text or "").split("\n"):
+            keep = []
+            for sent in re.split(r"(?<=[.!?])\s+", para):
+                if sent.strip() and any(n and n in sent for n in needles):
+                    removed.append(sent.strip())
+                else:
+                    keep.append(sent)
+            paras.append(" ".join(keep).rstrip())
+        out = re.sub(r"\n{3,}", "\n\n", "\n".join(paras)).strip()
+        return out, removed
+
+    def drop_invented_specifics(self, posts: list) -> list[dict]:
+        """Cut the sentences carrying a number or a waitlist our sources do not have.
+
+        Reporting them was not enough. "In our early-access cohort, the AI organisation
+        boosted lead generation by 35% in the first month" reached the founder's preview
+        with nothing said about it - a customer result for customers that do not exist.
+        A figure that is not on file is not a draft decision; it goes, and the founder is
+        told exactly what went. The narrower LLM claim check still runs after this.
+        """
+        sources = f"{self.claim_sources()}\n{getattr(self, '_task', '') or ''}"
+        allow_waitlist = bool(self._WAITLIST_RE.search(sources))
+        report: list[dict] = []
+        for p in posts or []:
+            if not isinstance(p, dict) or not str(p.get("copy") or "").strip():
+                continue
+            copy = str(p["copy"])
+            needles = [c.split(": ", 1)[1] for c in unsourced_claims(copy, sources)
+                       if ": " in c]
+            if not allow_waitlist:
+                needles += [m.group(0) for m in self._WAITLIST_RE.finditer(copy)]
+            if not needles:
+                continue
+            new, removed = self._drop_sentences(copy, needles)
+            if removed and new:
+                p["copy"] = new
+                report.append({"platform": p.get("platform"), "removed": removed})
+        return report
+
+    @classmethod
+    def dedupe_within_platform(cls, posts: list) -> list:
+        """A sentence already used in an earlier post for the same platform is cut.
+
+        Three LinkedIn posts in one set all closed on the same tagline. Across platforms
+        a repeat is the point - one idea adapted per feed - so it is only checked within
+        one platform's posts.
+        """
+        seen: dict[str, set[str]] = {}
+        for p in posts or []:
+            if not isinstance(p, dict) or not p.get("copy"):
+                continue
+            plat = cls.canonical_social_platform(str(p.get("platform") or ""))
+            used = seen.setdefault(plat, set())
+            keys = {}
+            for sent in re.split(r"(?<=[.!?])\s+|\n", str(p["copy"])):
+                key = re.sub(r"[^a-z0-9]+", " ", sent.lower()).strip()
+                if len(key) >= 12:
+                    keys[key] = sent.strip()
+            repeats = [s for k, s in keys.items() if k in used]
+            if repeats:
+                new, _ = cls._drop_sentences(str(p["copy"]), repeats)
+                if new:
+                    p["copy"] = new
+            used.update(keys)
+        return posts
 
     #: Posts per humanise call. A batch of ten LinkedIn posts is ~18k characters and
     #: overruns the rewrite's token budget; the count check then keeps every original,

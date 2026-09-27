@@ -954,6 +954,7 @@ class ContentWriter(ContentBaseAgent):
         # Humanised AFTER growing - every stage that writes prose puts the tells back -
         # and before the URL, language and limit checks, which then run on what ships.
         posts = self.humanize_social(posts)
+        posts = self.dedupe_within_platform(posts)
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}",
         )
@@ -990,6 +991,8 @@ class ContentWriter(ContentBaseAgent):
                 trimmed = self.fit_to_limit(posts, self.account_post_limits())
                 over = self.enforce_post_limits(posts, self.account_post_limits())
 
+        # Figures and waitlists we hold nothing for are cut, not just reported.
+        removed_claims = self.drop_invented_specifics(posts)
         # WHAT THE COPY CLAIMS ABOUT US, CHECKED AGAINST WHAT WE HAVE SAID. Three times a
         # prompt was told not to invent product facts and three times something got
         # through - a roadmap nobody published, a guarantee nobody made, shipped features
@@ -1011,13 +1014,18 @@ class ContentWriter(ContentBaseAgent):
              "over_limit": over or None,
              "trimmed_to_fit": trimmed or None,
              "unsourced_claims": unsourced or None,
+             "removed_claims": removed_claims or None,
              "status": "DRAFT - needs user approval before publishing",
              "instruction": (
                  "Present the posts. Then, because unsourced_claims is set: name the post "
                  "and quote the exact words. Those are claims about US that our own site "
                  "and notes do not support, and only the founder can confirm or cut them. "
                  "Do not call them minor."
-                 if unsourced else None)},
+                 if unsourced else None)
+                 or ("Before the posts, say that these sentences were cut because nothing "
+                     "on file backs them, and quote them: "
+                     + "; ".join(" | ".join(r["removed"][:3]) for r in removed_claims)[:600]
+                     if removed_claims else None)},
             {"type": "write_social_posts", "topic": topic, "agent": self.ROLE},
         )
 
