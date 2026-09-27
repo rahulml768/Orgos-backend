@@ -131,6 +131,29 @@ def repair_social_subtasks(
     return out
 
 
+_COUNT_WORDS = {"one": 1, "a": 1, "an": 1, "single": 1, "two": 2, "three": 3, "four": 4,
+                "five": 5, "ek": 1, "do": 2, "teen": 3}
+_IMAGED_POSTS_RE = re.compile(
+    r"\b(\d+|one|a|an|single|two|three|four|five|ek|do|teen)\s+(?:of them\s+|post\s+|posts\s+)?"
+    r"(?:with|having|carrying|ke sath|ke saath)\s+(?:an?\s+)?"
+    r"(?:image|images|picture|pictures|photo|photos|graphic|graphics|visual|visuals|pic|pics)\b",
+    re.I)
+
+
+def requested_image_count(task: str, total: int) -> int:
+    """How many posts in a pack the founder wants a picture on - all of them by default.
+
+    "3 posts - 1 with image and 2 other are with no images" was briefed to the designer as
+    "a distinct visual for each of the 3 posts". Read off the count the founder gave.
+    """
+    m = _IMAGED_POSTS_RE.search(task or "")
+    if not m:
+        return total
+    raw = m.group(1).lower()
+    k = int(raw) if raw.isdigit() else _COUNT_WORDS.get(raw, total)
+    return max(0, min(k, total))
+
+
 def apply_social_pack_brief(
     task: str, sub_tasks: list[dict], profile: dict | None = None,
 ) -> list[dict]:
@@ -153,13 +176,26 @@ def apply_social_pack_brief(
         "how it is priced, how someone uses it). Do not write the same announcement "
         f"{n} times."
     )
-    designer_note = (
-        f"INVENT a distinct visual for each of the {n} posts from Blake's copy and "
-        "the brand. Call direct_creative per post. Do not ask what the picture "
-        "should show — that is your job. Do not reuse one layout for all of them."
-    )
+    k = requested_image_count(task, n)
+    if k < n:
+        which = "post 1" if k == 1 else f"posts 1-{k}"
+        designer_note = (
+            f"INVENT a distinct visual for {which} ONLY - exactly {k} image"
+            f"{'s' if k != 1 else ''}. The founder asked for the other {n - k} post"
+            f"{'s' if n - k != 1 else ''} to go out with NO image: make nothing for them. "
+            "Do not ask what the picture should show - that is your job."
+        )
+        image_note = (f"Attach the image to {which} only; the other {n - k} go out "
+                      "text-only, as asked. ")
+    else:
+        designer_note = (
+            f"INVENT a distinct visual for each of the {n} posts from Blake's copy and "
+            "the brand. Call direct_creative per post. Do not ask what the picture "
+            "should show — that is your job. Do not reuse one layout for all of them."
+        )
+        image_note = ""
     quinn_note = (
-        f"Package all {n} posts for {named}. "
+        f"Package all {n} posts for {named}. " + image_note
         + ("Publish or schedule only if the founder asked."
            if asked_to_publish(task) else
            "Drafts only — do not publish or schedule.")
@@ -1172,7 +1208,11 @@ class MarketingDirector(EmployeeAgent):
                                     "(independent ones ran in parallel) and their real deliverables "
                                     "are attached. Do NOT call delegate_to or any report tool again - "
                                     "SYNTHESISE their parts into ONE combined reply for the founder, "
-                                    "and never reproduce a specialist's report yourself."},
+                                    "and never reproduce a specialist's report yourself. OPEN the "
+                                    "reply with THE PLAN in 2-5 short lines - what each piece is for "
+                                    "(for a set of posts: each post's angle, and which ones carry a "
+                                    "picture) and who made it - so the founder sees the thinking, "
+                                    "not only the output."},
                     {"type": "task_decomposed", "task": task, "sub_task_count": len(sub_tasks),
                      "gaps": gaps, "executed": True, "agent": self.ROLE},
                 )

@@ -137,3 +137,20 @@ def test_a_genuinely_text_only_ask_stays_text_only():
     from app.agents.brief_checks import visual_requested, wholly_text_only
     for ask in ("3 LinkedIn posts, text only, no images", "caption only please, no image"):
         assert wholly_text_only(ask) and not visual_requested(ask), ask
+
+
+def test_designer_is_briefed_for_one_image_not_three():
+    from app.agents.marketing.director import apply_social_pack_brief, requested_image_count
+    # The founder's words, typos and all.
+    ask = ("can you provide me linkdin post for new start as i am goin to marekt my "
+           "rpodiuct and 1 with image and 2 other are with no imaegs")
+    from app.agents.brief_checks import social_pack_request, visual_requested
+    assert social_pack_request(ask) and visual_requested(ask)
+    assert requested_image_count(ask, 3) == 1
+    assert requested_image_count("3 linkedin posts with images", 3) == 3
+    subs = [{"role": "content_writer", "task": "write"},
+            {"role": "creative_designer", "task": "draw"},
+            {"role": "social_media_manager", "task": "package"}]
+    out = {s["role"]: s["task"] for s in apply_social_pack_brief(ask, subs)}
+    assert "post 1 ONLY" in out["creative_designer"]
+    assert "post 1 only" in out["social_media_manager"]

@@ -154,7 +154,8 @@ def platform_post_implies_visual(task: str) -> bool:
 #: for the director. Pack = produce posts, and either they asked for more than one
 #: or they named no network (so the team picks).
 _PACK_PRODUCE_RE = re.compile(
-    r"\b(make|create|draft|write|prepare|need|banao|banado|bana|chahiye)\b"
+    r"\b(make|create|draft|write|prepare|need|provide|give|want|generate|get|"
+    r"banao|banado|bana|chahiye)\b"
     r".{0,60}\b(\d+\s+)?(social\s+)?posts?\b"
     r"|"
     r"\b(\d+\s+)?(social\s+)?posts?\b.{0,40}"
@@ -184,6 +185,16 @@ def requested_post_count(task: str) -> int:
     t = (task or "").strip().lower()
     if not t:
         return 1
+    # A pack described by its parts: "1 with image and 2 other are with no images" is
+    # three posts, though the founder wrote "post". Two or more "N with/without ..."
+    # counts are added up.
+    parts = re.findall(
+        r"\b(\d+|one|two|three|four|five|ek|do|teen)\s+(?:other\s+|more\s+|of them\s+|"
+        r"posts?\s+)?(?:are\s+|is\s+)?(?:with|without|having)\b", t)
+    if len(parts) >= 2:
+        total = sum(int(p) if p.isdigit() else _WORD_COUNTS.get(p, 0) for p in parts)
+        if total >= 2:
+            return max(1, min(total, 8))
     m = re.search(r"\b(\d+)\s+(social\s+)?posts?\b", t)
     if m:
         return max(1, min(int(m.group(1)), 8))
