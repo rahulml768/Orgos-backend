@@ -11,9 +11,10 @@ the result lands where it always does: Slack, email, and the in-app briefing.
 import threading
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 
-from app.core.dependencies import get_current_user_with_session
-from app.core.response import success
+from app.core.dependencies import get_current_user_with_session, require_full_access_ctx
+from app.core.response import error, success
 from app.core.logger import get_logger
 
 router = APIRouter(prefix="/proactive", tags=["proactive"])
@@ -106,3 +107,93 @@ def run_meeting_followup(auth: dict = Depends(get_current_user_with_session)):
     return success(data={"status": "started",
                          "message": "Looking at what just wrapped up - if something needs "
                                     "capturing, it'll reach you shortly."})
+
+
+# ── Promises read from sent mail ─────────────────────────────────────────────
+# The founder's own words, so owner/admin only: a teammate with dashboard access has not
+# been given the founder's sent folder.
+
+class PromiseSettings(BaseModel):
+    enabled: bool
+
+
+class PromiseClose(BaseModel):
+    status: str = "done"
+
+
+@router.get("/promises/settings")
+def promise_settings(auth: dict = Depends(get_current_user_with_session),
+                     _rbac: dict = Depends(require_full_access_ctx)):
+    from app.services.inbox import sent_commitment_service as promises
+    return success(data=promises.status(auth["session"]["active_company_id"]))
+
+
+@router.put("/promises/settings")
+def update_promise_settings(body: PromiseSettings,
+                            auth: dict = Depends(get_current_user_with_session),
+                            _rbac: dict = Depends(require_full_access_ctx)):
+    """Consent to reading sent mail for promises. Requires mailbox reading to be on."""
+    from app.services.inbox import sent_commitment_service as promises
+    company_id = auth["session"]["active_company_id"]
+    result = promises.set_enabled(company_id, body.enabled)
+    if body.enabled and not result["available"]:
+        return error("Connect mailbox reading first - promises are read from the same mailbox.",
+                     code="MAILBOX_NOT_CONNECTED", status_code=409)
+    if result["enabled"]:
+        # Read now rather than on the next heartbeat, so turning it on shows something.
+        _run_bg(_first_promise_read, company_id)
+    return success(data=result)
+
+
+def _first_promise_read(company_id: str, **_) -> None:
+    from app.db.client import supabase
+    from app.services.inbox.gmail_inbox_sync import GmailInboxSync
+    from app.services.inbox.sent_commitment_service import SentCommitmentReader
+    from app.services.company.proactive_work_service import ProactiveWorkService
+    sync = GmailInboxSync()
+    for state in (supabase.table("gmail_sync_state").select("*").eq("company_id", company_id)
+                  .eq("enabled", True).execute().data or []):
+        try:
+            sync.run_for_company(state)
+        except Exception as e:
+            log.warning(f"first promise read: sync failed for {company_id}: {e}")
+    reader = SentCommitmentReader()
+    # The backfill can hold more than one pass; a few passes now, the heartbeat does the rest.
+    for _ in range(4):
+        if not reader.run(company_id).get("read"):
+            break
+    ProactiveWorkService().run_for_company(company_id)
+
+
+@router.get("/promises")
+def list_promises(auth: dict = Depends(get_current_user_with_session),
+                  _rbac: dict = Depends(require_full_access_ctx)):
+    """Open promises found in sent mail, soonest due first, with any prepared work."""
+    from app.db.client import supabase
+    from app.repositories.commitment_repository import CommitmentRepository
+    company_id = auth["session"]["active_company_id"]
+    rows = CommitmentRepository().open_from_email(company_id, limit=50)
+    rows.sort(key=lambda r: (r.get("due_date") or "9999-12-31", r.get("created_at") or ""))
+    keys = [f"commitment:{r['id']}" for r in rows]
+    work = {}
+    if keys:
+        for job in (supabase.table("proactive_work")
+                    .select("source_key,id,status,title,summary,artifacts,completed_at")
+                    .eq("company_id", company_id).in_("source_key", keys).execute().data or []):
+            work[job["source_key"]] = {k: v for k, v in job.items() if k != "source_key"}
+    return success(data=[{**r, "prepared": work.get(f"commitment:{r['id']}")} for r in rows])
+
+
+@router.post("/promises/{commitment_id}/close")
+def close_promise(commitment_id: str, body: PromiseClose,
+                  auth: dict = Depends(get_current_user_with_session),
+                  _rbac: dict = Depends(require_full_access_ctx)):
+    """Mark a promise done or dropped. Company-scoped, so another workspace's id is 404."""
+    from app.repositories.commitment_repository import CommitmentRepository
+    if body.status not in ("done", "cancelled"):
+        return error("status must be done or cancelled", code="INVALID_STATUS")
+    row = CommitmentRepository().resolve(commitment_id, auth["session"]["active_company_id"],
+                                         body.status)
+    if not row:
+        return error("Promise not found", code="NOT_FOUND", status_code=404)
+    return success(data={"id": commitment_id, "status": body.status})

@@ -83,3 +83,23 @@ def body_of(raw: dict | None) -> str:
             if converted:
                 return converted
     return str(raw.get("preview") or "").strip()
+
+
+_QUOTE_MARKERS = (
+    re.compile(r"(?ims)^\s*on\s.{1,300}?\bwrote:\s*$"),
+    re.compile(r"(?im)^\s*-{2,}\s*original message\s*-{2,}\s*$"),
+    re.compile(r"(?im)^\s*from:\s.+\n\s*(?:sent|date):\s"),
+    re.compile(r"(?m)^\s*>+\s?"),
+)
+
+
+def latest_text(body: str) -> str:
+    """Only the words written in THIS message, above the quoted conversation.
+
+    A reply carries everything said before it. Read whole, the other side's "can you send
+    the deck?" looks like part of our message, and last week's promise is found again in
+    every reply that quotes it.
+    """
+    body = str(body or "")
+    cuts = [m.start() for pattern in _QUOTE_MARKERS if (m := pattern.search(body))]
+    return body[:min(cuts)].strip() if cuts else body.strip()

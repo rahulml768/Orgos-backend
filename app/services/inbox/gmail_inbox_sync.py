@@ -148,11 +148,16 @@ class GmailInboxSync:
                 # One unreadable message must not cost the rest of the pass.
                 log.warning(f"gmail sync: could not store a message: {e}")
 
-        self._save_state(state, {
+        done = {
             "backfill_done": True,
             "last_synced_at": datetime.now(timezone.utc).isoformat(),
             "last_error": None,
-        })
+        }
+        # Only where migration 121 added the column: writing an unknown one fails the
+        # whole state save, and with it `backfill_done`.
+        if self._reads_sent(state) and "sent_backfill_done" in state:
+            done["sent_backfill_done"] = True
+        self._save_state(state, done)
         if stored:
             log.info(f"gmail sync: {stored} new of {len(messages)} read "
                      f"for {str(company_id)[:8]}")
@@ -188,18 +193,33 @@ class GmailInboxSync:
         # inbox half, and a row has to know which folder it came from to be handled
         # correctly downstream. `sent_enabled` missing entirely - a database that has not
         # run 115 - reads as off, which is the same answer as declining.
-        if state.get("sent_enabled"):
-            queries.append((window + " in:sent", "sent"))
+        #
+        # A second consent reads the same folder: `commitments_enabled` (migration 121) is
+        # the yes to reading what the founder promised. Either brings sent mail in; what
+        # may be done with its words is decided downstream, by which flag is on.
+        if self._reads_sent(state):
+            sent_window, sent_pages = window, max_pages
+            if not state.get("sent_backfill_done", True):
+                # The sent folder's first read gets its own backfill. The inbox finished
+                # its own long ago on most workspaces, and a one-day window would start the
+                # promise ledger blind to everything said last week.
+                sent_window = f"newer_than:{int(state.get('backfill_days') or DEFAULT_BACKFILL_DAYS)}d"
+                sent_pages = MAX_BACKFILL_PAGES
+            queries.append((sent_window + " in:sent", "sent", sent_pages))
 
         out: list[tuple[dict, str]] = []
-        for query, source in queries:
+        for query, source, *pages in queries:
             page_token = ""
-            for _ in range(max_pages):
+            for _ in range(pages[0] if pages else max_pages):
                 batch, page_token = self._one_page(company_id, state, query, page_token)
                 out.extend((m, source) for m in batch)
                 if not page_token:
                     break
         return out
+
+    @staticmethod
+    def _reads_sent(state: dict) -> bool:
+        return bool(state.get("sent_enabled") or state.get("commitments_enabled"))
 
     def _one_page(self, company_id: str, state: dict, query: str,
                   page_token: str) -> tuple[list[dict], str]:

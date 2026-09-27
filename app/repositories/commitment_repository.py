@@ -44,6 +44,40 @@ class CommitmentRepository(BaseRepository):
             log.warning(f"Commitment add failed: {e}")
             return None
 
+    def add_from_email(self, company_id: str, record: dict) -> dict | None:
+        """A promise read from the founder's sent mail. None when already on file.
+
+        Keyed on `fingerprint` (migration 121), so the same message read twice - a retry,
+        a re-sync - records the promise once rather than opening two rows to chase.
+        """
+        row = {**record, "company_id": company_id, "status": "open", "origin": "sent_email"}
+        try:
+            result = (self._db.table(self._table)
+                      .upsert(row, on_conflict="company_id,fingerprint", ignore_duplicates=True)
+                      .execute())
+            return result.data[0] if result.data else None
+        except Exception as e:
+            log.warning(f"Commitment add_from_email failed: {e}")
+            return None
+
+    def open_from_email(self, company_id: str, *, thread_id: str | None = None,
+                        since: str | None = None, limit: int = 50) -> list:
+        """Open promises read from sent mail, optionally on one thread or since a time."""
+        try:
+            query = (self._db.table(self._table)
+                     .select("id, description, owner, due_date, status, created_at, thread_id, "
+                             "kind, counterparty, counterparty_name, evidence, source_email_id")
+                     .eq("company_id", company_id).eq("origin", "sent_email")
+                     .eq("status", "open"))
+            if thread_id:
+                query = query.eq("thread_id", thread_id)
+            if since:
+                query = query.gte("created_at", since)
+            return query.order("created_at", desc=True).limit(limit).execute().data or []
+        except Exception as e:
+            log.warning(f"Commitment open_from_email failed: {e}")
+            return []
+
     def get_open(self, company_id: str, limit: int = 15) -> list:
         try:
             result = (

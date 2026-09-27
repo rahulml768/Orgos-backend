@@ -163,6 +163,8 @@ async def _heartbeat_loop():
                             "InboxFilter")
     inbox_judge = _service("inbox judge", "app.services.inbox.inbox_judge_service",
                            "InboxJudge")
+    sent_promises = _service("sent promises", "app.services.inbox.sent_commitment_service",
+                             "SentCommitmentReader")
     proactive_work = _service("proactive work", "app.services.company.proactive_work_service",
                                "ProactiveWorkService")
     inbox_memory = _service("inbox memory", "app.services.inbox.inbox_memory_ingest",
@@ -360,6 +362,14 @@ async def _heartbeat_loop():
                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if mem.get("read"):
                 log.info(f"Inbox memory: {mem}")
+
+            # What the founder PROMISED in sent mail, where they agreed to it being read
+            # (migration 121). Before proactive work, so a promise found this tick can be
+            # queued for preparation in the same tick.
+            promised = await _step("sent promises", sent_promises, "sweep",
+                                   timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if any(promised.values()):
+                log.info(f"Sent promises: {promised}")
 
             # New evidence can become prepared work during the day, independently
             # of the daily review's already-ran marker. The queue owns dedupe.

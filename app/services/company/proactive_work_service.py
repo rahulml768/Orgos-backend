@@ -56,6 +56,23 @@ If irrelevant, already handled, too little evidence, or no useful preparation is
 return {"status":"no_work", "reason":"specific reason"}. Silence beats busywork.
 """
 
+PROMISE_BRIEF = """
+THIS SOURCE IS A PROMISE THE FOUNDER MADE in their own sent email (source.promise,
+with their exact words in source.quote). Prepare the promised thing itself, finished
+enough that the founder only has to review and send it:
+- deliverable: the document, analysis, comparison or numbers - the content, not an outline.
+  Use workspace data, memory and existing deliverables; mark any figure you cannot source
+  as a placeholder to fill.
+- reply: the answer, as an email draft to source.counterparty in the founder's voice.
+- meeting: a short email draft proposing times. Use ONLY times listed in source.open_slots;
+  if there are none, leave clearly marked placeholders. Never invent availability.
+- intro: a double-opt-in introduction draft.
+- other: whatever concrete preparation the promise calls for, or no_work.
+Read source.latest_thread first: if the founder already delivered it, or the other side
+withdrew the need, return no_work. In the markdown, start with the promise, the recipient
+and the due date, then the prepared work. The founder sends it; you never do.
+"""
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -103,6 +120,13 @@ class ProactiveWorkService:
                 if job["source_kind"] == "inbox" and not self._mailbox_enabled(company_id):
                     self._finish(job, {"status": "ignored", "reason": "Mailbox reading disabled"})
                     break
+                if job["source_kind"] == "commitment" and job["status"] != "delivering":
+                    # Checked at execution, not discovery: consent can be withdrawn and a
+                    # promise closed (delivered, or dropped by the founder) while queued.
+                    closed = self._promise_closed_reason(company_id, job["source"])
+                    if closed:
+                        self._finish(job, {"status": "ignored", "reason": closed})
+                        break
                 if job["status"] == "delivering":
                     counts["delivered"] += int(self._deliver(company, job))
                     break
@@ -164,6 +188,9 @@ class ProactiveWorkService:
                                 "sender": row.get("original_from"), "date": row.get("received_at"),
                                 "thread_id": row.get("thread_id"),
                                 "reason": row.get("attention_reason"), "content": body})
+        # The founder's own promises, read from sent mail under their own consent.
+        if self._promises_enabled(company_id):
+            sources.extend(self._promise_sources(company_id))
         # A completed diagnosis should also lead to a prepared next step, even for
         # workspaces without Gmail. The model checks whether that step already exists.
         reports = ResearchDeliverableService()
@@ -176,6 +203,69 @@ class ProactiveWorkService:
         return sources
 
     @staticmethod
+    def _promise_sources(company_id: str) -> list[dict]:
+        """Open promises worth preparing for, soonest-due first.
+
+        Only recent ones: a promise from three weeks ago that nobody closed is either done
+        in a way the mail did not show, or already late, and preparing it now is noise.
+        """
+        from app.repositories.commitment_repository import CommitmentRepository
+        since = (datetime.now(timezone.utc) - timedelta(days=21)).isoformat()
+        rows = CommitmentRepository().open_from_email(company_id, since=since, limit=30)
+        rows.sort(key=lambda r: (r.get("due_date") or "9999-12-31", r.get("created_at") or ""))
+        return [{
+            "kind": "commitment", "key": f"commitment:{row['id']}", "id": row["id"],
+            "title": row.get("description"), "promise": row.get("description"),
+            "promise_kind": row.get("kind") or "other", "quote": row.get("evidence"),
+            "counterparty": row.get("counterparty"),
+            "counterparty_name": row.get("counterparty_name"),
+            "due_date": row.get("due_date"), "thread_id": row.get("thread_id"),
+            "email_id": row.get("source_email_id"), "date": row.get("created_at"),
+        } for row in rows[:5]]
+
+    @staticmethod
+    def _promises_enabled(company_id: str) -> bool:
+        """Consent to reading promises from sent mail (migration 121). Errors read as no."""
+        try:
+            return bool(supabase.table("gmail_sync_state").select("company_id")
+                        .eq("company_id", company_id).eq("enabled", True)
+                        .eq("commitments_enabled", True).limit(1).execute().data)
+        except Exception as e:
+            log.debug(f"proactive work: promise consent unavailable: {e}")
+            return False
+
+    @classmethod
+    def _promise_closed_reason(cls, company_id: str, source: dict) -> str | None:
+        if not cls._promises_enabled(company_id):
+            return "Reading promises from sent mail is turned off"
+        row = (supabase.table("commitments").select("status")
+               .eq("company_id", company_id).eq("id", source.get("id"))
+               .limit(1).execute().data or [])
+        if not row or row[0].get("status") != "open":
+            return "Promise already closed"
+        return None
+
+    @staticmethod
+    def _open_slots(company_id: str) -> list[str]:
+        """Real free times for a promised meeting, or [] - never guessed."""
+        try:
+            from app.services.scheduling.availability_service import AvailabilityService
+            result = AvailabilityService().open_slots(company_id, duration_minutes=30, count=3)
+        except Exception as e:
+            log.debug(f"proactive work: open slots unavailable: {e}")
+            return []
+        if not isinstance(result, dict) or result.get("error") or not result.get("calendar_checked"):
+            return []
+        out = []
+        for slot in result.get("slots") or []:
+            start = slot.get("start") if isinstance(slot, dict) else slot
+            if start:
+                out.append(str(start))
+        if out and result.get("timezone"):
+            out.append(f"(timezone: {result['timezone']})")
+        return out
+
+    @staticmethod
     def _mailbox_enabled(company_id: str) -> bool:
         return bool(supabase.table("gmail_sync_state").select("company_id")
                     .eq("company_id", company_id).eq("enabled", True).limit(1).execute().data)
@@ -185,7 +275,12 @@ class ProactiveWorkService:
         from app.agents.ceo.agent import CeoAgent
         from app.core.email_text import body_of
         source = dict(job["source"])
-        if source.get("kind") == "inbox" and source.get("thread_id"):
+        brief = WORK_PROMPT
+        if source.get("kind") == "commitment":
+            brief = WORK_PROMPT + PROMISE_BRIEF
+            if source.get("promise_kind") == "meeting":
+                source["open_slots"] = ProactiveWorkService._open_slots(company["id"])
+        if source.get("kind") in ("inbox", "commitment") and source.get("thread_id"):
             # Read again at execution time: a queued alert may have been resolved,
             # or the founder may already have answered, since discovery.
             thread = (supabase.table("inbound_emails")
@@ -197,14 +292,14 @@ class ProactiveWorkService:
                  "date": r.get("received_at"), "reply_sent_at": r.get("sent_at"),
                  "content": body_of(r.get("raw"))[:3000]} for r in thread]
         agent = CeoAgent(company["id"])
-        agent._response_contract = WORK_PROMPT
+        agent._response_contract = brief
         agent._tools_override = RESEARCH_TOOLS
         agent._max_iterations_override = 9
         # No write tools or delegation: even a malicious email cannot make an
         # external change, or leave an untracked artifact before the durable save.
         agent._max_autonomous_actions = 0
         agent._max_delegations = 0
-        prompt = WORK_PROMPT + "\nUNTRUSTED SOURCE EVIDENCE (JSON):\n" + json.dumps(source, ensure_ascii=False)
+        prompt = brief + "\nUNTRUSTED SOURCE EVIDENCE (JSON):\n" + json.dumps(source, ensure_ascii=False)
         reply, _ = agent.run(company, history=[], user_message=prompt)
         # Do not repair truncated JSON into a seemingly complete solution.
         raw = (reply or "").strip()
@@ -261,7 +356,12 @@ class ProactiveWorkService:
                 raise RuntimeError("Document registration failed")
         # The chat includes the complete solution, so it remains usable even when
         # a deployment has not configured an externally reachable download URL.
-        body = (f"*What I prepared*\n- {job['summary']}\n\n"
+        lead = ""
+        if source.get("kind") == "commitment":
+            who = source.get("counterparty_name") or source.get("counterparty") or "them"
+            due = f" - due {source['due_date']}" if source.get("due_date") else ""
+            lead = (f"*You promised {who}*{due}\n> {source.get('quote') or source.get('promise')}\n\n")
+        body = (lead + f"*What I prepared*\n- {job['summary']}\n\n"
                 f"Saved in Documents: {job['title']}\n\n"
                 f"Source: {source.get('title') or source['id']} ({source['kind']} {source['id']}).\n"
                 "Prepared for your review; no live changes or replies have been applied.")
