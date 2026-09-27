@@ -2439,6 +2439,31 @@ class IntentRouter:
             "generate mat karo", "creative", "thumbnail", "image", "carousel",
         ))
 
+    _INTRO_RE = re.compile(
+        r"^\s*(?:hi+|hello|hey+|hola|namaste|yo|good (?:morning|afternoon|evening))\b"
+        r"|\b(?:i am|i'm|im|main|mai)\s+(?:new|naya|nayi)\b"
+        r"|\bjust (?:joined|signed up)\b",
+        re.I)
+    _HIRE_CUE_RE = re.compile(
+        r"\b(?:hire|hiring|recruit\w*|requisition|role|seat|candidate\w*|onboard\w*|"
+        r"agent|human|add (?:a|an|someone|somebody)|need (?:a|an|someone|somebody)|"
+        r"chahiye|rakhna|rakho)\b",
+        re.I)
+
+    @classmethod
+    def _greeting_or_self_intro(cls, message: str) -> bool:
+        """A hello, or the founder saying they are new, is not somebody joining.
+
+        Live miss: a brand-new owner's first message, "hi i am new here", read as a person
+        being added - the fast model saw "new" and "here" - and the welcome was the hire
+        question: human, native AI agent or paid external agent? Short, greeting-shaped
+        and with nothing about a role or a hire in it, the narrow call is not asked at all.
+        """
+        text = (message or "").strip()
+        if not text or len(text.split()) > 15:
+            return False
+        return bool(cls._INTRO_RE.search(text)) and not cls._HIRE_CUE_RE.search(text)
+
     def _settle_hire_fork(self, message: str, history: list[dict],
                           decision: "RouteDecision",
                           dept_names: list[str] | None = None) -> "RouteDecision":
@@ -2457,6 +2482,8 @@ class IntentRouter:
         if not self._looks_like_hiring(decision):
             return decision
         if self._creative_subject_not_hire(message):
+            return decision
+        if self._greeting_or_self_intro(message):
             return decision
         read = self._read_hire_track(message, history)
         if not read.get("is_hire"):
@@ -2605,7 +2632,10 @@ class IntentRouter:
                 f"THEIR LATEST MESSAGE:\n{message}\n\n"
                 "Is the latest message about ADDING SOMEONE to the company - a role to "
                 "fill, a seat on a team, capacity added? (Not work to be done, and not a "
-                "policy or admin question about people who already work there.)\n\n"
+                "policy or admin question about people who already work there. And not "
+                "the founder talking about THEMSELVES - a greeting, introducing "
+                "themselves, saying they are new here or new to the product is false: "
+                "nobody is being added.)\n\n"
                 "Read it as part of the conversation, not on its own. If the assistant "
                 "just asked something about a hire, a short or one-word reply is still "
                 "that hire - 'human', 'native AI agent', 'the second one', 'yes' - and "

@@ -202,3 +202,24 @@ def test_visual_concepts_about_hiring_are_not_a_requisition():
     out = r._settle_hire_fork(msg, [], chat)
     assert out is chat
     assert out.action != "ask_hire_track"
+
+
+# ── A hello is not a hire ────────────────────────────────────────────────────
+
+def test_new_owner_saying_hello_is_not_asked_which_kind_of_hire():
+    """Live: a brand-new owner's first message, "hi i am new here", was answered with
+    human / native AI agent / paid external agent."""
+    called = []
+    r = IntentRouter.__new__(IntentRouter)
+    r._read_hire_track = lambda m, h: called.append(1) or {"is_hire": True}
+    chat = RouteDecision(action="chat")
+
+    for msg in ("hi i am new here", "Hello!", "hey, I just signed up", "namaste main naya hoon"):
+        assert r._settle_hire_fork(msg, [], chat) is chat, msg
+    assert called == []
+
+
+def test_a_greeting_that_asks_for_someone_still_reaches_the_fork():
+    r = _router({"is_hire": True, "track": None, "quote": ""})
+    out = r._settle_hire_fork("hi, I need a designer on marketing", [], RouteDecision(action="chat"))
+    assert out.action == "ask_hire_track"
