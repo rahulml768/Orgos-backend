@@ -1236,9 +1236,12 @@ class MarketingDirector(EmployeeAgent):
         """
         from concurrent.futures import ThreadPoolExecutor, wait, TimeoutError as FuturesTimeout
 
-        # Wall clock per specialist. Image gen alone can take ~2 min; past ~3 min the
-        # chat proxy usually drops and the founder only ever sees "On it".
-        _SPECIALIST_TIMEOUT_S = 150
+        # Wall clock per specialist - a bound on a hung run, not a budget for real work.
+        # It was 150s, on the belief that the chat proxy drops past ~3 min; measured on
+        # Railway, a streamed run went 418s and completed. One researched 1,500-word
+        # article with its keyword pass measured 173s, so 150 timed out a single blog.
+        # Several articles never run here at all - see blog_series_service.
+        _SPECIALIST_TIMEOUT_S = 300
 
         def norm(r):
             return (r or "").strip().lower().replace("-", "_").replace(" ", "_")

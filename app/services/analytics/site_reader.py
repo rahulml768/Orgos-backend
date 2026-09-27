@@ -147,6 +147,9 @@ class _Page(HTMLParser):
             self._in, self._href = None, None
 
 
+_MAX_PAGE_BYTES = 8_000_000
+
+
 def read_site(url: str) -> dict:
     """The page's title, description, headings, same-site links and picture candidates."""
     u = (url or "").strip()
@@ -155,7 +158,9 @@ def read_site(url: str) -> dict:
     if not _public_http(u):
         return {"success": False, "error": "not a public http(s) website"}
     try:
-        r = _get_public(u, 1_500_000)
+        # Site builders ship big pages: a small Wix business site measured over 1.5 MB of
+        # HTML, and at that cap it read as "download is too large" - no facts at all.
+        r = _get_public(u, _MAX_PAGE_BYTES)
     except Exception as e:
         return {"success": False, "error": f"could not load {u} ({str(e)[:80]})"}
     if r.status_code >= 400:
@@ -163,7 +168,7 @@ def read_site(url: str) -> dict:
     final = str(r.url)
     page = _Page(final)
     try:
-        page.feed(r.text[:1_500_000])
+        page.feed(r.text[:_MAX_PAGE_BYTES])
     except Exception as e:
         log.debug(f"site_reader parse stopped early: {e}")
 

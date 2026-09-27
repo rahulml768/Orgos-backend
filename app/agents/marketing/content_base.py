@@ -907,13 +907,27 @@ class ContentBaseAgent(EmployeeAgent):
         pointed at another live site, our account profile / DaaS positioning is the wrong
         source of truth and must not contaminate the deliverable.
         """
+        return bool(self._foreign_site_url())
+
+    def _foreign_site_url(self) -> str:
+        """The other company's site this job is for, or "" when it is for us.
+
+        Read from the founder's own words as well as the brief. Alex restates the ask for
+        the specialist, and a restatement drops things: "write a blog for NCA Excavating
+        ... using the provided keywords" reached the writer with neither the site nor the
+        keywords, so the check found no foreign site and our own strategy was loaded into
+        a client's article. The job file keeps what the founder actually wrote."""
         try:
             from app.services.content.landing_page_target import extract_url_from_text
 
-            task_url = extract_url_from_text(getattr(self, "_task", "") or "")
-            return self._is_foreign_site(task_url) if task_url else False
+            job = getattr(self, "_job", None)
+            for text in (getattr(self, "_task", "") or "", getattr(job, "request", "") or ""):
+                url = extract_url_from_text(text)
+                if url and self._is_foreign_site(url):
+                    return url
         except Exception:
-            return False
+            pass
+        return ""
 
     def _research_handoff_from_task(self) -> str:
         """Morgan's findings (or any 'Input from research_analyst' block) from the
@@ -2282,12 +2296,65 @@ class ContentBaseAgent(EmployeeAgent):
         return dashes, (dashes / words * 1000) if words else 0.0
 
     @staticmethod
+    def _missing_keywords(text: str, keywords: list) -> list[str]:
+        """Keywords not in the text, compared the way a search engine would: case- and
+        hyphen-insensitive, so "tear-down" and "tear‑down" are one word."""
+        def norm(s: str) -> str:
+            s = (s or "").lower().replace("‑", "-").replace("‐", "-")
+            return re.sub(r"\s+", " ", s)
+        body = norm(text)
+        return [k for k in keywords if norm(str(k)).strip() and norm(str(k)).strip() not in body]
+
+    def _work_in_keywords(self, text: str, keywords: list) -> str:
+        """Add each missing keyword once, where it fits; leave everything else alone.
+
+        One pass, and only for what is missing. The result is kept only if it now holds
+        more of the keywords and has not lost length - a revision that drops a section to
+        fit a phrase in is worse than the phrase missing."""
+        missing = self._missing_keywords(text, keywords)
+        if not missing or len(text) < 400:
+            return text
+        try:
+            from app.agents.base import llm
+            resp = llm([
+                {"role": "system", "content":
+                    "You edit a finished article. Work each phrase below into it exactly as "
+                    "written, once, inside a sentence where it genuinely belongs - usually by "
+                    "adjusting a sentence that already talks about that thing. Change nothing "
+                    "else: same headings, same order, same facts, same length give or take a "
+                    "sentence. Never add a list of keywords or a new section for them. Return "
+                    "the whole article in markdown and nothing else."},
+                {"role": "user", "content":
+                    "PHRASES TO WORK IN:\n" + "\n".join(f"- {k}" for k in missing)
+                    + f"\n\nARTICLE:\n{text}"},
+            ], None, 0.3, max_tokens=7000)
+            revised = (resp.choices[0].message.content or "").strip()
+        except Exception as e:
+            log.warning(f"keyword pass skipped: {e}")
+            return text
+        revised = re.sub(r"^```(?:markdown)?\s*|\s*```$", "", revised).strip()
+        still = self._missing_keywords(revised, keywords)
+        if len(revised) < len(text) * 0.92 or len(still) >= len(missing):
+            log.info(f"keyword pass not kept ({len(still)} still missing, "
+                     f"{len(revised)} vs {len(text)} chars)")
+            return text
+        log.info(f"keyword pass: worked in {len(missing) - len(still)} of {len(missing)}")
+        return revised
+
+    @staticmethod
     def _strip_em_dashes(text: str) -> str:
         """Remove the em/en dash CHARACTER deterministically - it is the clearest AI tell.
         A numeric range keeps a hyphen (2020-2021); everywhere else the dash was standing
         in for a comma or a full stop, so that is what it becomes. Cleans up the doubled
         punctuation that a blind swap would leave behind."""
-        if not text or ("—" not in text and "–" not in text):
+        if not text:
+            return text
+        # Look-alike hyphens become the plain one. A model writes "tear‑down" with a
+        # NON-BREAKING hyphen (U+2011) - 33 of them in one article - and that is not the
+        # same text as the keyword "tear-down": search, copy-paste and every keyword check
+        # read it as a different word.
+        text = text.replace("‑", "-").replace("‐", "-").replace("­", "")
+        if "—" not in text and "–" not in text:
             return text
         # numeric range: 2020—2021, 10–20  -> hyphen
         text = re.sub(r"(?<=\d)\s*[—–]\s*(?=\d)", "-", text)
@@ -2295,6 +2362,10 @@ class ContentBaseAgent(EmployeeAgent):
         # the sentence around it: "point solutions, copy generators, SEO tools, each with
         # its own login" reads as one list that never ends.
         text = re.sub(r"\s*[—–]\s*([^—–.!?\n]*,[^—–.!?\n]*?)\s*[—–]\s*", r" (\1) ", text)
+        # A pair around a phrase with no comma in it is an aside - commas, not colons.
+        # Left to the single-dash rule below, "Each detail - from permits to budget -
+        # acts" became "Each detail: from permits to budget: acts".
+        text = re.sub(r"\s*[—–]\s*([^—–.!?\n,]{2,}?)\s*[—–]\s*", r", \1, ", text)
         # a dash already sitting next to sentence punctuation: drop it, keep the mark
         text = re.sub(r"\s*[—–]\s*([.,;:!?])", r"\1", text)
         text = re.sub(r"([.,;:!?])\s*[—–]\s*", r"\1 ", text)
@@ -2464,7 +2535,8 @@ class ContentBaseAgent(EmployeeAgent):
     # gate and the publish are separate: `_humanize_text` for anything, `_humanize_publish`
     # for prose that also deserves a document.
     def _humanize_text(self, full_text: str, *, destination: str = "blog",
-                       target_words: int | None = None, sources: str | None = None) -> dict | None:
+                       target_words: int | None = None, sources: str | None = None,
+                       keywords: list | None = None) -> dict | None:
         """The human-touch gate WITHOUT publishing anything.
 
         Runs: word-count enforcement -> grammar -> de-AI rewrite -> meaning guard ->
@@ -2507,6 +2579,14 @@ class ContentBaseAgent(EmployeeAgent):
             final, extra = self._expand_to_word_count(final, target_words)
             rounds += extra
             report["final"] = final
+
+        # Keywords the founder named, checked by counting rather than trusted to the
+        # brief. Asked for five secondary keywords, a draft used four; the missing one is
+        # worked in here, before the style and dash passes so its sentence is cleaned too.
+        if keywords:
+            final = self._work_in_keywords(final, keywords)
+            report["final"] = final
+        report["keywords_missing"] = self._missing_keywords(final, keywords or [])
 
         # Style gate AFTER the expansion, not before. Measured: a pass placed earlier
         # took dash density from 27 to 5, and the expander then wrote the piece back up
@@ -2719,7 +2799,8 @@ class ContentBaseAgent(EmployeeAgent):
         return posts
 
     def _humanize_publish(self, title: str, full_text: str, *, destination: str = "blog",
-                          target_words: int | None = None, sources: str | None = None) -> dict | None:
+                          target_words: int | None = None, sources: str | None = None,
+                          keywords: list | None = None) -> dict | None:
         """The gate, plus a published .md of the result. For prose deliverables (blog,
         landing page, case study, proposal) that the user should get as a document.
 
@@ -2727,7 +2808,8 @@ class ContentBaseAgent(EmployeeAgent):
         instead of inventing a plausible one.
         """
         report = self._humanize_text(
-            full_text, destination=destination, target_words=target_words, sources=sources)
+            full_text, destination=destination, target_words=target_words, sources=sources,
+            keywords=keywords)
         if report is None:
             return None
         self._keep(self._files.write_doc(

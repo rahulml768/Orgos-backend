@@ -227,8 +227,13 @@ class ContentWriter(ContentBaseAgent):
                 "Exports the structure as CSV/xlsx AND a humanised .md (passes a human-touch gate: "
                 "grammar fixed, de-AI'd, reads human-written - meaning unchanged).",
                 {
-                    "topic": {"type": "string"},
+                    "topic": {"type": "string",
+                              "description": "The founder's topic or headline, exactly as "
+                                             "they wrote it"},
                     "target_keyword": {"type": "string"},
+                    "secondary_keywords": {"type": "array", "items": {"type": "string"},
+                                           "description": "EVERY other keyword the founder "
+                                                          "listed, copied from their message"},
                     "audience": {"type": "string"},
                     "tone": {"type": "string", "description": "e.g. professional, conversational, bold"},
                     "word_count": {"type": "string", "description": "e.g. 800, 1200, 1500"},
@@ -588,6 +593,36 @@ class ContentWriter(ContentBaseAgent):
             {"type": "write_blog_post", "topic": topic, "agent": self.ROLE},
         )
 
+    def _client_site_brief(self) -> str:
+        """What the company this article is FOR says about itself, when it is not us.
+
+        Its own site, read now: name, what it offers, where it works. The article may say
+        about the client only what this holds - see the CLIENT rule in the brief. "" when
+        the job is for us, or the site cannot be read (then the writer says nothing about
+        the client's services rather than guessing them)."""
+        url = self._foreign_site_url() if hasattr(self, "_foreign_site_url") else ""
+        if not url:
+            return ""
+        try:
+            from app.services.analytics.site_reader import read_site
+            site = read_site(url)
+        except Exception as e:
+            log.info(f"client site not read: {e}")
+            return ""
+        if not site.get("success"):
+            return ""
+        heads = [str(h.get("text") if isinstance(h, dict) else h).strip()
+                 for h in (site.get("headings") or [])]
+        blocks = [str(b.get("text") if isinstance(b, dict) else b).strip()
+                  for b in (site.get("text_blocks") or [])]
+        body = " ".join(b for b in blocks if b)[:2600]
+        return ("CLIENT - the company this article is written for, from its own site "
+                f"({site.get('url')}). This is the only source for what it offers and where:\n"
+                f"Title: {site.get('title') or ''}\n"
+                f"Description: {site.get('description') or ''}\n"
+                f"Headings: {' | '.join(h for h in heads if h)[:900]}\n"
+                f"Page text: {body}")
+
     @staticmethod
     def _drop_repeated_title(md: str, title: str) -> str:
         """Remove a line that repeats the headline right under it.
@@ -638,6 +673,10 @@ class ContentWriter(ContentBaseAgent):
         if not topic:
             return self._err("write_blog_post", "topic required")
         kw = args.get("target_keyword") or topic
+        raw_secondary = args.get("secondary_keywords") or []
+        if isinstance(raw_secondary, str):
+            raw_secondary = re.split(r"[,;\n]", raw_secondary)
+        secondary = [str(k).strip() for k in raw_secondary if str(k).strip()][:12]
         audience = args.get("audience") or ""
         tone = args.get("tone") or "professional"
         # A teammate's target (Reese's length for this page) wins over the 1000-word default
@@ -658,6 +697,14 @@ class ContentWriter(ContentBaseAgent):
         # objection, a summary - every section, identically), and that template is what
         # reads like a bot. Evidence is what a writer turns into a specific sentence.
         evidence = request if supplied_only else self._search_web(f"{topic} {kw}", max_results=6)
+        # WRITTEN FOR A CLIENT, GROUNDED IN THE CLIENT. With nothing about the company the
+        # article was for, the closing pitch said NCA Excavating "handles permits, utility
+        # coordination, hazardous-material abatement, structural shoring, soil testing" -
+        # none of it on their site, and abatement is licensed work. Their own site is read
+        # and becomes the only source for what they offer and where.
+        client = self._client_site_brief()
+        if client:
+            evidence = f"{client}\n\n{evidence}".strip()
         if evidence:
             log.info(f"blog research: {len(evidence)} chars of evidence for '{topic[:60]}'")
         else:
@@ -696,8 +743,19 @@ class ContentWriter(ContentBaseAgent):
 
         data = self._llm_json_ctx(
             f"Write a full article about '{topic}', targeting keyword '{kw}'"
+            f"{self._opt_list('secondary keywords', secondary)}"
             f"{self._opt('audience', audience)}, tone: {tone}, "
             f"target length: ~{wc} words.\n{dest_brief}\n"
+            "KEYWORDS: the target keyword belongs in the H1, the opening paragraph, at least "
+            "one subheading and the close. Every secondary keyword appears at least once, "
+            "worked into a sentence where it genuinely fits - never listed or stuffed. A "
+            "keyword the founder named and the article leaves out is a brief not met.\n"
+            "THE TITLE: when the founder gave the topic as a headline, that headline is the "
+            "H1 exactly as they wrote it. Write the H1 once; no title line repeated under it.\n"
+            "A CLIENT'S ARTICLE: when a CLIENT block is above, everything said about that "
+            "company - what it offers, where it works, how - comes from that block alone. A "
+            "service it does not list is not one it offers; say nothing rather than add one. "
+            "Where it serves a named place, the article speaks to readers there.\n"
             "STRUCTURE:\n"
             "- Begin with the reader's specific problem or the article's useful point. "
             "Avoid generic scene-setting and invented anecdotes.\n"
@@ -761,7 +819,9 @@ class ContentWriter(ContentBaseAgent):
         # Heading count is only for reporting now - the writer owns the structure.
         sections = re.findall(r"^#{1,6}\s+\S", body, re.MULTILINE)
         report = self._humanize_publish(title, body, destination=destination,
-                                        target_words=self._target_words(wc))
+                                        target_words=self._target_words(wc),
+                                        keywords=[k for k in [kw, *secondary]
+                                                  if k and k != topic])
 
         # Surface the FULL article so the user reads it in chat (not just a summary).
         final_md = self._drop_repeated_title(report["final"] if report else body, title)
@@ -770,8 +830,11 @@ class ContentWriter(ContentBaseAgent):
         # every article - an artefact no human would leave in.
         _first = final_md.lstrip().split("\n", 1)[0].strip()
         _has_own_title = _first.startswith("#") or _first.rstrip(":") == title.strip()
-        self._primary_deliverable = (final_md if _has_own_title or paragraph_only
-                                     else f"# {title}\n\n{final_md}")
+        # Checked again after the H1 goes on: an article that opened with its title in BOLD
+        # rather than as a heading got "# Title" added above "**Title**" - twice again.
+        self._primary_deliverable = self._drop_repeated_title(
+            final_md if _has_own_title or paragraph_only else f"# {title}\n\n{final_md}",
+            title)
 
         self._auto_save(f"Blog post '{title}' ({destination}): {len(sections)} sections, "
                         f"keyword='{kw}', tone={tone}")
@@ -802,7 +865,10 @@ class ContentWriter(ContentBaseAgent):
                 "placeholders": report.get("placeholders"),
                 # The honest half - specific and free. Report THIS, not the score.
                 "craft": report.get("craft"),
+                "keywords_missing": report.get("keywords_missing") or [],
             }
+            if report.get("keywords_missing"):
+                result["keywords_missing"] = report["keywords_missing"]
             if report.get("unsourced_claims"):
                 result["unsourced_claims"] = report["unsourced_claims"]
             # MEASURED, not estimated - the agent must never invent a word count.
