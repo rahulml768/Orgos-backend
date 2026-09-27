@@ -1703,9 +1703,12 @@ class SocialMediaManager(ContentBaseAgent):
                 # integrations, payoff - because each was written as if it were the only
                 # one. A social manager decides what each post is FOR first.
                 f"Plan the set the way a social media manager would, before writing a "
-                f"word: give each post a different job - a sharp point of view, a concrete "
-                f"moment from how the product is actually used, a problem the reader "
-                f"recognises in their own week - and a different shape to match. How the "
+                f"word: give each post a different job - a sharp point of view, what the "
+                f"product actually does in one specific situation, a problem the reader "
+                f"recognises in their own week - and a different shape to match. A "
+                f"situation is told as the reader's own or as what the product does, never "
+                f"as a customer, founder or company that told us something - unless that "
+                f"story is in the context above, no such person exists. How the "
                 f"product works is explained in at most one of them; the others trust it. "
                 f"Open each with a line that earns the click before LinkedIn's 'see more'. "
                 f"The post that carries the image is the one whose idea is most visual.\n")

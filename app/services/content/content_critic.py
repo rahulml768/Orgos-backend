@@ -329,6 +329,11 @@ class ContentCritic:
         "line from an armchair. If they could, it is not earned. This is the most important "
         "of the four and the hardest to fake: passing it requires having done the work, not "
         "writing better.\n"
+        "   IT MUST BE OURS. A detail only counts as earned when WHAT WE CAN VOUCH FOR "
+        "contains it. \"A founder told me yesterday...\" or \"a mid-size company cut this to "
+        "10 days\" reads as lived experience and is the easiest thing to invent: if the "
+        "sources do not hold that person, that event or that number, it is not earned - it "
+        "is invented, and it goes in `invented` below instead.\n"
         "   Note: it does NOT have to mention the company by name. \"We shipped a scheduler "
         "and it sent the same email 48 times a day for 16 days\" is earned - somebody lived "
         "it. \"Companies that embrace AI will stay ahead\" is not - anybody could type it "
@@ -342,12 +347,18 @@ class ContentCritic:
         "the output' is.\n"
         "4. hook (quote + bool earns_attention): does the opening give a reason to read the "
         "next line, beyond announcing a topic?\n\n"
+        "5. invented (list of quotes): every span that presents as REAL something WHAT WE "
+        "CAN VOUCH FOR does not contain - a customer, a founder or a company and what "
+        "happened to them, something someone said, an event, a result, a number, a time "
+        "saved. A situation plainly offered as the reader's own or as a hypothetical "
+        "('if your Monday starts with...', 'imagine...') is not invented; a story told as "
+        "fact is. Empty list when there is none.\n\n"
         "Then: one_sentence_fix - the single most valuable thing that would make this worth "
         "reading. Name the missing INFORMATION, not a style change. 'Add a number' is weak; "
         "'say how long the migration actually took us' is useful.\n\n"
         "Return ONLY JSON: {\"earned_detail\": str, \"concrete_example\": str, "
         "\"disputable_claim\": str, \"hook\": str, \"hook_earns_attention\": bool, "
-        "\"one_sentence_fix\": str}"
+        "\"invented\": [str], \"one_sentence_fix\": str}"
     )
 
     def _judge(self, text: str, *, sources: str, company_name: str,
@@ -371,7 +382,9 @@ class ContentCritic:
                 grok_fast=True,
                 messages=[{"role": "system", "content": self._SYSTEM},
                           {"role": "user", "content": user}],
-                temperature=0.1, max_tokens=900,
+                # Room for a model that thinks aloud before the JSON: at 900 the answer was
+                # cut off mid-quote (finish_reason=length) and the post went unjudged.
+                temperature=0.1, max_tokens=1500,
             )
             raw = (resp.choices[0].message.content or "").strip()
         except Exception as e:
@@ -434,9 +447,28 @@ class ContentCritic:
         if signals["traceable_specifics"] == 0:
             findings.append("no number, name or date that traces back to our own sources")
 
+        fix = str(v.get("one_sentence_fix") or "").strip()
+        # INVENTED OUTRANKS EVERYTHING ELSE. `earned` is the heaviest dimension, and asked
+        # to earn it a writer with no customers on file wrote one - "a startup founder told
+        # me yesterday they spent 12 hours" - which scored as lived detail. A post that
+        # states as fact what we cannot vouch for is not publishable however well it reads,
+        # and the only fix is to take it out.
+        raw_inv = v.get("invented")
+        invented: list[str] = []
+        for q in (raw_inv if isinstance(raw_inv, list) else []):
+            q = str(q or "").strip().strip('"').strip()
+            if len(q) >= 12 and re.sub(r"\s+", " ", q[:60]).lower() in re.sub(r"\s+", " ", low):
+                invented.append(q[:160])
+        if invented:
+            score = min(score, PUBLISH_FLOOR - 1.5)
+            findings.insert(0, "states as fact what our sources do not contain: "
+                            + " | ".join(f'"{q}"' for q in invented[:3]))
+            fix = ("Remove every invented story, customer, person, event and number ("
+                   + "; ".join(f'"{q[:60]}"' for q in invented[:3])
+                   + "). Keep the point, told as the reader's own situation or from what "
+                   "the sources actually say.")
         return Critique(min(score, 10.0), signals=signals, findings=findings,
-                        dimensions=dims,
-                        fix=str(v.get("one_sentence_fix") or "").strip())
+                        dimensions=dims, fix=fix)
 
 
 def _loads(raw: str) -> dict | None:
