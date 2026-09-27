@@ -2538,22 +2538,48 @@ class ContentBaseAgent(EmployeeAgent):
         return "\n".join(lines)
 
     def _editor_general(self, text: str, sources: str, keywords, counts: dict) -> str:
+        """Grammar and bolted-on keyword sentences, paragraph by paragraph.
+
+        Handed the whole article, the editor let "Overlook these details can lead to
+        costly delays" through in two production runs - a sentence that does not parse,
+        in the opening paragraph. Numbered paragraphs are read one by one, the way the
+        claims list is, and only the paragraphs that need a fix come back.
+        """
+        paras = [p for p in re.split(r"\n\s*\n", text)
+                 if len(p.strip()) > 40 and not p.strip().startswith("#")][:40]
+        if not paras:
+            return text
         data = self._editor_json(
-            "You are the final copy editor. Return only the edits this piece needs for: "
-            "GRAMMAR (agreement, articles, a sentence that does not parse) and BOLTED-ON "
-            "(a sentence or clause that exists only to hold a keyword - merge it into its "
-            "neighbour). No edits for style you merely prefer, none to headings. Each "
-            "`find` is an exact span copied from the piece, long enough to be unique; "
-            "`replace` is its corrected text. Keep these phrases present: "
+            "You are the final copy editor. Read EACH numbered paragraph and correct only "
+            "real errors: GRAMMAR (a sentence without a proper subject or verb, agreement, "
+            "articles, a sentence that does not parse) and BOLTED-ON (a sentence or clause "
+            "that exists only to hold a keyword - merge it into its neighbour). Change the "
+            "fewest words; keep meaning, facts, markdown and length. Do not mark your "
+            "changes - no bold or italics added. No edits for style you merely prefer. "
+            "Keep these phrases present: "
             + ("; ".join(map(str, keywords or [])) or "none")
-            + ".\nReturn JSON: {\"edits\": [{\"find\": str, \"replace\": str}]} - an empty "
-            "list when the piece is clean.",
-            f"THE PIECE:\n{text}", max_tokens=3000)
-        for ed in data.get("edits") or []:
-            if not isinstance(ed, dict):
+            + ".\nReturn JSON: {\"fixes\": [{\"n\": int, \"paragraph\": str}]} - only for "
+            "paragraphs you changed, each returned whole; empty when all are clean.",
+            "\n\n".join(f"[{n}] {p.strip()}" for n, p in enumerate(paras, 1)),
+            max_tokens=4000)
+        for fx in data.get("fixes") or []:
+            if not isinstance(fx, dict):
                 continue
-            new = self._apply_edit(text, str(ed.get("find") or ""),
-                                   str(ed.get("replace") or ""), keywords)
+            try:
+                old = paras[int(fx.get("n")) - 1].strip()
+            except (TypeError, ValueError, IndexError):
+                continue
+            new_p = str(fx.get("paragraph") or "").strip()
+            # Asked to fix "Overlook these details", it returned "**Overlooking** these
+            # details" - the correction marked like a tracked change. Emphasis a paragraph
+            # did not have before the fix is not part of the fix.
+            if "**" not in old and "**" in new_p:
+                new_p = new_p.replace("**", "")
+            # A fix, not a rewrite: a paragraph that grows or shrinks by more than a
+            # quarter was rewritten, and that is not this pass's job.
+            if not new_p or new_p == old or not (0.75 <= len(new_p) / max(1, len(old)) <= 1.25):
+                continue
+            new = self._apply_edit(text, old, new_p, keywords)
             if new is not None:
                 text, counts["grammar"] = new, counts["grammar"] + 1
         return text
