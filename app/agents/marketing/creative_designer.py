@@ -267,7 +267,7 @@ class CreativeDesigner(ContentBaseAgent):
                 "file yet",
                 ("design_creative", "capture_site",
                  "generate_branded_graphic", "capture_brand_from_site",
-                 "find_existing_assets"),
+                 "generate_scene_image", "find_existing_assets"),
             ),
             "GRAPHIC": (
                 "a still image for a specific placement - a social graphic, a blog header, "
@@ -279,8 +279,12 @@ class CreativeDesigner(ContentBaseAgent):
                 # graphic and only the word "our" carries the brand. Rather than tune the
                 # wording until one run agrees, the branded tool is reachable from both, so
                 # the guard that redirects unbranded calls has somewhere to send them.
+                # generate_scene_image in both: a picture with no words is a graphic,
+                # and "our LinkedIn image, no text" opens BRAND. Listed in neither, it was
+                # scoped out of every run - Jordan never saw it and described an image
+                # at a path that did not exist, twice.
                 ("design_carousel", "generate_branded_graphic",
-                 "design_creative", "capture_site",
+                 "design_creative", "capture_site", "generate_scene_image",
                  "find_existing_assets"),
             ),
             "VIDEO": (

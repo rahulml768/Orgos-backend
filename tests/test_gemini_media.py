@@ -217,3 +217,22 @@ def test_a_failed_qa_still_shows_the_picture():
     j, calls = _jordan(qa_pass=False)
     result, _ = j._generate_scene_image({"scene": "a calm office"})
     assert j._generated_assets and result["qa_pass"] is False
+
+
+def test_every_jordan_tool_is_reachable_through_some_family():
+    """generate_scene_image was added to the tool list and to no family, so the scoper
+    removed it from every run and Jordan never saw it."""
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    j = CreativeDesigner.__new__(CreativeDesigner)
+    in_a_family = {t for _, tools in j._capability_families().values() for t in tools}
+    names = {t["function"]["name"] for t in j._extra_tools()}
+    assert names - in_a_family == set()
+
+
+def test_scene_image_survives_scoping_for_the_live_request():
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    j = CreativeDesigner.__new__(CreativeDesigner)
+    for fam in ("BRAND", "GRAPHIC"):
+        j._open_families = {fam}
+        scoped = j._scope_tools(j._extra_tools(), "one LinkedIn image, no text")
+        assert "generate_scene_image" in {t["function"]["name"] for t in scoped}, fam
