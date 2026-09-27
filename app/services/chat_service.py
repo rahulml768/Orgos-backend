@@ -495,6 +495,9 @@ class ChatService:
     def create_session(self, company_id: str) -> dict:
         return self._sessions.create_session(company_id)
 
+    def set_pinned(self, session_id: str, company_id: str, pinned: bool) -> dict | None:
+        return self._sessions.set_pinned(session_id, company_id, pinned)
+
     def get_session_messages(self, session_id: str, company_id: str) -> list:
         if not self._sessions.belongs_to_company(session_id, company_id):
             return []

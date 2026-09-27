@@ -70,3 +70,7 @@ class WorkflowPlanApproveRequest(BaseModel):
     session_id: Optional[str] = None
     department_id: str
     plan: dict
+
+
+class PinSessionRequest(BaseModel):
+    pinned: bool

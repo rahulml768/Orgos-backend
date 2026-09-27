@@ -6,7 +6,7 @@ from app.schemas.chat_schema import (
     SendMessageRequest, SaveMemoryRequest, ExecuteActionRequest,
     ResumeAfterConnectRequest, WorkflowIntakeSubmitRequest, HireTermsIntakeSubmitRequest,
     HiringProcessIntakeSubmitRequest, WorkflowPlanApproveRequest,
-    MessageFeedbackRequest,
+    MessageFeedbackRequest, PinSessionRequest,
 )
 from app.core.container import container
 from app.core.dependencies import get_current_user_with_session, require_alex_chat
@@ -100,6 +100,20 @@ def create_session(
     company_id = auth["session"]["active_company_id"]
     session = container.chat.create_session(company_id)
     return success(data=session, status_code=201)
+
+
+@router.patch("/sessions/{session_id}/pin")
+def pin_session(
+    body: PinSessionRequest,
+    session_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_alex_chat),
+):
+    company_id = auth["session"]["active_company_id"]
+    row = container.chat.set_pinned(session_id, company_id, body.pinned)
+    if row is None:
+        return error("Chat not found", status_code=404)
+    return success(data={"id": session_id, "pinned_at": row.get("pinned_at")})
 
 
 @router.get("/sessions/{session_id}/messages")

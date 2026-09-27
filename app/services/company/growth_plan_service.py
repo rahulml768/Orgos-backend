@@ -74,7 +74,7 @@ def open_plan_thread(company_id: str) -> str | None:
         existing = sessions.find_by_external_ref(company_id, _REF)
         if existing:
             return existing.get("id")
-        session = sessions.create_session(company_id, title=_TITLE, external_ref=_REF)
+        session = sessions.create_session(company_id, title=_TITLE, external_ref=_REF, pinned=True)
         _messages().add(session["id"], "assistant", _PENDING_TEXT,
                         metadata={"proactive": True, "growth_plan_pending": True})
         return session.get("id")

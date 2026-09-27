@@ -1091,35 +1091,50 @@ class CreativeDesigner(ContentBaseAgent):
         if platform not in _PLATFORM_DIMS:
             platform = "linkedin" if "linkedin" in platform else "general"
         _, ratio = _PLATFORM_DIMS[platform]
-        style = (args.get("style") or "").strip() or "general"
+        asked_style = (args.get("style") or "").strip() or "general"
         palette = self._brand_palette()
-        prompt = scene
-        if palette:
-            prompt += (" Lean on this brand's own colours: " + ", ".join(palette[:3]) + ".")
-        # NO ROBOTS. Asked for "founders delegating work to AI employees", the model drew
-        # a woman at a desk beside a chrome humanoid robot - the stock picture of AI that
-        # every company in the category already posts, and nothing to do with how we show
-        # our own AI employees. The work is shown by what it produces.
-        prompt += (" Never depict AI as a robot, android, humanoid machine, hologram, "
-                   "glowing brain or circuitry. Show AI's part through its effect: work "
-                   "visibly organised and moving, a calm person with time back, real "
-                   "results on a screen seen at an angle so nothing on it is legible.")
-        out = self._assets.generate_image(
-            self.company_id,
-            prompt=prompt, platform=platform, style=style, aspect_ratio=ratio,
-            agent_role=self.ROLE, department_id=self._dept_id,
-            tags=["scene", platform],
-            text_in_image=None,      # the prompt then says: no text of any kind
-        )
-        if not out.get("success"):
-            return self._err(
-                "generate_scene_image",
-                "Image generation failed. Quote this to the founder exactly, provider by "
-                "provider - it names what to fix: " + str(out.get("error"))[:600])
-        self._fit_to_platform(out.get("file_path") or "", platform)
-        qa = self._inspect_design(
-            out.get("asset_id") or "", file_path=out.get("file_path") or "",
-            intended_platform=platform, text_free=True)
+        # ONE SECOND LOOK, WITH THE CRITIC'S WORDS. QA already names what is wrong with a
+        # render ("generic AI tropes; floating glowing graphics") and that verdict used to
+        # be the end of it - the founder got the rejected picture and an offer to redo it.
+        # The critique is exactly the brief a redo needs, so it goes back to the art
+        # director once. Once: a second rejection is a judgement call for the founder.
+        rejected = ""
+        for attempt in range(2):
+            directed = self._art_direct_scene(scene, platform, rejected=rejected)
+            prompt = directed.get("image_prompt") or scene
+            style = asked_style if asked_style != "general" else (directed.get("style")
+                                                                  or "general")
+            if palette:
+                prompt += (" Lean on this brand's own colours: " + ", ".join(palette[:3]) + ".")
+            # NO ROBOTS. Asked for "founders delegating work to AI employees", the model
+            # drew a woman at a desk beside a chrome humanoid robot - the stock picture of
+            # AI that every company in the category already posts, and nothing to do with
+            # how we show our own AI employees. The work is shown by what it produces.
+            prompt += (" Never depict AI as a robot, android, humanoid machine, hologram, "
+                       "glowing brain or circuitry. Show AI's part through its effect: work "
+                       "visibly organised and moving, a calm person with time back, real "
+                       "results on a screen seen at an angle so nothing on it is legible.")
+            out = self._assets.generate_image(
+                self.company_id,
+                prompt=prompt, platform=platform, style=style, aspect_ratio=ratio,
+                agent_role=self.ROLE, department_id=self._dept_id,
+                tags=["scene", platform],
+                text_in_image=None,      # the prompt then says: no text of any kind
+            )
+            if not out.get("success"):
+                return self._err(
+                    "generate_scene_image",
+                    "Image generation failed. Quote this to the founder exactly, provider "
+                    "by provider - it names what to fix: " + str(out.get("error"))[:600])
+            self._fit_to_platform(out.get("file_path") or "", platform)
+            qa = self._inspect_design(
+                out.get("asset_id") or "", file_path=out.get("file_path") or "",
+                intended_platform=platform, text_free=True)
+            if qa.get("pass") or not directed or attempt:
+                break
+            rejected = str(qa.get("vision_review") or "").strip()[:400]
+            if not rejected:
+                break
         # SHOWN EITHER WAY. Recorded only on a QA pass, a failed check left the founder
         # with nothing on screen, and Jordan filled the gap by describing an image at a
         # path that did not exist. The picture goes up; the QA verdict goes beside it.
@@ -1135,11 +1150,12 @@ class CreativeDesigner(ContentBaseAgent):
         return (
             {"success": True, "asset_id": out.get("asset_id"),
              "file_path": out.get("file_path"), "platform": platform,
+             "concept": directed.get("concept") or "",
              "qa_pass": qa.get("pass"),
              "qa_issues": qa.get("vision_review") if not qa.get("pass") else "",
              "instruction": (
                  "The image is generated and stored, with no text on it. Say in one line "
-                 "what it shows. "
+                 "what it shows and, if a concept is given, the idea behind it. "
                  + ("QA passed; it can go with the post. " if qa.get("pass") else
                     "QA flagged it; show it, name the issue in one line, and offer to "
                     "redo it. Do NOT generate another one unless the founder asks. ")
@@ -1148,6 +1164,86 @@ class CreativeDesigner(ContentBaseAgent):
             {"type": "scene_image",
              "asset_id": out.get("asset_id") if qa.get("pass") else None,
              "qa_pass": qa.get("pass"), "agent": self.ROLE})
+
+    #: Styles _build_image_prompt knows how to describe; anything else is dropped.
+    _SCENE_STYLES = ("photo-realistic", "illustrated", "3d-render", "flat-vector", "minimal",
+                     "bold", "dark", "gradient", "playful", "corporate")
+
+    def _art_direct_scene(self, scene: str, platform: str, *, rejected: str = "") -> dict:
+        """Turn a topic into a picture only THIS company could post.
+
+        The scene Jordan wrote went to the image model as-is, with three hex codes on the
+        end. Asked for "why founders should delegate to AI employees" it drew a man in a
+        blazer at a monitor of glowing dashboards - the first picture anyone in the
+        category reaches for, fit for any competitor's feed, and saying nothing that the
+        company itself says. The strategy, the site's own sentences and the imagery
+        direction were all on file; none of it reached the picture. This step is where
+        they do. Never raises: with no answer, the scene goes through as written.
+        """
+        try:
+            self._emit_orch(event="activity",
+                            message=f"{self.node.get('name') or 'Jordan'} (creative designer): "
+                                    "art-directing the image")
+        except Exception:
+            pass
+        # The brand's own forms for its own ideas, derived once from the site and kept in
+        # the identity. Read whole from the identity: through memory recall they arrive
+        # clipped to a snippet, which is how the art director never saw them.
+        vocab_block = ""
+        try:
+            vocab = (self._load_brand_identity() or {}).get("visual_vocabulary") or []
+            lines = [f"- {v.get('idea')}: {v.get('form')}" for v in vocab
+                     if isinstance(v, dict) and v.get("idea") and v.get("form")]
+            if lines:
+                vocab_block = ("THIS BRAND'S VISUAL VOCABULARY - the forms it has chosen for "
+                               "its own ideas. When the request touches one of these ideas, "
+                               "build the picture from its form:\n" + "\n".join(lines[:10])
+                               + "\n\n")
+        except Exception:
+            pass
+        redo = (f"A FIRST RENDER WAS REJECTED BY REVIEW: {rejected}\nDo not make a variant "
+                "of it. Take a different idea that avoids what the reviewer named.\n\n"
+                if rejected else "")
+        try:
+            data = self._llm_json_ctx(
+                "You are the art director for this company. Below is a request for an image "
+                "with no text in it. Decide what the picture shows.\n\n"
+                f"REQUEST: {scene}\nPLACEMENT: {platform} feed\n\n"
+                + vocab_block + redo +
+                "Principles:\n"
+                "- The request is usually a topic, not a picture. Find the image that makes "
+                "THIS company's point of view on that topic visible - what it claims, in the "
+                "strategy and its own sentences above, that others in its category do not.\n"
+                "- Ownership test: if a competitor posted this image, would it fit their feed "
+                "just as well? Then it is stock. Rework it until the answer is no.\n"
+                "- The first depiction anyone would reach for is the one every feed already "
+                "has. Prefer an idea - a visual metaphor, a telling moment, a contrast - over "
+                "a literal illustration of the topic.\n"
+                "- One subject, one idea, readable at thumbnail size while scrolling.\n"
+                "- The brand's imagery direction and palette are the visual language: mood, "
+                "light, materials, style - not a tint laid over a generic scene.\n"
+                "- Nothing that pretends to be the real product: no invented screens, "
+                "dashboards or UI passed off as theirs. No words, letters, numbers or logos.\n"
+                "- If the request already describes the picture exactly, keep its subject and "
+                "only direct how it is shot.\n\n"
+                "Return JSON: {\"concept\": \"the idea in one plain sentence\", "
+                "\"image_prompt\": \"what the image model should draw: subject, setting, "
+                "composition, lighting, style - 60 to 110 words\", "
+                f"\"style\": \"one of {', '.join(self._SCENE_STYLES)}\"}}",
+                recall_query=f"brand positioning visual identity {scene[:60]}",
+                max_tokens=700,
+                critique_copy=False,
+            ) or {}
+        except Exception as e:
+            log.info(f"art direction skipped: {e}")
+            return {}
+        prompt = str(data.get("image_prompt") or "").strip()
+        if len(prompt) < 40:
+            return {}
+        style = str(data.get("style") or "").strip().lower()
+        return {"image_prompt": prompt[:1200],
+                "concept": str(data.get("concept") or "").strip()[:240],
+                "style": style if style in self._SCENE_STYLES else ""}
 
     @staticmethod
     def _fit_to_platform(file_path: str, platform: str) -> None:

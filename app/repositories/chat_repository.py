@@ -1,7 +1,12 @@
 from datetime import datetime, timezone, timedelta
 
+from app.core.logger import get_logger
 from app.db.base_repository import BaseRepository
 from app.db.client import supabase
+
+log = get_logger(__name__)
+
+_LIST_COLUMNS = "id, title, created_at, updated_at, employee_id, department_id, session_kind"
 
 
 class ChatSessionRepository(BaseRepository):
@@ -10,21 +15,42 @@ class ChatSessionRepository(BaseRepository):
         super().__init__("chat_sessions")
 
     def get_by_company(self, company_id: str, *, limit: int = 20, offset: int = 0) -> tuple[list, int]:
-        """Paged, most-recently-active first. Returns (rows, total_count) so the
-        sidebar can show a 'load more' affordance instead of fetching everything
-        (some workspaces have hundreds of chats) up front."""
+        """Paged: pinned first, then most-recently-active. Returns (rows, total_count) so
+        the sidebar can show a 'load more' affordance instead of fetching everything
+        (some workspaces have hundreds of chats) up front.
+
+        Pinned chats ride the same ordered query rather than a second fetch, so paging
+        stays one consistent list - a pinned chat can never appear on two pages or none."""
+        def _page(columns: str, pinned_first: bool):
+            q = (self._db.table(self._table)
+                 .select(columns, count="exact")
+                 .eq("company_id", company_id))
+            if pinned_first:
+                q = q.order("pinned_at", desc=True, nullsfirst=False)
+            return (q.order("updated_at", desc=True)
+                    .range(offset, offset + limit - 1)
+                    .execute())
+        try:
+            result = _page(_LIST_COLUMNS + ", pinned_at", True)
+        except Exception as e:
+            # Migration 120 not applied yet: the sidebar must still load, just unpinned.
+            if "pinned_at" not in str(e):
+                raise
+            log.warning("chat_sessions.pinned_at missing - run migration 120")
+            result = _page(_LIST_COLUMNS, False)
+        return result.data or [], result.count or 0
+
+    def set_pinned(self, session_id: str, company_id: str, pinned: bool) -> dict | None:
+        """Pin or unpin one of this company's chats. Does not touch updated_at: pinning is
+        filing, not activity, and must not reorder the chat among the unpinned ones."""
         result = (
             self._db.table(self._table)
-            .select(
-                "id, title, created_at, updated_at, employee_id, department_id, session_kind",
-                count="exact",
-            )
+            .update({"pinned_at": datetime.now(timezone.utc).isoformat() if pinned else None})
+            .eq("id", session_id)
             .eq("company_id", company_id)
-            .order("updated_at", desc=True)
-            .range(offset, offset + limit - 1)
             .execute()
         )
-        return result.data or [], result.count or 0
+        return result.data[0] if result.data else None
 
     def awaiting_reply(self, session_ids: list[str]) -> set[str]:
         """Of these sessions, the ones whose LAST message is Alex speaking unprompted.
@@ -131,6 +157,7 @@ class ChatSessionRepository(BaseRepository):
         department_id: str | None = None,
         session_kind: str = "alex",
         external_ref: str | None = None,
+        pinned: bool = False,
     ) -> dict:
         record = {
             "company_id": company_id,
@@ -143,7 +170,16 @@ class ChatSessionRepository(BaseRepository):
             record["department_id"] = department_id
         if external_ref:
             record["external_ref"] = external_ref
-        result = self._db.table(self._table).insert(record).execute()
+        if pinned:
+            record["pinned_at"] = datetime.now(timezone.utc).isoformat()
+        try:
+            result = self._db.table(self._table).insert(record).execute()
+        except Exception as e:
+            # Pinning is a nicety; a missing column (migration 120) must not lose the chat.
+            if not (pinned and "pinned_at" in str(e)):
+                raise
+            record.pop("pinned_at")
+            result = self._db.table(self._table).insert(record).execute()
         return result.data[0]
 
     def update_title(self, session_id: str, title: str) -> None:
