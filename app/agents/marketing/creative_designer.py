@@ -1396,7 +1396,9 @@ class CreativeDesigner(ContentBaseAgent):
             # THE STRATEGY THE WRITERS ALREADY HAVE. Jordan's own prompt carries it and
             # the Director's did not, so the picture could be right about the product and
             # silent about why the company exists.
-            stands_for=self._stands_for(),
+            stands_for="\n\n".join(filter(None, (
+                self._stands_for(), self._product_understanding_block(),
+                self.social_channel_brief([args.get("platform") or "linkedin"])))),
             site_url=site,
             platform=(args.get("platform") or "").strip(),
             request=(args.get("request") or getattr(self, "_task", "") or "").strip(),
@@ -1791,6 +1793,7 @@ class CreativeDesigner(ContentBaseAgent):
         the words are the exact words, and the arrangement belongs to the direction. A model
         is asked for a photograph or for nothing at all.
         """
+        args = {**args, "platform": self.canonical_social_platform(args.get("platform") or "linkedin")}
         headline = (args.get("headline") or "").strip()
         if not headline:
             return self._err("design_creative", "give me the exact headline")
@@ -1845,7 +1848,7 @@ class CreativeDesigner(ContentBaseAgent):
                     self, headline=headline,
                     content=(args.get("content") or "").strip() or headline,
                     platform=(args.get("platform") or "linkedin").strip(),
-                    request=(args.get("request") or "").strip())
+                    request=(args.get("request") or getattr(self, "_task", "") or "").strip())
             except Exception as e:
                 log.warning(f"designed canvas failed, using the composer: {e}")
                 canvas = {}

@@ -206,6 +206,7 @@ def _quinn_generate_tweet(quinn: Any, topic: str, platform: str) -> str | None:
     Returns the generated text, or None on failure.
     """
     try:
+        from app.services.content.social_channel_strategy import channel_brief
         # Quinn's _llm_json_ctx gives us structured output
         length = {
             "twitter": "200-280 chars",
@@ -219,6 +220,7 @@ def _quinn_generate_tweet(quinn: Any, topic: str, platform: str) -> str | None:
             f"Platform: {platform}. "
             f"Rules: no hashtags, {length}, "
             f"use the brand voice on file. "
+            + channel_brief([platform]) + "\n"
             f"Return JSON: {{\"post_copy\": \"<the text>\"}}"
         )
         result = quinn._llm_json_ctx(instruction)
@@ -233,47 +235,25 @@ def _quinn_generate_tweet(quinn: Any, topic: str, platform: str) -> str | None:
         return None
 
 
-def _quinn_generate_reply(quinn: Any, tweet_text: str, platform: str) -> str | None:
-    """
-    Ask Quinn to generate a smart reply to a monitored tweet/post.
-    """
-    try:
-        instruction = (
-            f"Someone posted on {platform}: \"{tweet_text[:300]}\"\n\n"
-            f"Write ONE thoughtful reply in our brand voice. "
-            f"Rules: short and specific to {platform} (100-200 chars on Twitter/TikTok, "
-            f"2-4 sentences on LinkedIn/Instagram/Facebook), "
-            f"NOT promotional, adds genuine value to the conversation. "
-            f"Return JSON: {{\"reply_text\": \"<the reply>\"}}"
-        )
-        result = quinn._llm_json_ctx(instruction)
-        if isinstance(result, dict) and result.get("reply_text"):
-            return result["reply_text"].strip()
-        if isinstance(result, str) and len(result) > 10:
-            return result.strip()
-        return None
-    except Exception as exc:
-        log.error("_quinn_generate_reply error: %s", exc)
-        return None
-
-
-def _quinn_get_trending_topic(quinn: Any) -> str:
+def _quinn_get_trending_topic(quinn: Any) -> str | None:
     """
     Ask Quinn what to post about today based on company context and trends.
-    Falls back to a generic prompt if Quinn can't determine it.
+    No unrelated fallback topic when product context cannot support a choice.
     """
     try:
         instruction = (
             "What is ONE high-value topic for us to post about today on social media? "
-            "Base it on: our product, current industry trends, and what our target audience cares about. "
+            "Base it on our evidenced product, buyer problem and target audience. "
+            "Only call something a current trend if current research is in context. "
+            "Return an empty topic if there is not enough product evidence. "
             "Return JSON: {\"topic\": \"<topic in 5-15 words>\", \"angle\": \"<why this resonates>\"}"
         )
         result = quinn._llm_json_ctx(instruction)
-        if isinstance(result, dict) and result.get("topic"):
-            return result["topic"]
+        if isinstance(result, dict) and isinstance(result.get("topic"), str):
+            return result["topic"].strip() or None
     except Exception:
         pass
-    return "how AI is changing the way teams work"
+    return None
 
 
 def _platform_of(value: str | None) -> str:
@@ -363,6 +343,10 @@ def _run_scheduled_post(company_id: str, platform: str, draft_mode: bool) -> Non
         return
 
     topic = _quinn_get_trending_topic(quinn)
+    if not topic:
+        log_worker_action(company_id, "scheduled_post", platform, "schedule",
+                          "", "failed", error_msg="No grounded product topic available")
+        return
     log.info("[%s] Topic for %s post: %s", company_id[:8], platform, topic)
 
     post_copy = _quinn_generate_tweet(quinn, topic, platform)
@@ -376,11 +360,17 @@ def _run_scheduled_post(company_id: str, platform: str, draft_mode: bool) -> Non
              company_id[:8], platform, len(post_copy), post_copy)
 
     try:
-        quinn._execute_extra("schedule_social_post", {
+        output = quinn._execute_extra("schedule_social_post", {
             "platform": platform,
             "post_copy": post_copy,
             "scheduled_at": datetime.now(timezone.utc).isoformat(),
         })
+        result = output[0] if isinstance(output, tuple) and output else output
+        if not isinstance(result, dict) or result.get("success") is not True:
+            reason = result.get("error") if isinstance(result, dict) else "Invalid scheduling result"
+            log_worker_action(company_id, "scheduled_post", platform, "schedule",
+                              post_copy, "failed", error_msg=str(reason or "Scheduling failed")[:300])
+            return
         log_worker_action(company_id, "scheduled_post", platform, "schedule",
                           post_copy, "draft")
         log.info("[%s] Draft queued for founder approval (%s, draft_mode=%s)",
@@ -449,27 +439,35 @@ def _run_monitor_reply(company_id: str, target: dict, item: dict) -> None:
                           monitor_target_id=target_id)
         return
 
-    reply_text = _quinn_generate_reply(quinn, post_text or f"new post from {who}", platform)
-    if not reply_text:
+    if not post_text.strip():
         log_worker_action(company_id, "monitor_reply", platform, "monitor",
                           f"[replying to {who}]", "failed",
-                          error_msg="Quinn returned empty reply",
+                          error_msg="No post text available to draft a specific reply",
                           monitor_target_id=target_id)
         return
 
     try:
-        quinn._execute_extra("community_reply", {
-            "message": post_text or f"new post from {who}",
+        output = quinn._execute_extra("community_reply", {
+            "message": post_text,
             "platform": platform,
             "context": f"Reply to {who} on {platform} post {post_id}",
         })
+        result = output[0] if isinstance(output, tuple) and output else output
+        reply_text = result.get("reply") if isinstance(result, dict) else None
+        if (not isinstance(result, dict) or result.get("success") is not True
+                or not isinstance(reply_text, str) or not reply_text.strip()):
+            reason = result.get("error") if isinstance(result, dict) else "Invalid reply result"
+            log_worker_action(company_id, "monitor_reply", platform, "monitor",
+                              "", "failed", error_msg=str(reason or "Quinn returned empty reply")[:300],
+                              monitor_target_id=target_id)
+            return
         log_worker_action(company_id, "monitor_reply", platform, "monitor",
                           reply_text, "draft", monitor_target_id=target_id,
                           post_id=post_id or None)
         log.info("[%s] Monitor reply drafted for %s on %s", company_id[:8], who, platform)
     except Exception as exc:
         log_worker_action(company_id, "monitor_reply", platform, "monitor",
-                          reply_text, "failed",
+                          "", "failed",
                           error_msg=str(exc)[:300],
                           monitor_target_id=target_id)
 

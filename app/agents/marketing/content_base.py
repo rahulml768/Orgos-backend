@@ -1125,13 +1125,8 @@ class ContentBaseAgent(EmployeeAgent):
 
     @staticmethod
     def canonical_social_platform(value: str) -> str:
-        raw = str(value or "").strip().lower().replace("_", " ")
-        aliases = {
-            "x": "twitter", "x/twitter": "twitter", "twitter/x": "twitter",
-            "tweet": "twitter", "tweets": "twitter", "insta": "instagram",
-            "ig": "instagram", "linkdin": "linkedin", "fb": "facebook",
-        }
-        return aliases.get(raw, raw)
+        from app.services.content.social_channel_strategy import canonical_platform
+        return canonical_platform(value)
 
     def ensure_social_platforms(
         self, posts: list, requested: list[str], *, topic: str = "",
@@ -1141,7 +1136,8 @@ class ContentBaseAgent(EmployeeAgent):
         A combined Twitter + LinkedIn request repeatedly returned LinkedIn only.
         Re-ask only for missing channels, then merge; never regenerate good posts.
         """
-        out = [p for p in (posts or []) if isinstance(p, dict)]
+        out = [p for p in (posts or []) if isinstance(p, dict)
+               and isinstance(p.get("copy"), str) and p["copy"].strip()]
         wanted: list[str] = []
         for platform in requested or []:
             canonical = self.canonical_social_platform(platform)
@@ -1149,7 +1145,7 @@ class ContentBaseAgent(EmployeeAgent):
                 wanted.append(canonical)
         present = {
             self.canonical_social_platform(p.get("platform"))
-            for p in out
+            for p in out if str(p.get("copy") or "").strip()
         }
         missing = [p for p in wanted if p not in present]
         if not missing:
@@ -1161,6 +1157,7 @@ class ContentBaseAgent(EmployeeAgent):
                 "Write exactly ONE complete post for EACH missing platform. Do not "
                 "return any platform already present. Twitter means X. No markdown "
                 "emphasis, no invented URL, no decorative launch emoji.\n"
+                + self.social_channel_brief(missing) + "\n"
                 'Return JSON: {"posts": [{"platform": str, "copy": str, '
                 '"hashtags": str, "cta": str, "format": str}]}',
                 recall_query=f"social posts {topic}",
@@ -1169,15 +1166,56 @@ class ContentBaseAgent(EmployeeAgent):
         except Exception as e:
             log.warning(f"missing social platform retry failed: {e}")
             return out
-        for post in retry.get("posts") or []:
+        retry_posts = retry.get("posts") if isinstance(retry, dict) else None
+        for post in retry_posts if isinstance(retry_posts, list) else []:
             if not isinstance(post, dict):
                 continue
             platform = self.canonical_social_platform(post.get("platform"))
-            if platform in missing:
+            if platform in missing and isinstance(post.get("copy"), str) and post["copy"].strip():
                 fixed = dict(post)
                 fixed["platform"] = "Twitter" if platform == "twitter" else platform.title()
                 out.append(fixed)
                 missing.remove(platform)
+        return out
+
+    @staticmethod
+    def social_channel_brief(platforms=None) -> str:
+        from app.services.content.social_channel_strategy import channel_brief
+        return channel_brief(platforms)
+
+    def differentiate_social_posts(self, posts: list, *, topic: str = "") -> list:
+        import json
+        from app.services.content.social_channel_strategy import duplicate_channel_posts
+        indices = duplicate_channel_posts(posts)
+        if not indices:
+            return posts
+        targets = [{"index": i, "platform": posts[i].get("platform"),
+                    "copy": posts[i].get("copy")} for i in indices]
+        try:
+            rewritten = self._llm_json_ctx(
+                "These captions repeat another channel's copy. Rewrite only these indices "
+                "with a different relevant angle, opening and structure; keep verified "
+                "product facts. Changing hashtags alone is insufficient.\n"
+                + self.social_channel_brief([p["platform"] for p in targets])
+                + '\nReturn JSON: {"posts": [{"index": int, "copy": str, "hashtags": str, "cta": str}]}',
+                evidence=json.dumps(targets, ensure_ascii=False),
+                recall_query=f"social posts {topic}", max_tokens=2200, critique_copy=False)
+        except Exception as exc:
+            log.warning(f"channel rewrite unavailable: {exc}")
+            return posts
+        out = [dict(p) for p in posts]
+        seen = set()
+        rewrites = rewritten.get("posts") if isinstance(rewritten, dict) else None
+        for row in rewrites if isinstance(rewrites, list) else []:
+            if not isinstance(row, dict):
+                continue
+            index = row.get("index")
+            if (type(index) is not int or index not in indices or index in seen
+                    or not isinstance(row.get("copy"), str) or not row["copy"].strip()):
+                continue
+            seen.add(index)
+            out[index].update({key: row[key] for key in ("copy", "hashtags", "cta")
+                               if isinstance(row.get(key), str)})
         return out
 
     def ground_social_urls(self, posts: list, source_text: str = "") -> list:
@@ -1551,6 +1589,7 @@ class ContentBaseAgent(EmployeeAgent):
 
         parts: list[str] = [
             lead
+            + self.social_channel_brief() + "\n"
             # A CAP IS NOT A TARGET. "Twitter 280" told the writer where to stop and
             # nothing about where to aim: tweets came out at 114 characters of an
             # available 280, LinkedIn posts at 250 of an available 3000.
@@ -3176,8 +3215,20 @@ class ContentBaseAgent(EmployeeAgent):
 
     @staticmethod
     def _norm_platform(name) -> str:
-        n = str(name or "").strip().lower()
-        return "twitter" if n in ("x", "x.com", "twitter/x", "twitter (x)") else n
+        return ContentBaseAgent.canonical_social_platform(name)
+
+    def _remaining_image_count(self) -> int:
+        from app.agents.brief_checks import wholly_text_only
+        from app.agents.marketing.director import requested_image_count, requested_post_count
+        from app.agents.marketing.social_preview import platforms_named_in
+
+        task = getattr(self, "_task", "") or ""
+        if wholly_text_only(task):
+            return 0
+        total = max(1, requested_post_count(task), len(platforms_named_in(task)),
+                    len(getattr(self, "_posts_this_turn", None) or []))
+        allowed = requested_image_count(task, total)
+        return max(0, allowed - getattr(self, "_images_requested_this_turn", 0))
 
     def _request_image(self, args: dict):
         """Ask the creative designer for one image, with nothing summarised in between.
@@ -3194,21 +3245,13 @@ class ContentBaseAgent(EmployeeAgent):
         # "3 posts, 1 with an image" when it briefs the team - but asked straight to the
         # social manager there is no director, and this made a second image for a post
         # the founder wanted text-only. Same count, read the same way, on this path too.
-        try:
-            from app.agents.marketing.director import (requested_image_count,
-                                                        requested_post_count)
-            task = getattr(self, "_task", "") or ""
-            allowed = requested_image_count(task, max(1, requested_post_count(task)))
-        except Exception:
-            allowed = None
         made = getattr(self, "_images_requested_this_turn", 0)
-        if allowed is not None and made >= allowed:
+        if self._remaining_image_count() == 0:
             return self._err(
                 "request_image",
-                f"The founder asked for {allowed} image{'s' if allowed != 1 else ''} in "
-                f"this set and {'it has' if made == 1 else 'they have'} been made. The "
-                "remaining posts go out as text - that is what was asked, not a gap.")
-        self._images_requested_this_turn = made + 1
+                "No more images are requested in this set. Respect the founder's "
+                "text-only or image-count brief. Instagram copy without media remains "
+                "a draft and cannot be published as a feed post.")
         try:
             from app.agents.registry import agent_for
             from app.repositories.agent_repository import AgentRepository
@@ -3262,14 +3305,20 @@ class ContentBaseAgent(EmployeeAgent):
         # headline it reads as generic and hands back the brand's own sentences to write
         # from - then renders on the next call whatever comes back. Called once from here,
         # that deliberate first refusal looked like a failure and the post lost its image.
-        for _ in (1, 2):
-            out = designer._design_creative(brief)
-            result = out[0] if isinstance(out, tuple) else out
-            if isinstance(result, dict) and result.get("success"):
-                break
+        result = None
+        try:
+            for _ in (1, 2):
+                out = designer._design_creative(brief)
+                result = out[0] if isinstance(out, tuple) and out else out
+                if isinstance(result, dict) and result.get("success"):
+                    break
+        except Exception as exc:
+            log.warning(f"request_image: designer failed: {exc}")
+            result = {"error": "The designer could not finish the image"}
         if not isinstance(result, dict) or not result.get("success") or result.get("qa_pass") is not True:
-            why = str((result or {}).get("error") or (result or {}).get("why")
-                      or (result or {}).get("qa_issues")
+            failure = result if isinstance(result, dict) else {}
+            why = str(failure.get("error") or failure.get("why")
+                      or failure.get("qa_issues")
                       or "the image did not pass design QA")[:200]
             # THE IMAGE FAILED, NOT THE POST. Told only why, the writer treated a missing
             # picture as a missing post: asked for three posts, one with an image, it
@@ -3285,7 +3334,8 @@ class ContentBaseAgent(EmployeeAgent):
         asset_id = result.get("asset_id")
         if not asset_id:
             return self._err("request_image", "the designer returned no image asset id")
-        self._record_asset_from_designer(asset_id, args.get("platform") or "")
+        self._images_requested_this_turn = made + 1
+        self._record_asset_from_designer(asset_id, platform)
         # The id, in the job file, as a fact. Whoever schedules or reuses this picture
         # later - another specialist this turn, or a follow-up message - needs the real id
         # rather than the knowledge that some image exists.

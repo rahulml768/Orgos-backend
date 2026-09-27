@@ -35,7 +35,6 @@ def test_monitor_reply_uses_the_target_platform(monkeypatch):
             return {"success": True}, {}
 
     monkeypatch.setattr(qw, "_build_quinn", lambda cid: FakeQuinn())
-    monkeypatch.setattr(qw, "_quinn_generate_reply", lambda q, text, plat: f"reply on {plat}")
     monkeypatch.setattr(qw, "log_worker_action", lambda *a, **k: None)
 
     qw._run_monitor_reply(
@@ -63,3 +62,60 @@ def test_watch_pass_reads_linkedin_not_only_twitter(monkeypatch):
     assert marked == []
     wp._mark("t1", items[0]["id"])
     assert marked == [("t1", "li-1")]
+
+
+def test_scheduling_failure_is_never_logged_as_a_saved_draft(monkeypatch):
+    from types import SimpleNamespace
+    from app.workers import quinn_worker as qw
+    quinn = SimpleNamespace(_execute_extra=lambda *a: (
+        {"success": False, "error": "Instagram requires an image"}, {}))
+    monkeypatch.setattr(qw, "_build_quinn", lambda cid: quinn)
+    monkeypatch.setattr(qw, "_quinn_get_trending_topic", lambda q: "A product demonstration")
+    monkeypatch.setattr(qw, "_quinn_generate_tweet", lambda *a: "Save this checklist")
+    logs = []
+    monkeypatch.setattr(qw, "log_worker_action", lambda *a, **kw: logs.append((a, kw)))
+    qw._run_scheduled_post("company", "instagram", True)
+    assert logs[-1][0][5] == "failed"
+    assert "requires an image" in logs[-1][1]["error_msg"]
+
+
+def test_worker_logs_the_actual_gated_reply_not_an_unused_first_draft(monkeypatch):
+    from types import SimpleNamespace
+    from app.workers import quinn_worker as qw
+    calls = []
+    def reply(name, args):
+        calls.append((name, args))
+        return {"success": True, "reply": "We'll confirm that supported workflow."}, {}
+    monkeypatch.setattr(qw, "_build_quinn", lambda cid: SimpleNamespace(_execute_extra=reply))
+    logs = []
+    monkeypatch.setattr(qw, "log_worker_action", lambda *a, **kw: logs.append(a))
+    qw._run_monitor_reply("company", {"id": "t", "platform": "linkedin", "handle": "buyer"},
+                          {"id": "p", "text": "Does it support our workflow?"})
+    assert len(calls) == 1
+    assert logs[-1][4] == "We'll confirm that supported workflow."
+    assert logs[-1][5] == "draft"
+
+
+def test_missing_product_topic_skips_generation(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from app.workers import quinn_worker as qw
+    quinn = SimpleNamespace(_llm_json_ctx=lambda *a: {})
+    monkeypatch.setattr(qw, "_build_quinn", lambda cid: quinn)
+    monkeypatch.setattr(qw, "_quinn_generate_tweet", lambda *a: pytest.fail("No product topic"))
+    logs = []
+    monkeypatch.setattr(qw, "log_worker_action", lambda *a, **kw: logs.append((a, kw)))
+    qw._run_scheduled_post("company", "linkedin", True)
+    assert "No grounded product topic" in logs[-1][1]["error_msg"]
+
+
+def test_background_post_uses_channel_strategy():
+    from types import SimpleNamespace
+    from app.workers import quinn_worker as qw
+    prompts = []
+    def llm(prompt):
+        prompts.append(prompt)
+        return {"post_copy": "Save this product workflow checklist."}
+    assert qw._quinn_generate_tweet(SimpleNamespace(_llm_json_ctx=llm), "Workflow", "instagram")
+    assert "picture/carousel" in prompts[0]
+    assert "evidenced problem" in prompts[0]
