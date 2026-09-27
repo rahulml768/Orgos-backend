@@ -2843,7 +2843,16 @@ class ContentBaseAgent(EmployeeAgent):
             why = str((result or {}).get("error") or (result or {}).get("why")
                       or (result or {}).get("qa_issues")
                       or "the image did not pass design QA")[:200]
-            return self._err("request_image", why or "the designer returned nothing")
+            # THE IMAGE FAILED, NOT THE POST. Told only why, the writer treated a missing
+            # picture as a missing post: asked for three posts, one with an image, it
+            # returned two text-only posts and called that the campaign. A rejected image
+            # stays unattached - a bad picture must never ride out on a post - but the
+            # post it was for is still owed.
+            return self._err(
+                "request_image",
+                f"{why}. The post this image was for is still part of what was asked: keep "
+                "it in the set, mark it as waiting for its image, and say in one line that "
+                "the image did not pass review and can be redone.")
 
         asset_id = result.get("asset_id")
         if not asset_id:

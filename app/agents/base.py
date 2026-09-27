@@ -1507,9 +1507,44 @@ class EmployeeAgent:
             "work before redoing it; save_learning for anything the team should remember - "
             "especially when the brief shows the user had to re-ask, correct earlier work, or "
             "rejected a previous version: save the SPECIFIC cause so nobody repeats it; "
-            "request_approval before any risky/costly/irreversible action. Never say 'I am an AI.'"
+            "request_approval before any risky/costly/irreversible action. Never say 'I am an AI.'\n"
+            "THE ASK IS THE CONTRACT. How many pieces, which of them carry an image, which "
+            "channel - that is what the founder ordered, and it is theirs to change, not "
+            "yours. When one part fails, deliver every other part exactly as asked and say "
+            "plainly which part is missing and why. Never quietly return a smaller or "
+            "different set as though it were what they wanted."
+            f"{self._dates_block()}"
             f"{exec_block}{brief_block}{mem_block}{team_block}{ctx}{job_block}"
         )
+
+    def _dates_block(self) -> str:
+        """Today and the fortnight ahead, as dates to look up rather than to work out.
+
+        Specialists were given no date at all, so a scheduled post came back for
+        2024-10-01 - a year the model remembers, two years in the past - and nothing
+        downstream objected. Models also botch "next Tuesday"; a dated list removes the
+        arithmetic. In the company's own timezone when one is set.
+        """
+        try:
+            from datetime import datetime, timedelta
+            from zoneinfo import ZoneInfo
+            tz_name = "UTC"
+            try:
+                from app.repositories.company_repository import CompanyRepository
+                tz_name = ((CompanyRepository().get_by_id(self.company_id) or {})
+                           .get("timezone") or "UTC")
+                ZoneInfo(tz_name)
+            except Exception:
+                tz_name = "UTC"
+            now = datetime.now(ZoneInfo(tz_name))
+            days = ", ".join((now + timedelta(days=i)).strftime("%a %d %b %Y")
+                             for i in range(1, 15))
+            return (f"\n\nTODAY: {now.strftime('%A %d %B %Y, %H:%M')} ({tz_name}). "
+                    f"The next 14 days: {days}. Any date you schedule, cite or plan against "
+                    "is read off this list - never from memory - and nothing is scheduled "
+                    "in the past.")
+        except Exception:
+            return ""
 
     # ── Tools ─────────────────────────────────────────────────────────────────
 

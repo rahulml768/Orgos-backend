@@ -2439,11 +2439,25 @@ class SocialMediaManager(ContentBaseAgent):
 
             copy = self.improve_before_showing(copy, channel=platform, topic=campaign)
             title = (raw.get("title") or f"{campaign} · {platform}")[:500]
+            sched_iso = scheduled
+            if scheduled.lower() != "asap":
+                # A TIME THAT HAS PASSED CANNOT BE SCHEDULED. A batch came back for
+                # 2024-10-01 - a year the model remembered - and was filed as-is, so the
+                # founder approved posts dated two years ago. Unreadable counts the same:
+                # both go to the next good slot, which is what "schedule it" meant.
+                try:
+                    when = datetime.fromisoformat(scheduled.replace("Z", "+00:00"))
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    if when <= datetime.now(timezone.utc):
+                        log.info(f"scheduled_at {scheduled} is in the past - next slot")
+                        scheduled = "asap"
+                except ValueError:
+                    log.info(f"scheduled_at {scheduled!r} is not a time - next slot")
+                    scheduled = "asap"
             if scheduled.lower() == "asap":
                 from app.agents.marketing.best_times import asap_iso
                 sched_iso, _basis = asap_iso(self.company_id, platform)
-            else:
-                sched_iso = scheduled
 
             calendar_row = None
             try:
