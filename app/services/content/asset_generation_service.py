@@ -38,13 +38,16 @@ log = get_logger(__name__)
 _STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "assets"
 _IMAGEN_URL = "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
 _GEMINI_IMAGE_URL_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image-preview")
+# The released model first: measured on this key, the same prompt took 17.6s on
+# gemini-3.1-flash-image and 61.7s on its -preview twin, and preview models are the ones
+# that answer 503 "overloaded" under load. Preview stays in the chain as a fallback.
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image")
 # Tried in order. Google renames and retires these (the Imagen :predict models closed to
 # new keys without notice), so a 404 on one moves to the next instead of failing the
 # creative. The newest Flash image model leads: best text-in-image of the set, at Flash
 # prices; 2.5 stays last as the long-standing one.
 _GEMINI_IMAGE_MODELS = tuple(dict.fromkeys(m for m in (
-    GEMINI_IMAGE_MODEL, "gemini-3.1-flash-image-preview", "gemini-3.1-flash-image",
+    GEMINI_IMAGE_MODEL, "gemini-3.1-flash-image", "gemini-3.1-flash-image-preview",
     "gemini-2.5-flash-image") if m))
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 # Veo, newest and cheapest first. Same 404-then-next rule as the image models.
@@ -750,18 +753,28 @@ class AssetGenerationService:
 
         try:
             with httpx.Client(timeout=120) as client:
-                for model in _GEMINI_IMAGE_MODELS:
-                    resp = client.post(
-                        f"{_GEMINI_IMAGE_URL_BASE}/{model}:generateContent",
-                        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                        json={
-                            "contents": [{"parts": parts}],
-                            "generationConfig": {"imageConfig": {"aspectRatio": ratio}},
-                        },
-                    )
-                    if resp.status_code != 404:
+                # BUSY IS NOT BROKEN. A 503 ("model overloaded") or 429 is Gemini saying
+                # "not this second", and on a server with no second provider it was the end
+                # of the image - the founder asked for a post with a picture and got one
+                # marked "asset pending". The other image model is tried next, and the
+                # whole list once more after a short pause, before giving up.
+                for attempt in range(2):
+                    for model in _GEMINI_IMAGE_MODELS:
+                        resp = client.post(
+                            f"{_GEMINI_IMAGE_URL_BASE}/{model}:generateContent",
+                            headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                            json={
+                                "contents": [{"parts": parts}],
+                                "generationConfig": {"imageConfig": {"aspectRatio": ratio}},
+                            },
+                        )
+                        if resp.status_code not in (404, 429, 500, 503):
+                            break
+                        log.warning(f"Gemini image model {model} answered "
+                                    f"{resp.status_code} - trying the next")
+                    if resp.status_code not in (429, 500, 503) or attempt:
                         break
-                    log.warning(f"Gemini image model {model} not available (404) - trying the next")
+                    time.sleep(4)
 
             if resp.status_code >= 400:
                 detail = resp.text[:200]

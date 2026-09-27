@@ -1850,6 +1850,15 @@ class CreativeDesigner(ContentBaseAgent):
                         f"{int(verdict['share'] * 100)}% of frame). Falling back to a "
                         f"designed ground - the generator would not honour the palette.")
                     return None
+            # A FRAME WITH NOTHING IN IT IS NOT A BACKDROP. After the people check threw
+            # out the first render, the fallback provider returned a near-flat brown field
+            # (35 KB at 2400px); it passed every check above because a blank frame has no
+            # figure and no wrong hue, and it shipped as half of the card - a blurred brown
+            # panel beside the headline. Measured, not judged: too little variation means
+            # nothing was drawn, and the designed ground is the better half.
+            if gen.get("success") and self._nearly_blank(gen.get("file_path") or ""):
+                log.error("backdrop came back nearly blank - falling back to a designed ground")
+                return None
             return gen if gen.get("success") else None
 
         return resolve_asset(
@@ -1864,6 +1873,26 @@ class CreativeDesigner(ContentBaseAgent):
             only=only,
         )
 
+
+    @staticmethod
+    def _nearly_blank(path: str) -> bool:
+        """True when an image is close to a flat field - no subject, no texture.
+
+        Detail measured on a small greyscale copy: the mean absolute difference between
+        neighbouring pixels. A photograph or illustration has edges everywhere; a smooth
+        gradient or an empty field has almost none. Never raises; unreadable is not blank.
+        """
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                g = im.convert("L").resize((96, 64))
+                px = list(g.getdata())
+            w = 96
+            diffs = [abs(px[i] - px[i + 1]) for i in range(len(px) - 1) if (i + 1) % w]
+            diffs += [abs(px[i] - px[i + w]) for i in range(len(px) - w)]
+            return (sum(diffs) / max(1, len(diffs))) < 1.5
+        except Exception:
+            return False
 
     @staticmethod
     def _palette_words(hexes: list) -> str:

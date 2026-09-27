@@ -2809,6 +2809,16 @@ class ContentBaseAgent(EmployeeAgent):
                 "the picture were coming.")
 
         designer = agent_for(self.company_id, row)
+        # SEEN, NOT JUST DONE. The designer runs inside this call rather than as its own
+        # delegation, so the team panel showed the writer "generating image" and never the
+        # designer doing it - the founder asked where Jordan was. Announced by name.
+        try:
+            self._emit_orch(event="activity",
+                            message=f"{row.get('name') or 'Designer'} (creative designer): "
+                                    f"designing the image for "
+                                    f"{self.node.get('name') or 'the writer'}'s post")
+        except Exception:
+            pass
         designer._task = self._task or f"image for a {args.get('platform') or 'social'} post"
         # Same job, so anything the designer records lands where the rest of the team reads
         # it - this is a handoff like any other, just one specialist to another.
