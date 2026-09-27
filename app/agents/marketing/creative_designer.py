@@ -136,7 +136,9 @@ class CreativeDesigner(ContentBaseAgent):
             "company's REAL logo file over the render. No image model can draw a logo: it "
             "makes something the right shape and wrong in every other way. If no logo is on "
             "file yet, run capture_brand_from_site on their website first. "
-            "generate_social_graphic is for unbranded plates only.\n"
+            "An image with NO text at all (the founder said no text, or it is a plain "
+            "background) is generate_scene_image - it needs no headline and no logo, so "
+            "never stop to ask for one.\n"
             "DESIGN PRINCIPLES:\n"
             "- Every visual must serve the message - no decoration for decoration's sake.\n"
             "- Match the brand palette and voice. Pull from brand memory when available.\n"
@@ -371,6 +373,27 @@ class CreativeDesigner(ContentBaseAgent):
                                    "description": "true only when reading a DIFFERENT "
                                                   "brand on purpose, e.g. a competitor."}},
                 [],
+            ),
+            tool(
+                "generate_scene_image",
+                "A picture with NO words, logo or text of any kind - a scene, photo or "
+                "illustration for a post whose words live in the caption. Use this whenever "
+                "the founder asks for an image with no text, or for a plain background or "
+                "texture. It needs no headline and no logo. Anything that should carry a "
+                "headline or the brand's mark is design_creative instead.",
+                {
+                    "scene": {"type": "string",
+                              "description": "What the picture shows: subject, setting, "
+                                             "mood, composition. Never words to render."},
+                    "platform": {"type": "string",
+                                 "description": "linkedin (default), instagram, "
+                                                "instagram_story, twitter, facebook, "
+                                                "blog_header"},
+                    "style": {"type": "string",
+                              "description": "Optional: photo-realistic, illustrated, "
+                                             "3d-render, flat-vector, minimal"},
+                },
+                ["scene"],
             ),
             tool(
                 "generate_branded_graphic",
@@ -662,6 +685,7 @@ class CreativeDesigner(ContentBaseAgent):
             "capture_site": self._capture_site,
             "capture_brand_from_site": self._capture_brand_from_site,
             "generate_branded_graphic": self._generate_branded_graphic,
+            "generate_scene_image": self._generate_scene_image,
             "find_existing_assets": self._find_existing_assets,
             "design_qa": self._design_qa,
             "campaign_creative_set": self._campaign_creative_set,
@@ -998,6 +1022,55 @@ class CreativeDesigner(ContentBaseAgent):
                  "not describe a colour scheme or a positioning line of your own. "
                  "design_creative can now put the real mark on a design.")},
             {"type": "brand_captured", "colors": len(palette), "agent": self.ROLE})
+
+    def _generate_scene_image(self, args: dict):
+        """A picture with no words on it, for a post whose words are in the caption.
+
+        Every single-image tool Jordan had left asked for a headline. Told "one LinkedIn
+        image, no text in the image", he stopped and asked the founder whether he could
+        make up a placeholder headline - and that question went out as the post preview.
+        The generator already has a no-text prompt (text_in_image=None); nothing reached it.
+        """
+        scene = (args.get("scene") or "").strip()
+        if not scene:
+            return self._err("generate_scene_image", "say what the picture should show")
+        platform = (args.get("platform") or "linkedin").strip().lower()
+        if platform not in _PLATFORM_DIMS:
+            platform = "linkedin" if "linkedin" in platform else "general"
+        _, ratio = _PLATFORM_DIMS[platform]
+        style = (args.get("style") or "").strip() or "general"
+        palette = self._brand_palette()
+        prompt = scene
+        if palette:
+            prompt += (" Lean on this brand's own colours: " + ", ".join(palette[:3]) + ".")
+        out = self._assets.generate_image(
+            self.company_id,
+            prompt=prompt, platform=platform, style=style, aspect_ratio=ratio,
+            agent_role=self.ROLE, department_id=self._dept_id,
+            tags=["scene", platform],
+            text_in_image=None,      # the prompt then says: no text of any kind
+        )
+        if not out.get("success"):
+            return self._err("generate_scene_image", str(out.get("error"))[:200])
+        qa = self._inspect_design(
+            out.get("asset_id") or "", file_path=out.get("file_path") or "",
+            intended_platform=platform, text_free=True)
+        if qa.get("pass"):
+            self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=scene)
+        return (
+            {"success": True, "asset_id": out.get("asset_id"),
+             "file_path": out.get("file_path"), "platform": platform,
+             "qa_pass": qa.get("pass"),
+             "qa_issues": qa.get("vision_review") if not qa.get("pass") else "",
+             "instruction": (
+                 "The image is generated and stored, with no text on it. Say in one line "
+                 "what it shows. "
+                 + ("QA passed; it can go with the post. " if qa.get("pass") else
+                    "QA failed; treat it as a preview and offer to redo it. ")
+                 + "Do not claim it was posted.")},
+            {"type": "scene_image",
+             "asset_id": out.get("asset_id") if qa.get("pass") else None,
+             "qa_pass": qa.get("pass"), "agent": self.ROLE})
 
     def _generate_branded_graphic(self, args: dict):
         """Generate a background, then composite the real logo and exact type over it.
@@ -2653,8 +2726,13 @@ class CreativeDesigner(ContentBaseAgent):
         file_path: str = "",
         intended_platform: str = "",
         vision: bool = True,
+        text_free: bool = False,
     ) -> dict:
-        """Measured pass/fail. The loop uses this; the tool wraps it for chat."""
+        """Measured pass/fail. The loop uses this; the tool wraps it for chat.
+
+        `text_free`: the picture is meant to carry no words. Judged on type it would fail
+        for having none, so the question changes: any lettering at all is the failure.
+        """
         import os
         from math import gcd
         from pathlib import Path as _P
@@ -2770,7 +2848,11 @@ class CreativeDesigner(ContentBaseAgent):
                     "Do not reject a deliberate type-only editorial composition merely "
                     "because it has no photograph. pass=false if the design is visually "
                     "unready to publish; give concrete observable issues."
-                    + brand_q)
+                    + brand_q
+                    + (" This image is meant to carry NO text: judge the picture alone. "
+                       "Do not fail it for having no headline or type - fail it if ANY "
+                       "letters, words, numbers or logos appear in it."
+                       if text_free else ""))
                 blob = self._json_blob(vision_txt) if hasattr(self, "_json_blob") else None
                 if isinstance(blob, dict):
                     # KEEP THE STRUCTURE THE MODEL ALREADY RETURNED. These two booleans

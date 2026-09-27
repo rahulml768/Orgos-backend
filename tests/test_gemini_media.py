@@ -102,3 +102,44 @@ def test_gemini_leads_both_chains(monkeypatch):
     assert AssetGenerationService._video_order() == ["gemini", "zerog"]
     assert AssetGenerationService._veo_aspect("instagram", "720p") == "9:16"
     assert AssetGenerationService._veo_aspect("linkedin", "720p") == "16:9"
+
+
+# ── An image with no text needs no headline ──────────────────────────────────
+
+def _jordan(qa_pass=True):
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    j = CreativeDesigner.__new__(CreativeDesigner)
+    j.company_id, j.node, j._generated_assets = "co", {"department_id": None}, []
+    calls: list = []
+
+    class _Assets:
+        def generate_image(self, company_id, **kw):
+            calls.append(kw)
+            return {"success": True, "asset_id": "a1", "file_path": "/tmp/a1.png"}
+
+    j._assets = _Assets()
+    j._brand_palette = lambda: ["#5B3DF5"]
+    j._inspect_design = lambda *a, **k: calls.append({"qa": k}) or {"pass": qa_pass}
+    return j, calls
+
+
+def test_no_text_linkedin_image_is_made_without_a_headline():
+    """Live: 'one LinkedIn image, no text' - every tool Jordan had wanted a headline, so
+    he asked the founder whether to invent a placeholder one."""
+    j, calls = _jordan()
+    result, action = j._generate_scene_image(
+        {"scene": "a founder handing a stack of tasks to a calm team of AI colleagues"})
+
+    gen = calls[0]
+    assert gen["text_in_image"] is None and gen["aspect_ratio"] == "1.91:1"
+    assert "#5B3DF5" in gen["prompt"]
+    assert calls[1]["qa"]["text_free"] is True
+    assert result["success"] and j._generated_assets[0]["asset_id"] == "a1"
+    assert action["type"] == "scene_image"
+
+
+def test_scene_image_is_one_of_jordans_tools():
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    j = CreativeDesigner.__new__(CreativeDesigner)
+    names = [t["function"]["name"] if "function" in t else t.get("name") for t in j._extra_tools()]
+    assert "generate_scene_image" in names
