@@ -1,0 +1,409 @@
+"""The founder's first growth plan - written by Alex before they have asked for anything.
+
+A new founder lands in an empty chat box and does not know what to ask. Most people who
+sign up are not marketers or salespeople; that is why they signed up. So the first thing
+they see is not a blank prompt but a plan for THEIR company: where it stands, what the
+next four weeks look like, who on their team does each part, which tools to connect, and
+the few decisions only they can make.
+
+Everything in it comes from what onboarding actually gathered - their stated goals, the
+crawl of their site, the competitor research, the brand strategy, the team that was
+installed, the tools already connected. The model is told to plan from that evidence and
+to say what it had to assume; it is never handed a template or an example plan, because a
+plan built from an example is the example with the name changed.
+
+Delivered as a chat thread, so "start week one" lands in a conversation Alex can act on.
+Opened the moment onboarding completes with a line saying the plan is being written; the
+plan itself replaces nothing and follows as the next message once research is in.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+#: One plan per company, ever, keyed on the chat thread's external_ref.
+_REF = "growth_plan:first"
+_TITLE = "Your first growth plan"
+
+#: Providers Alex can offer as one-click connect cards (must match integration slugs).
+_CONNECTABLE = {
+    "gmail": "Gmail", "linkedin": "LinkedIn", "google_analytics": "Google Analytics",
+    "google_search_console": "Search Console", "google_ads": "Google Ads",
+    "meta_ads": "Meta Ads", "hubspot": "HubSpot", "salesforce": "Salesforce",
+    "slack": "Slack", "mailchimp": "Mailchimp", "wordpress": "WordPress",
+    "instagram": "Instagram", "google_calendar": "Google Calendar",
+}
+
+#: How long to wait for onboarding research (site crawl, competitors, strategy) to land
+#: before planning from whatever is there. A plan without research is thinner; a plan that
+#: never arrives is worse.
+_RESEARCH_WAIT_S = 360
+_RESEARCH_POLL_S = 20
+
+_PENDING_TEXT = (
+    "Welcome in. I'm reading your company now - your site, your competitors and the goals "
+    "you just gave me - and writing your first growth plan: where you stand, the next four "
+    "weeks, and who on your team does each part.\n\n"
+    "It'll appear right here in a couple of minutes. You don't need to do anything."
+)
+
+
+def _sessions():
+    from app.repositories.chat_repository import ChatSessionRepository
+    return ChatSessionRepository()
+
+
+def _messages():
+    from app.repositories.chat_repository import ChatMessageRepository
+    return ChatMessageRepository()
+
+
+def open_plan_thread(company_id: str) -> str | None:
+    """Create (or find) the plan thread and put the 'writing it now' note in it.
+
+    Returns the session id so onboarding can send the founder straight to it. Never raises:
+    a thread that could not be opened must not fail onboarding.
+    """
+    try:
+        sessions = _sessions()
+        existing = sessions.find_by_external_ref(company_id, _REF)
+        if existing:
+            return existing.get("id")
+        session = sessions.create_session(company_id, title=_TITLE, external_ref=_REF)
+        _messages().add(session["id"], "assistant", _PENDING_TEXT,
+                        metadata={"proactive": True, "growth_plan_pending": True})
+        return session.get("id")
+    except Exception as e:
+        log.warning(f"growth plan thread not opened for {company_id}: {e}")
+        return None
+
+
+def start(company_id: str) -> str | None:
+    """Open the thread now and write the plan in the background. Idempotent."""
+    session_id = open_plan_thread(company_id)
+    if not session_id:
+        return None
+    try:
+        rows = _messages().get_by_session(session_id)
+        if any((m.get("metadata") or {}).get("growth_plan") for m in rows):
+            return session_id  # already written
+    except Exception:
+        pass
+    threading.Thread(target=_write_when_ready, args=(company_id, session_id),
+                     daemon=True).start()
+    return session_id
+
+
+# ── evidence ────────────────────────────────────────────────────────────────
+
+def _role_title(t: dict) -> str:
+    """A readable job title from the role slug ('sales_development_rep' -> 'Sales
+    Development Rep'). `field` is a description of the specialism, often a sentence long,
+    which reads badly next to a name - it is kept separately as `focus` for the planner."""
+    slug = str(t.get("role") or "").replace("_", " ").strip()
+    return slug.title() if slug else str(t.get("field") or "").strip()
+
+def _research_ready(company_id: str) -> bool:
+    """True once the crawl and strategy onboarding kicked off have landed."""
+    try:
+        from app.repositories.memory_repository import MemoryRepository
+        from app.repositories.company_repository import CompanyRepository
+        company = CompanyRepository().find_one(id=company_id) or {}
+        if company.get("website") and not (company.get("knowledge") or "").strip():
+            return False
+        return bool(MemoryRepository().get_by_type(company_id, "brand_profile", limit=1))
+    except Exception:
+        return True
+
+
+def _json_after_brace(raw: str) -> dict:
+    i = (raw or "").find("{")
+    if i < 0:
+        return {}
+    try:
+        d = json.loads(raw[i:])
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def gather(company_id: str) -> dict:
+    """Everything onboarding learned, in one place. Each part is best-effort."""
+    from app.repositories.company_repository import CompanyRepository
+    from app.repositories.search_config_repository import SearchConfigRepository
+    from app.repositories.memory_repository import MemoryRepository
+    from app.repositories.department_repository import DepartmentEmployeeRepository
+    from app.repositories.integration_repository import IntegrationRepository
+
+    out: dict = {}
+    try:
+        c = CompanyRepository().find_one(id=company_id) or {}
+        out["company"] = {k: c.get(k) for k in
+                          ("name", "website", "industry", "description", "company_size")}
+        out["site_facts"] = (c.get("knowledge") or "")[:4000]
+    except Exception as e:
+        log.debug(f"growth plan: company read failed: {e}")
+    try:
+        cfg = SearchConfigRepository().get(company_id) or {}
+        out["stated"] = {k: cfg.get(k) for k in
+                         ("goals", "target_audience", "target_markets", "competitors")}
+    except Exception:
+        out["stated"] = {}
+    mem = MemoryRepository()
+    try:
+        rows = mem.get_by_type(company_id, "brand_profile", limit=1)
+        out["strategy"] = _json_after_brace(rows[0].get("content") or "") if rows else {}
+    except Exception:
+        out["strategy"] = {}
+    try:
+        out["competitor_research"] = [
+            (r.get("content") or "")[:900]
+            for r in mem.get_by_type(company_id, "competitor_intel", limit=4)]
+    except Exception:
+        out["competitor_research"] = []
+    try:
+        team = DepartmentEmployeeRepository().get_all_active_by_company(company_id)
+        out["team"] = [
+            {"name": t.get("name"), "role": _role_title(t),
+             "focus": str(t.get("field") or "").strip()[:120],
+             "department": (t.get("departments") or {}).get("name")}
+            for t in team if t.get("name")]
+    except Exception:
+        out["team"] = []
+    try:
+        rows = IntegrationRepository().get_by_company(company_id)
+        out["connected"] = sorted({r.get("provider") for r in rows
+                                   if r.get("status") == "connected" and r.get("provider")})
+    except Exception:
+        out["connected"] = []
+    return out
+
+
+# ── the plan ────────────────────────────────────────────────────────────────
+
+_PLANNER = """You are Alex, chief of staff of an AI organization, writing the first growth plan
+for a founder who has just joined. They are probably not a marketer or a salesperson - that is
+why they are here. They should finish reading it thinking "this understands my business, and
+I know exactly what happens next".
+
+Plan ONLY from the evidence below. It is everything onboarding learned about this company.
+
+How to plan well:
+- Start from their stated goals. If they gave none, infer the most sensible first goal from what
+  the business is, and say in "assumptions" that you inferred it.
+- "where_you_stand" is an honest read of today, drawn from the evidence - their positioning, the
+  audience they described, what their site shows, how they compare with the competitors that
+  were researched, what is not set up yet (no tools connected, no content yet). Each point names
+  where it came from. Never state a metric (traffic, rank, conversion, revenue) the evidence does
+  not contain.
+- Four weeks, each with one clear theme. Early weeks build foundations that later weeks depend on;
+  a week never asks for something an earlier week has not made possible.
+- Every task is concrete work a team member will actually do, owned by ONE person from the team
+  list whose ROLE fits the task - give their exact name AND their exact role, because several
+  people share a first name. If no one's role fits something the plan needs, do not stretch
+  someone else to cover it - put it in "gaps".
+- The team is AI. It researches, writes, designs, analyses, drafts and works inside connected tools.
+  It cannot take a call, attend a meeting, talk to a customer live or sign anything - that work is
+  the founder's, and belongs in "your_part".
+- Mark needs_approval true for anything a customer, prospect or the public would see, and for any
+  spend. Those wait for the founder.
+- Numbers - targets, budgets, prices, spend limits, counts of results - come only from the
+  evidence. If a task needs a budget or a target the founder has not given, ask for it in
+  "your_part" instead of choosing one. Quantities of work you plan to produce (three posts, one
+  audit) are fine; amounts of money and outcomes you would be promising are not.
+- "connect": the tools that would make this plan work better and are not connected yet, most
+  useful first, each with the specific reason for THIS plan. Only from this list of providers:
+  {providers}
+- "your_part": the few decisions or inputs only the founder can give (budget, an offer, a
+  customer to talk to), phrased as short asks.
+- Write plainly, warmly and specifically. No hype, no filler, no generic growth advice that would
+  fit any company.
+
+EVIDENCE:
+{evidence}
+
+Return JSON only:
+{{"headline": "one sentence on what the next month will achieve for this company",
+ "where_you_stand": [{{"point": "...", "from": "your site | your onboarding answers | competitor research | company strategy | your setup"}}],
+ "focus": {{"goal": "...", "measure": "...", "target": "number from the founder or null"}},
+ "weeks": [{{"week": 1, "theme": "...", "tasks": [{{"task": "...", "owner": "exact team name", "owner_role": "their exact role", "why": "...", "needs_approval": false}}]}}],
+ "connect": [{{"provider": "slug from the list", "why": "..."}}],
+ "your_part": ["..."],
+ "gaps": ["..."],
+ "assumptions": ["..."]}}"""
+
+
+def _plan(evidence: dict) -> dict:
+    from app.agents.ceo.agent import _llm_call_resilient, GROQ_MODEL
+    prompt = _PLANNER.format(
+        providers=", ".join(f"{k} ({v})" for k, v in _CONNECTABLE.items()),
+        evidence=json.dumps(evidence, default=str, ensure_ascii=False)[:14000])
+    resp = _llm_call_resilient(
+        model=GROQ_MODEL, temperature=0.3, max_tokens=6000,
+        response_format={"type": "json_object"},
+        messages=[{"role": "user", "content": prompt}])
+    return _json_after_brace((resp.choices[0].message.content or "").strip())
+
+
+def _clean(plan: dict, evidence: dict) -> dict:
+    """Hold the plan to the facts it cannot be trusted to keep by itself."""
+    by_name: dict[str, list[dict]] = {}
+    for m in evidence.get("team") or []:
+        by_name.setdefault(str(m.get("name")).strip().lower(), []).append(m)
+
+    def _who(owner: str, role: str) -> dict | None:
+        options = by_name.get(owner.lower()) or []
+        if len(options) == 1:
+            return options[0]
+        role = role.lower()
+        for m in options:
+            mr = str(m.get("role")).lower()
+            if role and (role in mr or mr in role):
+                return m
+        return None  # ambiguous or unknown - never guess which of two people it meant
+    connected = set(evidence.get("connected") or [])
+    gaps = [g for g in (plan.get("gaps") or []) if isinstance(g, str) and g.strip()]
+    weeks = []
+    for w in (plan.get("weeks") or [])[:4]:
+        tasks = []
+        for t in (w.get("tasks") or [])[:5]:
+            owner = str(t.get("owner") or "").strip()
+            hit = _who(owner, str(t.get("owner_role") or "").strip())
+            if not hit:
+                # An owner who is not on the team is a promise the team cannot keep.
+                if t.get("task"):
+                    gaps.append(str(t["task"]))
+                continue
+            tasks.append({**t, "owner": hit["name"], "role": hit.get("role"),
+                          "department": hit.get("department")})
+        if tasks:
+            weeks.append({**w, "tasks": tasks})
+    connect = []
+    seen = set()
+    for c in plan.get("connect") or []:
+        p = str(c.get("provider") or "").strip().lower()
+        if p in _CONNECTABLE and p not in connected and p not in seen:
+            seen.add(p)
+            connect.append({"provider": p, "why": str(c.get("why") or "").strip()})
+    return {**plan, "weeks": weeks, "connect": connect[:5], "gaps": gaps[:4]}
+
+
+#: Where a "where you stand" point came from, in the founder's words. The planner is
+#: given friendly labels but sometimes echoes the evidence key instead.
+_SOURCE_LABEL = {
+    "site_facts": "your site", "site": "your site", "website": "your site",
+    "stated": "your onboarding answers", "company": "your onboarding answers",
+    "company description": "your onboarding answers", "strategy": "company strategy",
+    "competitor_research": "competitor research", "connected": "your setup",
+    "team": "your setup",
+}
+
+
+def _one_line(v) -> str:
+    return " ".join(str(v or "").split())
+
+
+def render(plan: dict, company_name: str) -> str:
+    """The plan as the founder reads it - scannable, specific, one clear next step."""
+    L: list[str] = []
+    head = (plan.get("headline") or "").strip()
+    L.append(f"## Your growth plan for {company_name}" if company_name else "## Your growth plan")
+    if head:
+        L.append(f"**{head}**")
+    focus = plan.get("focus") or {}
+    if focus.get("goal"):
+        target = focus.get("target")
+        line = f"🎯 **Focus:** {focus['goal']}"
+        if focus.get("measure"):
+            m = _one_line(focus["measure"])
+            line += f" · measured by {m[:1].lower() + m[1:]}"
+        if target not in (None, "", "null"):
+            line += f" · target {target}"
+        L.append(line)
+
+    stand = [s for s in plan.get("where_you_stand") or [] if s.get("point")]
+    if stand:
+        L.append("### Where you stand today")
+        for st in stand[:5]:
+            src = _one_line(st.get("from"))
+            src = _SOURCE_LABEL.get(src.lower(), src)
+            L.append(f"- {_one_line(st['point'])}" + (f" _({src})_" if src else ""))
+
+    for w in plan.get("weeks") or []:
+        L.append(f"### Week {w.get('week')} · {w.get('theme', '').strip()}")
+        for t in w.get("tasks") or []:
+            gate = " · ✋ **waits for your OK**" if t.get("needs_approval") else ""
+            who = f"{t['owner']}" + (f", {t['role']}" if t.get("role") else "")
+            L.append(f"- **{_one_line(t.get('task'))}** — {who}{gate}")
+            if _one_line(t.get("why")):
+                L.append(f"  _{_one_line(t['why'])}_")
+
+    if plan.get("connect"):
+        L.append("### Connect these to go further")
+        L += [f"- **{_CONNECTABLE[c['provider']]}** — {c['why']}" for c in plan["connect"]]
+
+    if plan.get("your_part"):
+        L.append("### What I need from you")
+        L += [f"- {p}" for p in plan["your_part"][:4]]
+
+    notes = [*(f"Not covered yet: {g}" for g in plan.get("gaps") or []),
+             *(f"Assumed: {a}" for a in plan.get("assumptions") or [])]
+    if notes:
+        L.append("### Worth knowing")
+        L += [f"- {n}" for n in notes[:5]]
+
+    L.append("---")
+    L.append("**Say “start week 1” and I'll hand these to the team.** "
+             "Anything a customer would see still waits for your OK. "
+             "Want to change something first? Just tell me - the plan is yours.")
+    # Blocks are separated by a blank line; list items inside a block are not, so each
+    # section reads as one list rather than a column of loose paragraphs.
+    out: list[str] = []
+    for line in L:
+        is_item = line.startswith("- ") or line.startswith("  ")
+        if out and is_item and (out[-1].startswith("- ") or out[-1].startswith("  ")
+                                or "\n- " in out[-1]):
+            out[-1] += "\n" + line
+        else:
+            out.append(line)
+    return "\n\n".join(out)
+
+
+def _write_when_ready(company_id: str, session_id: str) -> None:
+    waited = 0
+    while waited < _RESEARCH_WAIT_S and not _research_ready(company_id):
+        time.sleep(_RESEARCH_POLL_S)
+        waited += _RESEARCH_POLL_S
+    try:
+        evidence = gather(company_id)
+        plan = _clean(_plan(evidence), evidence)
+        if not plan.get("weeks"):
+            raise ValueError("plan came back with no usable weeks")
+        name = ((evidence.get("company") or {}).get("name") or "").strip()
+        body = render(plan, name)
+        suggestions = [{"type": "connect_tool_suggestion", "provider": c["provider"],
+                        "reason": c["why"]} for c in plan.get("connect") or []]
+        _messages().add(session_id, "assistant", body, metadata={
+            "proactive": True, "growth_plan": plan,
+            "connect_suggestions": suggestions or None,
+        })
+        try:
+            _sessions().touch(session_id)
+        except Exception:
+            pass
+        log.info(f"growth plan written for {company_id}: "
+                 f"{len(plan['weeks'])} weeks, {len(suggestions)} connect cards")
+    except Exception as e:
+        log.warning(f"growth plan failed for {company_id}: {e}")
+        try:
+            _messages().add(session_id, "assistant",
+                            "I couldn't finish your plan just now. Say **“make my growth plan”** "
+                            "and I'll write it here.",
+                            metadata={"proactive": True, "growth_plan_failed": True})
+        except Exception:
+            pass

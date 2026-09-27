@@ -685,6 +685,15 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
         # took. It now runs after the response; the flag above is all the button needs.
         import threading
         threading.Thread(target=self._after_complete, args=(company_id,), daemon=True).start()
+        # The founder's first growth plan: the thread opens now (so the dashboard can land
+        # them in it), the plan is written in the background once research is in.
+        try:
+            from app.services.company.growth_plan_service import start as start_growth_plan
+            plan_session_id = start_growth_plan(company_id)
+            if plan_session_id and isinstance(updated, dict):
+                updated = {**updated, "plan_session_id": plan_session_id}
+        except Exception as e:
+            log.warning(f"growth plan not started for {company_id}: {e}")
         return updated
 
     def _after_complete(self, company_id: str) -> None:
