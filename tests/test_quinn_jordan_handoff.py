@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from app.agents.marketing.social_media_manager import SocialMediaManager
 
 
@@ -130,3 +132,55 @@ def test_two_images_for_one_platform_are_not_reused_or_cross_assigned(monkeypatc
     assert posts[0]["asset_id"] == "li-1"
     assert "asset_id" not in posts[1]
     assert posts[2]["asset_id"] == "li-2"
+
+
+@pytest.mark.parametrize("task", [
+    "Write a text-only LinkedIn post", "Instagram caption only", "3 posts, no images",
+])
+def test_text_only_never_calls_the_designer_or_headline_model(monkeypatch, task):
+    agent = quinn()
+    agent._task = task
+    agent._llm_json_ctx = lambda *a, **kw: pytest.fail("No headline is needed")
+    monkeypatch.setattr("app.agents.registry.agent_for", lambda *a:
+                        pytest.fail("No designer should run"))
+    assert not agent._picture_for_the_set("Launch", [{"platform": "linkedin", "copy": "Launch"}])
+    result, _ = agent._request_image({"headline": "Launch", "platform": "linkedin"})
+    assert "No more images" in result["error"]
+
+
+def test_malformed_designer_response_does_not_crash_or_consume_image_count(monkeypatch):
+    agent = quinn()
+    designer_result(monkeypatch, "invalid result")
+    result, action = agent._request_image({"headline": "Launch", "platform": "linkedin"})
+    assert action["type"] == "error"
+    assert "waiting for its image" in result["error"]
+    assert getattr(agent, "_images_requested_this_turn", 0) == 0
+
+
+def test_failed_image_can_be_retried_and_successful_image_uses_the_count(monkeypatch):
+    agent = quinn()
+    agent._task = "3 posts, 1 with image and 2 with no images"
+    designer_result(monkeypatch, {"success": True, "qa_pass": False, "asset_id": "bad"})
+    result, _ = agent._request_image({"headline": "Launch", "platform": "linkedin"})
+    assert result.get("error")
+    designer = designer_result(monkeypatch, {"success": True, "qa_pass": True, "asset_id": "good"})
+    result, _ = agent._request_image({"headline": "Launch", "platform": "linkedin"})
+    assert result["success"]
+    result, _ = agent._request_image({"headline": "Another", "platform": "instagram"})
+    assert "No more images" in result["error"]
+    assert len(designer.briefs) == 1
+
+
+def test_automatic_image_prioritises_instagram_and_uses_its_exact_copy():
+    agent = quinn()
+    agent._task = "3 posts, 1 with image and 2 with no images"
+    agent._llm_json_ctx = lambda *a, **kw: {
+        "line1": "Handoffs made clear", "line2": "", "subline": "One place to review"}
+    briefs = []
+    agent._request_image = lambda brief: briefs.append(brief) or ({"success": True}, {})
+    assert agent._picture_for_the_set("Launch", [
+        {"platform": "linkedin", "copy": "Professional decision and workflow"},
+        {"platform": "Instagram", "copy": "Save this visual checklist"},
+    ])
+    assert briefs[0]["platform"] == "instagram"
+    assert briefs[0]["post_copy"] == "Save this visual checklist"

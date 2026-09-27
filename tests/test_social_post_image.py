@@ -108,6 +108,7 @@ def _quinn(monkeypatch):
     # instance so the real scheduling code runs unchanged.
     monkeypatch.setattr(SocialMediaManager, "_dept_id", property(lambda self: None))
     monkeypatch.setattr(SocialMediaManager, "_auto_save", lambda self, *a, **k: None)
+    q.account_post_limits = lambda: dict(q.POST_LIMITS)
     return q
 
 
@@ -146,6 +147,33 @@ def test_other_platforms_still_allow_text_only(monkeypatch):
     out, _ = q._schedule_social_post({"platform": "linkedin", "post_copy": "hello"})
     assert "error" not in out
     assert captured["payload"]["image_url"] is None
+
+
+def test_scheduling_keeps_full_valid_linkedin_copy(monkeypatch):
+    from types import SimpleNamespace
+    q = _quinn(monkeypatch)
+    q.improve_before_showing = lambda copy, **kw: copy
+    q.provider_connected = lambda platform: True
+    approvals, calendar = [], []
+    monkeypatch.setattr("app.services.workflow.approval_service.ApprovalService", lambda:
+                        SimpleNamespace(request_approval=lambda **kw: approvals.append(kw) or {"id": "ap"}))
+    monkeypatch.setattr("app.services.scheduling.calendar_service.CalendarService", lambda:
+                        SimpleNamespace(create_item=lambda cid, row: calendar.append(row) or {"id": "cal"},
+                                        update_item=lambda *a: None))
+    copy = "A useful workflow. " * 140
+    assert 2000 < len(copy.strip()) < 3000
+    result, _ = q._schedule_social_post({"platform": "LinkedIn", "post_copy": copy,
+                                        "scheduled_at": "2026-10-01T10:00:00Z"})
+    assert result["success"]
+    assert approvals[0]["payload"]["post_copy"] == copy.strip()
+    assert calendar[0]["body"] == copy.strip()
+
+
+def test_scheduling_checks_final_rewritten_copy_against_x_limit(monkeypatch):
+    q = _quinn(monkeypatch)
+    q.improve_before_showing = lambda copy, **kw: "long " * 100
+    result, _ = q._schedule_social_post({"platform": "X", "post_copy": "Short caption"})
+    assert "280 limit" in result["error"]
 
 
 def test_the_approval_carries_the_image_not_a_note_about_one(monkeypatch):

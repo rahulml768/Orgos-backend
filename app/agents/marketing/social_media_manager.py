@@ -1379,12 +1379,6 @@ class SocialMediaManager(ContentBaseAgent):
             by_platform["_spare"] = spare
         return by_platform
 
-    @staticmethod
-    def _norm_platform(name) -> str:
-        """X and Twitter are one feed. An image made for one fits a post on the other."""
-        n = str(name or "").strip().lower()
-        return "twitter" if n in ("x", "x.com", "twitter/x", "twitter (x)") else n
-
     #: Actions that mean this turn PLANNED publishing. A plan from any of these and no
     #: post to show is the gap - which door the plan came through does not matter.
     _PLANNING_ACTIONS = ("social_strategy", "social_publishing_calendar",
@@ -1555,33 +1549,39 @@ class SocialMediaManager(ContentBaseAgent):
                 return
 
     def _picture_for_the_set(self, topic: str, posts: list) -> bool:
-        """One picture for a set of posts that has none, made here rather than asked for.
-
-        ONE, not one each. A set of platform posts is one announcement said several ways,
-        and four near-identical cards for it cost four generations to deliver the same
-        thing once. `_attach_to_written_posts` gives it to the post it fits.
+        """Start the requested visuals with one channel's own post and buyer angle.
 
         The line ON the card is written here because it is not the post: a caption is a
         paragraph with hashtags and a card carries two short lines. Failing to write one
         means no picture and the reminder below stands - the fallback is not removed by
         this, only put second.
         """
-        first = next((p for p in posts if isinstance(p, dict) and p.get("copy")), None)
+        if self._remaining_image_count() == 0:
+            return False
+        candidates = [p for p in posts if isinstance(p, dict) and p.get("copy")
+                      and not p.get("asset_id")]
+        # Instagram needs media to publish; start there when the pack's count is limited.
+        first = next((p for p in candidates
+                      if self.canonical_social_platform(p.get("platform")) == "instagram"),
+                     candidates[0] if candidates else None)
         if not first:
             return False
         try:
-            out = self.llm_json(
+            out = self._llm_json_ctx(
                 "Write the two lines that go ON a branded card for this post.\n"
                 "Not the caption - the caption is already written and sits beside the "
                 "card. This is the headline a reader sees in the image: short, concrete, "
                 "in the company's own words, no hashtags, no emoji, no quotation marks. "
                 "Two lines, the second continuing the first.\n"
                 "The subline is one supporting sentence, also concrete.\n"
+                + self.social_channel_brief([first.get("platform")]) + "\n"
                 'Return JSON: {"line1": str, "line2": str, "subline": str}',
-                f"TOPIC: {topic}\n\nTHE POST:\n{str(first.get('copy'))[:900]}",
-                max_tokens=300)
+                evidence=f"TOPIC: {topic}\n\nTHE POST:\n{str(first.get('copy'))[:900]}",
+                max_tokens=300, critique_copy=False)
         except Exception as e:
             log.info(f"could not write the line for the set's picture: {e}")
+            return False
+        if not isinstance(out, dict):
             return False
         line1 = str((out or {}).get("line1") or "").strip()
         line2 = str((out or {}).get("line2") or "").strip()
@@ -1592,9 +1592,7 @@ class SocialMediaManager(ContentBaseAgent):
             "post_copy": str(first.get("copy") or ""),
             "subline": str((out or {}).get("subline") or "").strip(),
             "platform": str(first.get("platform") or "linkedin").strip().lower(),
-            # THE FOUNDER STILL DECIDES. Their own words go down to the Creative Director,
-            # which is where "no picture, just type" is read - so asking for none still
-            # returns a type-led card.
+            # The exact visual brief reaches the designer with this channel's copy.
             "request": (self._task or "").strip(),
         })
         got = res[0] if isinstance(res, tuple) else res
@@ -1609,6 +1607,13 @@ class SocialMediaManager(ContentBaseAgent):
         inf_topic, inf_plats = infer_adapt_from_task(self._task or "")
         topic = topic or inf_topic
         platforms = platforms or inf_plats
+        if isinstance(platforms, str):
+            platforms = [platforms]
+        if not isinstance(platforms, list) or any(not isinstance(p, str) for p in platforms):
+            return self._err("adapt_posts_for_platforms", "platforms must be a list of channel names")
+        platforms = list(dict.fromkeys(self.canonical_social_platform(p) for p in platforms))
+        if any(p not in _SOCIAL_PLATFORMS for p in platforms):
+            return self._err("adapt_posts_for_platforms", "Unsupported social platform requested")
 
         # THE FOUNDER'S OWN WORDS OUTRANK THE MODEL'S CHOICE OF CHANNEL. Asked for "a
         # LinkedIn post", this came back with four posts - twitter, linkedin, instagram
@@ -1625,11 +1630,11 @@ class SocialMediaManager(ContentBaseAgent):
             named = {self.canonical_social_platform(p) for p in spoken}
             kept = [p for p in platforms
                     if self.canonical_social_platform(p) in named]
-            if kept and len(kept) != len(platforms):
+            if len(kept) != len(platforms):
                 dropped = [p for p in platforms
                            if self.canonical_social_platform(p) not in named]
                 log.info(f"founder named {sorted(named)} - dropping {dropped}")
-                platforms = kept
+                platforms = kept or [self.canonical_social_platform(p) for p in spoken]
         if not topic or not platforms:
             return self._err("adapt_posts_for_platforms", "source_topic and platforms required")
         source = (args.get("source_copy") or "").strip()
@@ -1653,16 +1658,7 @@ class SocialMediaManager(ContentBaseAgent):
         asked_len = asked_len if 80 <= asked_len <= 25000 else 0
         bands = self.post_targets(asked_len or None)
         recent = self._recent_openings()
-        # The teardown is only worth running if it reaches the copy. Read here rather
-        # than left as a report the founder saw once and the writer never did.
-        rivals = ""
-        try:
-            rows = self._memory.search_by_type(
-                self.company_id, "what rivals publish and our opening",
-                self.RIVAL_POSTS_MEMORY_TYPE, limit=1)
-            rivals = (rows[0].get("content") or "").strip()[:1200] if rows else ""
-        except Exception as e:
-            log.debug(f"rival teardown unavailable: {e}")
+        # social_shape_brief already reads and includes rival research.
         caps = self.account_post_limits()
         hard = ("HARD limits, counted with the hashtags you write: "
                 + ", ".join(f"{name} {caps.get(key, dflt)}" for key, name, dflt in
@@ -1738,7 +1734,9 @@ class SocialMediaManager(ContentBaseAgent):
             recall_query=f"social posts {topic}",
             max_tokens=2800,
         )
-        posts = data.get("posts") or []
+        generated = data.get("posts") if isinstance(data, dict) else None
+        posts = [p for p in (generated if isinstance(generated, list) else [])
+                 if isinstance(p, dict) and isinstance(p.get("copy"), str) and p["copy"].strip()]
         if not posts:
             return self._empty_llm("adapt_posts_for_platforms")
 
@@ -1750,10 +1748,6 @@ class SocialMediaManager(ContentBaseAgent):
         # X and Twitter are one platform under two names, and the two names arrive from
         # different places - the founder writes X, the tool schema says twitter. Compared
         # raw, the filter drops exactly the post it was asked to keep.
-        def _plat(name) -> str:
-            n = str(name or "").strip().lower()
-            return "twitter" if n in ("x", "x.com", "twitter/x", "twitter (x)") else n
-
         # A REFUSAL IS NOT A POST. "I don't have a confirmed price I can quote here" is
         # the right thing to say to a person who asked us for one; as a caption it is
         # nothing. One reached the drafts table, was recalled as context on the next run,
@@ -1771,16 +1765,17 @@ class SocialMediaManager(ContentBaseAgent):
                              "every draft came back as a refusal to guess rather than "
                              "copy - nothing was written")
 
-        asked = {_plat(p) for p in platforms if str(p).strip()}
+        asked = {self.canonical_social_platform(p) for p in platforms if str(p).strip()}
         if asked:
-            kept = [p for p in posts if _plat((p or {}).get("platform")) in asked]
+            kept = [p for p in posts if self.canonical_social_platform(p.get("platform")) in asked]
             dropped = len(posts) - len(kept)
-            if kept and dropped:
+            if dropped:
                 log.info(f"dropped {dropped} post(s) for platforms nobody asked for: "
                          f"wanted {sorted(asked)}")
                 posts = kept
 
         posts = self.ensure_social_platforms(posts, platforms, topic=topic)
+        posts = self.differentiate_social_posts(posts, topic=topic)
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
         )
@@ -1840,6 +1835,19 @@ class SocialMediaManager(ContentBaseAgent):
         removed_claims = self.drop_invented_specifics(posts)
         # The same check Blake's path runs - see ContentBase.strip_unsourced.
         unsourced = self.strip_unsourced(posts)
+
+        # Later rewrites must not reintroduce the same caption under different labels.
+        from app.services.content.social_channel_strategy import duplicate_channel_posts
+        repeated = duplicate_channel_posts(posts)
+        if repeated:
+            return self._err("adapt_posts_for_platforms",
+                             "Channel adaptation still repeats the same caption. Rewrite the "
+                             "affected channels with distinct angles before saving the batch.")
+        present = {self.canonical_social_platform(p.get("platform")) for p in posts
+                   if str(p.get("copy") or "").strip()}
+        if not asked.issubset(present):
+            return self._err("adapt_posts_for_platforms",
+                             "The draft is incomplete for: " + ", ".join(sorted(asked - present)))
 
         # Stored first: _store_drafts is what pairs each post with its image, and the
         # preview card should show the same pairing that was saved.
@@ -1906,7 +1914,8 @@ class SocialMediaManager(ContentBaseAgent):
                 bare = [str(p.get("platform") or "?") for p in posts
                         if isinstance(p, dict) and not str(p.get("asset_id") or "").strip()]
                 result["without_picture"] = bare or None
-        if bare:
+        remaining_images = self._remaining_image_count()
+        if bare and remaining_images:
             # Logged so a run that produced no picture can be read afterwards: whether
             # this notice was ever put in front of the agent, or the posts came from
             # somewhere else entirely, are different faults with different fixes.
@@ -1916,9 +1925,14 @@ class SocialMediaManager(ContentBaseAgent):
             # and should not have to.
             result["instruction"] += (
                 f" These posts have no picture yet: {', '.join(bare[:6])}. Call "
-                f"`request_image` for each before you show them - one picture per post, "
-                f"in that post's own words. Skip it only where the founder asked for no "
-                f"picture.")
+                f"`request_image` for up to {remaining_images} of them, respecting any "
+                f"channel the founder specified. Use each post's own words, buyer problem "
+                f"and channel-specific visual treatment. Never exceed the requested count.")
+        if any(self.canonical_social_platform(p.get("platform")) == "instagram"
+               and not p.get("asset_id") for p in posts):
+            result["instruction"] += (
+                " Instagram copy without an image/video is a draft only; say that media "
+                "is required before publishing it as a feed post.")
 
         if unsourced:
             # SAID BEFORE THE POST, NOT AFTER IT. A founder who has already read a post
@@ -2250,7 +2264,7 @@ class SocialMediaManager(ContentBaseAgent):
                 f"and not a result. Present no number as measured performance.")
 
     def _schedule_social_post(self, args: dict):
-        platform = (args.get("platform") or "").strip().lower()
+        platform = self.canonical_social_platform(args.get("platform"))
         copy = (args.get("post_copy") or "").strip()
         if not platform or not copy:
             return self._err("schedule_social_post", "platform and post_copy required")
@@ -2265,6 +2279,15 @@ class SocialMediaManager(ContentBaseAgent):
 
         # Posts a person approves should pass the critic first - same gate as adapt tools.
         copy = self.improve_before_showing(copy, channel=platform, topic=campaign or title)
+        checked = [{"platform": platform, "copy": copy}]
+        over = self.enforce_post_limits(checked, self.account_post_limits())
+        copy = checked[0]["copy"]
+        if not copy:
+            return self._err("schedule_social_post", "Post copy is empty after review")
+        if over:
+            return self._err("schedule_social_post",
+                             f"Post is {over[0]['actual']} characters against {platform}'s "
+                             f"{over[0]['limit']} limit. Shorten it and submit again.")
 
         # A real picture, not a note about one. `media_notes` was always prose - "carousel,
         # 3 slides" - so nothing an approval carried could ever be published with an image.
@@ -2303,7 +2326,7 @@ class SocialMediaManager(ContentBaseAgent):
                 "platform": platform,
                 "status": "scheduled",
                 "scheduled_at": sched_iso,
-                "body": copy[:20000],
+                "body": copy,
                 "author_name": self.node.get("name"),
                 "author_role": self.ROLE,
                 "metadata": {"media_notes": media, "campaign": campaign,
@@ -2319,7 +2342,7 @@ class SocialMediaManager(ContentBaseAgent):
             type="social_post",
             payload={
                 "platform": platform,
-                "post_copy": copy[:2000],
+                "post_copy": copy,
                 "scheduled_at": scheduled,
                 "media_notes": media,
                 "campaign": campaign,
@@ -2400,7 +2423,7 @@ class SocialMediaManager(ContentBaseAgent):
         for i, raw in enumerate(raw_posts):
             if not isinstance(raw, dict):
                 continue
-            platform = (raw.get("platform") or "").strip().lower()
+            platform = self.canonical_social_platform(raw.get("platform"))
             copy = (raw.get("post_copy") or "").strip()
             scheduled = (raw.get("scheduled_at") or "").strip() or "asap"
             if not platform or not copy:
@@ -2417,6 +2440,7 @@ class SocialMediaManager(ContentBaseAgent):
             # something that cannot be sent. Cleaned and measured here like everywhere
             # else; still too long is a skip with the number in it, not a silent truncation
             # that posts half a sentence.
+            copy = self.improve_before_showing(copy, channel=platform, topic=campaign)
             checked = [{"platform": platform, "copy": copy,
                         "hashtags": raw.get("hashtags") or ""}]
             over = self.enforce_post_limits(checked, self.account_post_limits())
@@ -2451,7 +2475,6 @@ class SocialMediaManager(ContentBaseAgent):
                 })
                 continue
 
-            copy = self.improve_before_showing(copy, channel=platform, topic=campaign)
             title = (raw.get("title") or f"{campaign} · {platform}")[:500]
             sched_iso = scheduled
             if scheduled.lower() != "asap":

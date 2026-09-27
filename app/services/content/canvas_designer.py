@@ -284,7 +284,8 @@ def design(agent, *, headline: str, content: str, platform: str,
     logo = agent._brand_logo_path()
     if not logo:
         return {}
-    plat = (platform or "linkedin").strip().lower()
+    from app.services.content.social_channel_strategy import canonical_platform, channel_brief
+    plat = canonical_platform(platform or "linkedin")
     labels = site_section_labels(agent)
     brief = agent._llm_json_ctx(
         _BRIEF.format(platform=plat, content=(content or headline)[:1800],
@@ -292,7 +293,7 @@ def design(agent, *, headline: str, content: str, platform: str,
                       request=(f"THE FOUNDER SAID ABOUT THE PICTURE: {request}\n"
                                if request else ""),
                       sections=", ".join(labels) or "(none captured)",
-                      taste=_taste(agent.company_id)),
+                      taste=_taste(agent.company_id)) + "\n\n" + channel_brief([plat]),
         recall_query=f"design {headline[:60]}", max_tokens=1500,
         critique_copy=False) or {}
     texts = [str(t).strip() for t in (brief.get("texts") or []) if str(t).strip()]

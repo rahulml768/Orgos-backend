@@ -1125,13 +1125,8 @@ class ContentBaseAgent(EmployeeAgent):
 
     @staticmethod
     def canonical_social_platform(value: str) -> str:
-        raw = str(value or "").strip().lower().replace("_", " ")
-        aliases = {
-            "x": "twitter", "x/twitter": "twitter", "twitter/x": "twitter",
-            "tweet": "twitter", "tweets": "twitter", "insta": "instagram",
-            "ig": "instagram", "linkdin": "linkedin", "fb": "facebook",
-        }
-        return aliases.get(raw, raw)
+        from app.services.content.social_channel_strategy import canonical_platform
+        return canonical_platform(value)
 
     def ensure_social_platforms(
         self, posts: list, requested: list[str], *, topic: str = "",
@@ -1141,7 +1136,8 @@ class ContentBaseAgent(EmployeeAgent):
         A combined Twitter + LinkedIn request repeatedly returned LinkedIn only.
         Re-ask only for missing channels, then merge; never regenerate good posts.
         """
-        out = [p for p in (posts or []) if isinstance(p, dict)]
+        out = [p for p in (posts or []) if isinstance(p, dict)
+               and isinstance(p.get("copy"), str) and p["copy"].strip()]
         wanted: list[str] = []
         for platform in requested or []:
             canonical = self.canonical_social_platform(platform)
@@ -1149,7 +1145,7 @@ class ContentBaseAgent(EmployeeAgent):
                 wanted.append(canonical)
         present = {
             self.canonical_social_platform(p.get("platform"))
-            for p in out
+            for p in out if str(p.get("copy") or "").strip()
         }
         missing = [p for p in wanted if p not in present]
         if not missing:
@@ -1161,6 +1157,7 @@ class ContentBaseAgent(EmployeeAgent):
                 "Write exactly ONE complete post for EACH missing platform. Do not "
                 "return any platform already present. Twitter means X. No markdown "
                 "emphasis, no invented URL, no decorative launch emoji.\n"
+                + self.social_channel_brief(missing) + "\n"
                 'Return JSON: {"posts": [{"platform": str, "copy": str, '
                 '"hashtags": str, "cta": str, "format": str}]}',
                 recall_query=f"social posts {topic}",
@@ -1169,15 +1166,56 @@ class ContentBaseAgent(EmployeeAgent):
         except Exception as e:
             log.warning(f"missing social platform retry failed: {e}")
             return out
-        for post in retry.get("posts") or []:
+        retry_posts = retry.get("posts") if isinstance(retry, dict) else None
+        for post in retry_posts if isinstance(retry_posts, list) else []:
             if not isinstance(post, dict):
                 continue
             platform = self.canonical_social_platform(post.get("platform"))
-            if platform in missing:
+            if platform in missing and isinstance(post.get("copy"), str) and post["copy"].strip():
                 fixed = dict(post)
                 fixed["platform"] = "Twitter" if platform == "twitter" else platform.title()
                 out.append(fixed)
                 missing.remove(platform)
+        return out
+
+    @staticmethod
+    def social_channel_brief(platforms=None) -> str:
+        from app.services.content.social_channel_strategy import channel_brief
+        return channel_brief(platforms)
+
+    def differentiate_social_posts(self, posts: list, *, topic: str = "") -> list:
+        import json
+        from app.services.content.social_channel_strategy import duplicate_channel_posts
+        indices = duplicate_channel_posts(posts)
+        if not indices:
+            return posts
+        targets = [{"index": i, "platform": posts[i].get("platform"),
+                    "copy": posts[i].get("copy")} for i in indices]
+        try:
+            rewritten = self._llm_json_ctx(
+                "These captions repeat another channel's copy. Rewrite only these indices "
+                "with a different relevant angle, opening and structure; keep verified "
+                "product facts. Changing hashtags alone is insufficient.\n"
+                + self.social_channel_brief([p["platform"] for p in targets])
+                + '\nReturn JSON: {"posts": [{"index": int, "copy": str, "hashtags": str, "cta": str}]}',
+                evidence=json.dumps(targets, ensure_ascii=False),
+                recall_query=f"social posts {topic}", max_tokens=2200, critique_copy=False)
+        except Exception as exc:
+            log.warning(f"channel rewrite unavailable: {exc}")
+            return posts
+        out = [dict(p) for p in posts]
+        seen = set()
+        rewrites = rewritten.get("posts") if isinstance(rewritten, dict) else None
+        for row in rewrites if isinstance(rewrites, list) else []:
+            if not isinstance(row, dict):
+                continue
+            index = row.get("index")
+            if (type(index) is not int or index not in indices or index in seen
+                    or not isinstance(row.get("copy"), str) or not row["copy"].strip()):
+                continue
+            seen.add(index)
+            out[index].update({key: row[key] for key in ("copy", "hashtags", "cta")
+                               if isinstance(row.get(key), str)})
         return out
 
     def ground_social_urls(self, posts: list, source_text: str = "") -> list:
@@ -1551,6 +1589,7 @@ class ContentBaseAgent(EmployeeAgent):
 
         parts: list[str] = [
             lead
+            + self.social_channel_brief() + "\n"
             # A CAP IS NOT A TARGET. "Twitter 280" told the writer where to stop and
             # nothing about where to aim: tweets came out at 114 characters of an
             # available 280, LinkedIn posts at 250 of an available 3000.
@@ -2296,6 +2335,256 @@ class ContentBaseAgent(EmployeeAgent):
         return dashes, (dashes / words * 1000) if words else 0.0
 
     @staticmethod
+    def _unbold_keywords(text: str, keywords: list) -> str:
+        """A keyword is ordinary prose. Set in bold it reads as stuffing - the exact look
+        a keyword brief exists to avoid - so any bold or italic around one comes off."""
+        for k in keywords or []:
+            k = str(k).strip()
+            if k:
+                text = re.sub(r"(\*\*|__|\*|_)(" + re.escape(k) + r")\1", r"\2", text,
+                              flags=re.I)
+        return text
+
+    #: Longest piece the editor reads in one call.
+    _EDITOR_CHARS = 16000
+
+    @staticmethod
+    def _locate_once(text: str, find: str) -> tuple[int, int] | None:
+        """Where `find` sits in `text`, ignoring markdown emphasis and spacing - or None
+        unless it matches exactly once. The editor quotes prose, not markup: four of its
+        right edits were dropped because the article said "**Ready to start...**" and
+        the quote said "Ready to start...". Once, or not at all, still holds."""
+        if text.count(find) == 1:
+            i = text.find(find)
+            return i, i + len(find)
+        tokens = find.split()
+        if not tokens:
+            return None
+        # The editor also quotes with its own characters: it writes "tear‑down" with a
+        # non-breaking hyphen where the article, already cleaned, has a plain one. Any
+        # hyphen matches any hyphen, any quote any quote.
+        def token_rx(tok: str) -> str:
+            rx = re.escape(tok.strip("*_"))
+            rx = re.sub(r"(\\-|‐|‑|‒)", "[-‐‑‒]", rx)
+            rx = re.sub(r"(\\'|'|’|‘)", "['‘’]", rx)
+            return re.sub(r'(\\"|"|“|”)', '["“”]', rx)
+        gap = r"[*_]{0,3}\s+[*_]{0,3}"
+        pattern = r"[*_]{0,3}" + gap.join(token_rx(t) for t in tokens) + r"[*_]{0,3}"
+        found = list(re.finditer(pattern, text))
+        if len(found) != 1:
+            return None
+        return found[0].start(), found[0].end()
+
+    def _editor_company_names(self, sources: str) -> list[str]:
+        """Companies a piece can make claims about: ours, and a client's from its CLIENT
+        block ("Title: NCA Excavating | Local ..." -> "NCA Excavating", and its first word
+        "NCA", which is how articles tend to refer back to it)."""
+        names: list[str] = []
+        try:
+            ours = (self._company_name() or "").strip()
+            if ours:
+                names.append(ours)
+        except Exception:
+            pass
+        m = re.search(r"(?m)^Title:\s*([^|\-–—\n]+)", sources or "")
+        if m and m.group(1).strip():
+            client = m.group(1).strip()
+            names.append(client)
+            first = client.split()[0]
+            if len(first) >= 3 and first.lower() not in {"the", "local", "best"}:
+                names.append(first)
+        return list(dict.fromkeys(names))
+
+    def _editor_pass(self, text: str, sources: str, keywords: list | None = None) -> str:
+        """Fix what a careful editor would, in three short reads rather than one long one.
+
+        One call over the whole article missed most of it: across runs it caught two of
+        five invented claims, then none, and never a heading written "Overlook Utility
+        Disconnections" beside "Ignoring Permitting Requirements". Short inputs are read
+        closely, so each job gets its own: every sentence about a company, checked against
+        the sources one by one; the headings, as a list; then the whole piece for grammar
+        and keyword sentences that read bolted on. Everything comes back as exact edits,
+        applied only when the quoted text is found once and no keyword is lost. Never
+        raises: whatever part fails, the text goes through as it was.
+        """
+        if not text or len(text) < 600 or len(text) > self._EDITOR_CHARS:
+            return text
+        counts = {"claim": 0, "heading": 0, "grammar": 0}
+        text = self._editor_claims(text, sources, keywords, counts)
+        text = self._editor_headings(text, counts)
+        text = self._editor_general(text, sources, keywords, counts)
+        if any(counts.values()):
+            log.info(f"editor pass applied: {counts}")
+        return text
+
+    def _editor_json(self, system: str, user: str, max_tokens: int = 2500) -> dict:
+        try:
+            from app.agents.ceo.agent import _llm_call_resilient
+            import json as _json
+            resp = _llm_call_resilient(messages=[{"role": "system", "content": system},
+                                                 {"role": "user", "content": user}],
+                                       temperature=0.1, max_tokens=max_tokens)
+            raw = (resp.choices[0].message.content or "").strip()
+            i, j = raw.find("{"), raw.rfind("}")
+            data = _json.loads(raw[i:j + 1]) if i >= 0 and j > i else {}
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            log.warning(f"editor read skipped: {e}")
+            return {}
+
+    def _apply_edit(self, text: str, find: str, repl: str, keywords: list | None) -> str | None:
+        """The text with one edit made, or None when it cannot be made safely."""
+        if len(find) < 6:
+            return None
+        span = self._locate_once(text, find)
+        if span is None:
+            log.info(f"editor edit skipped (no single match): {find[:80]!r}")
+            return None
+        repl = repl.replace("‑", "-").replace("‐", "-")
+        candidate = text[:span[0]] + repl + text[span[1]:]
+        # An edit may not cost a keyword the founder asked for. Measured: an editor
+        # cutting a "bolted-on" sentence took the only mention of the TARGET keyword
+        # with it, undoing the keyword pass that had just put it there.
+        if keywords and (len(self._missing_keywords(candidate, keywords))
+                         > len(self._missing_keywords(text, keywords))):
+            log.info(f"editor edit skipped (would remove a keyword): {find[:80]!r}")
+            return None
+        return candidate
+
+    def _company_sentences(self, text: str, sources: str) -> list[str]:
+        """Every sentence naming a company this piece can make claims about, or picking
+        one up with their/they/our/we right after it."""
+        names = [n for n in self._editor_company_names(sources) if n]
+        out, prev_named = [], False
+        for s in re.split(r"(?<=[.!?])\s+|\n+", text):
+            s_clean = s.strip()
+            if len(s_clean) < 12 or s_clean.startswith("#"):
+                prev_named = False
+                continue
+            named = any(n.lower() in s_clean.lower() for n in names)
+            refers = bool(re.match(r"(?i)[*_]*(their|they|our|we|its)\b", s_clean)) and prev_named
+            if named or refers:
+                out.append(s_clean)
+            prev_named = named or refers
+        return out[:40]
+
+    def _editor_claims(self, text: str, sources: str, keywords, counts: dict) -> str:
+        sentences = self._company_sentences(text, sources)
+        if not sentences:
+            return text
+        data = self._editor_json(
+            "You check claims about companies before a piece is published. For EACH "
+            "numbered sentence: does the SOURCES support everything it says about the "
+            "company - each service it lists, who works there, how it works, what it "
+            "achieved? A listed service counts only if the SOURCES name it for that "
+            "company (or a plain synonym of one they name). For a sentence that is not "
+            "fully supported, give a rewrite that keeps its point and says only what the "
+            "SOURCES support - drop each unsupported item, or make it general advice "
+            "that names no company. Keep markdown such as ** as it is. Keep these "
+            "phrases wherever they appear: " + ("; ".join(map(str, keywords or [])) or "none")
+            + ".\nReturn JSON: {\"verdicts\": [{\"n\": int, \"supported\": bool, "
+            "\"rewrite\": str}]} with one entry per sentence.",
+            f"SOURCES:\n{(sources or '(none)')[:6000]}\n\nSENTENCES:\n"
+            + "\n".join(f"{n}. {s}" for n, s in enumerate(sentences, 1)))
+        for v in data.get("verdicts") or []:
+            if not isinstance(v, dict) or v.get("supported") is not False:
+                continue
+            try:
+                s = sentences[int(v.get("n")) - 1]
+            except (TypeError, ValueError, IndexError):
+                continue
+            new = self._apply_edit(text, s, str(v.get("rewrite") or "").strip(), keywords)
+            if new is not None:
+                text, counts["claim"] = new, counts["claim"] + 1
+        return text
+
+    def _editor_headings(self, text: str, counts: dict) -> str:
+        lines = text.split("\n")
+        idx = [i for i, ln in enumerate(lines) if re.match(r"#{2,6}\s", ln.strip())]
+        if len(idx) < 2:
+            return text
+        heads = [lines[i].strip() for i in idx]
+        # NAME THE FORM, THEN JUDGE IT. Asked only to "correct what is wrong", the same
+        # model fixed a bare-verb heading in one run and passed it in the next. Made to
+        # state each heading's grammatical form first, it has to look at every one.
+        data = self._editor_json(
+            "Proofread these article subheadings. For EACH one, first name its form - "
+            "\"gerund\" (starts with an -ing verb), \"noun\" (a noun phrase), \"bare_verb\" "
+            "(starts with a verb in its base form), or \"other\" - and whether it is "
+            "grammatical. A heading is WRONG when it is ungrammatical, or when it is a "
+            "bare_verb while its siblings share another form: it then reads as an "
+            "instruction, not a topic. Give a correction ONLY for a wrong heading, changing "
+            "the fewest words, keeping its meaning and any keyword. A heading that reads "
+            "well stays exactly as it is - never rephrase for uniformity alone.\n"
+            "Return JSON: {\"headings\": [{\"n\": int, \"form\": str, \"wrong\": bool, "
+            "\"fix\": str}]} - one entry per heading, in order; \"fix\" is empty unless wrong.",
+            "\n".join(f"{n}. {h.lstrip('#').strip()}" for n, h in enumerate(heads, 1)),
+            max_tokens=1600)
+        for entry in data.get("headings") or []:
+            if not isinstance(entry, dict) or not entry.get("wrong"):
+                continue
+            try:
+                k = int(entry.get("n")) - 1
+                i, old = idx[k], heads[k]
+            except (TypeError, ValueError, IndexError):
+                continue
+            # The level comes from the article, not the reply: asked for text, a model
+            # returns text, and a check that the reply kept "###" rejected every fix.
+            level = re.match(r"#+", old).group(0)
+            new = str(entry.get("fix") or "").strip().lstrip("#").strip()
+            if new and new != old.lstrip("#").strip():
+                lines[i] = f"{level} {new}"
+                counts["heading"] += 1
+        return "\n".join(lines)
+
+    def _editor_general(self, text: str, sources: str, keywords, counts: dict) -> str:
+        """Grammar and bolted-on keyword sentences, paragraph by paragraph.
+
+        Handed the whole article, the editor let "Overlook these details can lead to
+        costly delays" through in two production runs - a sentence that does not parse,
+        in the opening paragraph. Numbered paragraphs are read one by one, the way the
+        claims list is, and only the paragraphs that need a fix come back.
+        """
+        paras = [p for p in re.split(r"\n\s*\n", text)
+                 if len(p.strip()) > 40 and not p.strip().startswith("#")][:40]
+        if not paras:
+            return text
+        data = self._editor_json(
+            "You are the final copy editor. Read EACH numbered paragraph and correct only "
+            "real errors: GRAMMAR (a sentence without a proper subject or verb, agreement, "
+            "articles, a sentence that does not parse) and BOLTED-ON (a sentence or clause "
+            "that exists only to hold a keyword - merge it into its neighbour). Change the "
+            "fewest words; keep meaning, facts, markdown and length. Do not mark your "
+            "changes - no bold or italics added. No edits for style you merely prefer. "
+            "Keep these phrases present: "
+            + ("; ".join(map(str, keywords or [])) or "none")
+            + ".\nReturn JSON: {\"fixes\": [{\"n\": int, \"paragraph\": str}]} - only for "
+            "paragraphs you changed, each returned whole; empty when all are clean.",
+            "\n\n".join(f"[{n}] {p.strip()}" for n, p in enumerate(paras, 1)),
+            max_tokens=4000)
+        for fx in data.get("fixes") or []:
+            if not isinstance(fx, dict):
+                continue
+            try:
+                old = paras[int(fx.get("n")) - 1].strip()
+            except (TypeError, ValueError, IndexError):
+                continue
+            new_p = str(fx.get("paragraph") or "").strip()
+            # Asked to fix "Overlook these details", it returned "**Overlooking** these
+            # details" - the correction marked like a tracked change. Emphasis a paragraph
+            # did not have before the fix is not part of the fix.
+            if "**" not in old and "**" in new_p:
+                new_p = new_p.replace("**", "")
+            # A fix, not a rewrite: a paragraph that grows or shrinks by more than a
+            # quarter was rewritten, and that is not this pass's job.
+            if not new_p or new_p == old or not (0.75 <= len(new_p) / max(1, len(old)) <= 1.25):
+                continue
+            new = self._apply_edit(text, old, new_p, keywords)
+            if new is not None:
+                text, counts["grammar"] = new, counts["grammar"] + 1
+        return text
+
+    @staticmethod
     def _missing_keywords(text: str, keywords: list) -> list[str]:
         """Keywords not in the text, compared the way a search engine would: case- and
         hyphen-insensitive, so "tear-down" and "tear‑down" are one word."""
@@ -2320,10 +2609,14 @@ class ContentBaseAgent(EmployeeAgent):
                 {"role": "system", "content":
                     "You edit a finished article. Work each phrase below into it exactly as "
                     "written, once, inside a sentence where it genuinely belongs - usually by "
-                    "adjusting a sentence that already talks about that thing. Change nothing "
-                    "else: same headings, same order, same facts, same length give or take a "
-                    "sentence. Never add a list of keywords or a new section for them. Return "
-                    "the whole article in markdown and nothing else."},
+                    "adjusting a sentence that already talks about that thing. The sentence "
+                    "around it must stay grammatical: adjust its articles and verbs to fit "
+                    "the phrase (never 'a seasoned residential demolition contractors'). No "
+                    "bold, italics or quotes around it - it is ordinary prose. Never add a "
+                    "sentence whose only job is to hold the phrase, a list of keywords, or a "
+                    "new section. Change nothing else: same headings, order, facts and length "
+                    "give or take a sentence. Return the whole article in markdown and "
+                    "nothing else."},
                 {"role": "user", "content":
                     "PHRASES TO WORK IN:\n" + "\n".join(f"- {k}" for k in missing)
                     + f"\n\nARTICLE:\n{text}"},
@@ -2585,8 +2878,22 @@ class ContentBaseAgent(EmployeeAgent):
         # worked in here, before the style and dash passes so its sentence is cleaned too.
         if keywords:
             final = self._work_in_keywords(final, keywords)
+            # A second pass only for what the first left out - measured, one pass placed
+            # three of four and the fourth shipped missing.
+            if self._missing_keywords(final, keywords):
+                final = self._work_in_keywords(final, keywords)
+            final = self._unbold_keywords(final, keywords)
             report["final"] = final
         report["keywords_missing"] = self._missing_keywords(final, keywords or [])
+
+        # An editor's last read, as exact edits rather than a rewrite: claims about any
+        # company that the sources do not hold, grammar, and keyword sentences that read
+        # bolted on. Measured on a client article: it gave the client "a multidisciplinary
+        # team of civil engineers and geotechnical technicians" found nowhere on their
+        # site, and the claims critic never saw it - it only judges copy for our own brand.
+        final = self._editor_pass(final, src or "", keywords)
+        report["keywords_missing"] = self._missing_keywords(final, keywords or [])
+        report["final"] = final
 
         # Style gate AFTER the expansion, not before. Measured: a pass placed earlier
         # took dash density from 27 to 5, and the expander then wrote the piece back up
@@ -2934,8 +3241,20 @@ class ContentBaseAgent(EmployeeAgent):
 
     @staticmethod
     def _norm_platform(name) -> str:
-        n = str(name or "").strip().lower()
-        return "twitter" if n in ("x", "x.com", "twitter/x", "twitter (x)") else n
+        return ContentBaseAgent.canonical_social_platform(name)
+
+    def _remaining_image_count(self) -> int:
+        from app.agents.brief_checks import wholly_text_only
+        from app.agents.marketing.director import requested_image_count, requested_post_count
+        from app.agents.marketing.social_preview import platforms_named_in
+
+        task = getattr(self, "_task", "") or ""
+        if wholly_text_only(task):
+            return 0
+        total = max(1, requested_post_count(task), len(platforms_named_in(task)),
+                    len(getattr(self, "_posts_this_turn", None) or []))
+        allowed = requested_image_count(task, total)
+        return max(0, allowed - getattr(self, "_images_requested_this_turn", 0))
 
     def _request_image(self, args: dict):
         """Ask the creative designer for one image, with nothing summarised in between.
@@ -2952,21 +3271,13 @@ class ContentBaseAgent(EmployeeAgent):
         # "3 posts, 1 with an image" when it briefs the team - but asked straight to the
         # social manager there is no director, and this made a second image for a post
         # the founder wanted text-only. Same count, read the same way, on this path too.
-        try:
-            from app.agents.marketing.director import (requested_image_count,
-                                                        requested_post_count)
-            task = getattr(self, "_task", "") or ""
-            allowed = requested_image_count(task, max(1, requested_post_count(task)))
-        except Exception:
-            allowed = None
         made = getattr(self, "_images_requested_this_turn", 0)
-        if allowed is not None and made >= allowed:
+        if self._remaining_image_count() == 0:
             return self._err(
                 "request_image",
-                f"The founder asked for {allowed} image{'s' if allowed != 1 else ''} in "
-                f"this set and {'it has' if made == 1 else 'they have'} been made. The "
-                "remaining posts go out as text - that is what was asked, not a gap.")
-        self._images_requested_this_turn = made + 1
+                "No more images are requested in this set. Respect the founder's "
+                "text-only or image-count brief. Instagram copy without media remains "
+                "a draft and cannot be published as a feed post.")
         try:
             from app.agents.registry import agent_for
             from app.repositories.agent_repository import AgentRepository
@@ -3020,14 +3331,20 @@ class ContentBaseAgent(EmployeeAgent):
         # headline it reads as generic and hands back the brand's own sentences to write
         # from - then renders on the next call whatever comes back. Called once from here,
         # that deliberate first refusal looked like a failure and the post lost its image.
-        for _ in (1, 2):
-            out = designer._design_creative(brief)
-            result = out[0] if isinstance(out, tuple) else out
-            if isinstance(result, dict) and result.get("success"):
-                break
+        result = None
+        try:
+            for _ in (1, 2):
+                out = designer._design_creative(brief)
+                result = out[0] if isinstance(out, tuple) and out else out
+                if isinstance(result, dict) and result.get("success"):
+                    break
+        except Exception as exc:
+            log.warning(f"request_image: designer failed: {exc}")
+            result = {"error": "The designer could not finish the image"}
         if not isinstance(result, dict) or not result.get("success") or result.get("qa_pass") is not True:
-            why = str((result or {}).get("error") or (result or {}).get("why")
-                      or (result or {}).get("qa_issues")
+            failure = result if isinstance(result, dict) else {}
+            why = str(failure.get("error") or failure.get("why")
+                      or failure.get("qa_issues")
                       or "the image did not pass design QA")[:200]
             # THE IMAGE FAILED, NOT THE POST. Told only why, the writer treated a missing
             # picture as a missing post: asked for three posts, one with an image, it
@@ -3043,7 +3360,8 @@ class ContentBaseAgent(EmployeeAgent):
         asset_id = result.get("asset_id")
         if not asset_id:
             return self._err("request_image", "the designer returned no image asset id")
-        self._record_asset_from_designer(asset_id, args.get("platform") or "")
+        self._images_requested_this_turn = made + 1
+        self._record_asset_from_designer(asset_id, platform)
         # The id, in the job file, as a fact. Whoever schedules or reuses this picture
         # later - another specialist this turn, or a follow-up message - needs the real id
         # rather than the knowledge that some image exists.
