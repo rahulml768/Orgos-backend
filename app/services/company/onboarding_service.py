@@ -679,6 +679,15 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
         from uuid import UUID
         updated = self._company_repo.update(UUID(company_id), {"onboarding_completed": True})
         log.info(f"Onboarding completed for company {company_id}")
+        # Everything below is follow-up work - a research re-kick and the welcome email -
+        # and none of it is something the founder is waiting to see. It ran inline, so the
+        # "Launch dashboard" button sat spinning for as long as a site crawl and an email
+        # took. It now runs after the response; the flag above is all the button needs.
+        import threading
+        threading.Thread(target=self._after_complete, args=(company_id,), daemon=True).start()
+        return updated
+
+    def _after_complete(self, company_id: str) -> None:
         # THE NET UNDER THE SIGNUP THREAD. create_company kicks the research off in a
         # daemon thread, and a deploy or a restart landing in the minute that thread is
         # running used to leave the company permanently without its knowledge sheet, its
@@ -699,7 +708,6 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
         except Exception as e:
             log.warning(f"Profile research re-kick on complete failed for {company_id}: {e}")
         self._send_welcome_once(company_id)
-        return updated
 
     def _send_welcome_once(self, company_id: str) -> None:
         """The first email, with what was actually read off their site in it.
