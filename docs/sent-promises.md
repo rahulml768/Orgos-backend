@@ -30,6 +30,51 @@ stay on the ledger.
 | Prepare | `ProactiveWorkService` | Up to 5 open promises from the last 21 days (soonest due first) become `proactive_work` jobs of kind `commitment`. They get their own budget of 5 per day, on top of the 3 for other job kinds, and are claimed first. |
 | Deliver | same | A document plus an Alex chat that starts with "You promised X - due Y" and quotes the sentence. |
 
+## Follow-through (migration 122)
+
+Apply `migrations/122_promise_follow_through.sql` after 121.
+
+**Made by the right specialist.** For a promised *deliverable*, `promise_work.pick_specialist`
+matches the promise to a role:
+
+| Promise mentions | Role |
+| --- | --- |
+| deck, slides, presentation, pitch | `presentation_specialist` |
+| proposal, quote, SOW, estimate | `account_executive`, then `sales_director` |
+| blog, article, copy, one-pager, case study | `content_writer` |
+| analysis, research, report, comparison, market | `research_analyst`, then `marketing_analyst`, then `sales_analyst` |
+
+The specialist is used only if the workspace has that role installed. It runs restricted
+(`_restricted = True`), so it can research and write but cannot post, send or spend. The
+result records `prepared_by`. If there is no match, the run fails, or it produces nothing
+usable, the job falls back to Alex's own draft; the promise is still prepared. A deck in
+the founder's Drive (an external artifact) never gets an email, because the founder
+decides who may see it.
+
+**Approve and send.** Alex may return an `email` alongside the work. For a specialist's
+text deliverable, one small model call writes a covering email instead.
+`promise_work.valid_email` refuses anything with a placeholder (`[date]`, `{{name}}`,
+`TBD`) or the wrong length. An unusable email drops only the one-click send; the prepared
+work is still delivered. At delivery, `raise_send_approval` creates exactly one
+`promise_reply` approval per job:
+
+- The job records it in `approval_id`. After a crash, the approval is found again by
+  `payload->>work_id`.
+- The sending mailbox is the one the promise was made from. If that cannot be told (two
+  mailboxes and no match), no approval is raised and the chat says why.
+
+When approved, `ApprovalService._execute_promise_reply` sends through the shared
+`_send_from_mailbox`: threaded when the thread is known, from the settled account. Only a
+real send closes the promise. The founder's edits to subject and body are what goes out.
+Slack and WhatsApp cards show what was promised and the full text.
+
+**Reminder.** `PromiseReminder` (heartbeat step "promise reminders") runs after
+preparation. Between 09:00 and 20:00 company time, it sends one message per workspace
+listing open promises due today or tomorrow. Each line shows the promise's state: draft
+ready to approve, approved, prepared, being prepared, not prepared, or needs you. Each due
+date is reminded once (`reminded_for`), and a moved due date is reminded again. A reminder
+is marked only after a channel accepted it. It is not broadcast to Slack.
+
 ## Guards
 
 - **Quote must match.** A promise is recorded only if its quote appears verbatim, ignoring
@@ -47,8 +92,9 @@ stay on the ledger.
 - **Meeting times are real.** Meeting promises get real open slots from
   `AvailabilityService` only when the calendar was actually checked. Otherwise the draft
   uses marked placeholders.
-- **Nothing is sent.** Research keeps the same read-only toolset as other proactive work.
-  The founder reviews and sends the prepared work.
+- **Nothing is sent without approval.** Research keeps the same read-only toolset as
+  other proactive work, and specialists run restricted. The only send is a
+  `promise_reply` approval that the founder approves.
 - **Owner/admin only.** The endpoints require full workspace access, because this is the
   founder's own mail.
 
@@ -68,3 +114,8 @@ Tests use a mocked database and a mocked model. Before claiming this works in
 production, apply the migration in staging and run a real mailbox end to end: consent,
 sent backfill, promise extraction, prepared work, and settlement by a later reply.
 Extraction quality (precision and recall) on real sent mail has not been measured.
+Specialist runs and the approve-and-send path also need a staging check with a real
+Gmail account: a threaded reply, and a send from a secondary account.
+
+**Known limit.** A Slack or WhatsApp "edit by instruction" works only for `inbound_reply`.
+For a `promise_reply`, edit the text in the app. The same limit applies to `chase_ack`.

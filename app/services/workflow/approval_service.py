@@ -202,6 +202,14 @@ class ApprovalService:
                 head.append(f":warning: I could not answer: {payload['unknowns']}")
             body = (payload.get("body") or "").strip()
             return "\n".join(head + ([body[:600]] if body else []))
+        if type_ == "promise_reply":
+            # What was promised leads: it is what the founder is checking the draft against.
+            head = [f"Send to {(payload.get('to') or 'them').strip()}"
+                    + (f" from {payload['reply_from']}" if payload.get("reply_from") else "")]
+            if payload.get("promised"):
+                head.append(f"You promised: {str(payload['promised'])[:200]}")
+            body = (payload.get("body") or "").strip()
+            return "\n".join(head + ([body[:600]] if body else []))
         if type_ == "email_campaign":
             subj = (payload.get("subject_line") or "").strip()
             seg = (payload.get("segment") or "").strip()
@@ -856,6 +864,8 @@ class ApprovalService:
                 return self._execute_inbound_reply(payload)
             if type_ == "chase_ack":
                 return self._execute_chase_ack(payload)
+            if type_ == "promise_reply":
+                return self._execute_promise_reply(payload)
             if type_ == "scheduling_offer":
                 return self._execute_scheduling_offer(payload)
             if type_ == "outreach_sequence":
@@ -1902,6 +1912,15 @@ class ApprovalService:
         out at length: the account was settled when the draft was raised and travels on the
         payload, so what goes out comes from the mailbox they were shown.
         """
+        return self._send_from_mailbox(payload, label="chase")
+
+    def _send_from_mailbox(self, payload: dict, *, label: str) -> dict:
+        """One approved plain-text email, from the mailbox named on the payload.
+
+        Threaded when the conversation is known, because that is where it belongs: a
+        separate email, unconnected to what they wrote, is a second thing for them to work
+        out. Shared by every approval that sends a person-to-person message this way.
+        """
         company_id = payload.get("company_id")
         to = (payload.get("to") or "").strip()
         body = (payload.get("body") or "").strip()
@@ -1927,7 +1946,7 @@ class ApprovalService:
                 company_id, "gmail", action, props,
                 account_ref=payload.get("reply_account_ref") or None))
         except Exception as e:
-            log.error(f"[chase] send failed: {e}")
+            log.error(f"[{label}] send failed: {e}")
             return {"status": "error", "message": str(e)}
 
         if not result.get("success"):
@@ -1937,10 +1956,40 @@ class ApprovalService:
                     "needs_reconnect": result.get("needs_reconnect", False),
                     "message": f"Approved, but it did not send: {result.get('error')}"}
 
-        log.info(f"[chase] acknowledged {to} from "
+        log.info(f"[{label}] sent to {to} from "
                  f"{payload.get('reply_from') or 'the connected account'}")
         return {"status": "sent", "to": to,
                 "message": f"Sent to {to}."}
+
+    def _execute_promise_reply(self, payload: dict) -> dict:
+        """Send the email that keeps a promise the founder made, now that they approved it.
+
+        The same send as a chase acknowledgment, through `_send_from_mailbox`: threaded
+        when the promise was made on a thread, from the mailbox it was made from. That
+        mailbox was settled when the approval was raised and travels on the payload; `None`
+        there means it could not be told, and this refuses rather than sending from
+        whichever account is primary.
+
+        Only a real send closes the promise. A failed send leaves it open and says so.
+        """
+        if payload.get("reply_account_ref") is None:
+            return {"status": "not_sent", "to": payload.get("to"),
+                    "error": "no sending mailbox settled",
+                    "message": ("I don't know which of your mailboxes this promise was made "
+                                "from, so I haven't sent it.")}
+        if not (payload.get("subject") or "").strip() and not payload.get("thread_id"):
+            return {"status": "error", "message": "a subject is required for a new email"}
+        result = self._send_from_mailbox(payload, label="promise reply")
+        if result.get("status") == "sent" and payload.get("commitment_id"):
+            try:
+                from app.repositories.commitment_repository import CommitmentRepository
+                CommitmentRepository().resolve(payload["commitment_id"],
+                                               payload.get("company_id"), "done")
+            except Exception as e:
+                # Sent is sent: the ledger lagging behind is recoverable, and the next
+                # read of the sent folder settles it anyway.
+                log.warning(f"[promise reply] sent, but could not close the promise: {e}")
+        return result
 
     def _execute_inbound_reply(self, payload: dict) -> dict:
         """Send the approved reply to the customer who wrote in.

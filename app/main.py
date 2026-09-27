@@ -167,6 +167,9 @@ async def _heartbeat_loop():
                              "SentCommitmentReader")
     proactive_work = _service("proactive work", "app.services.company.proactive_work_service",
                                "ProactiveWorkService")
+    promise_reminders = _service("promise reminders",
+                                 "app.services.inbox.promise_reminder_service",
+                                 "PromiseReminder")
     inbox_memory = _service("inbox memory", "app.services.inbox.inbox_memory_ingest",
                             "InboxMemoryIngest")
     calendar_memory = _service("calendar memory", "app.services.scheduling.calendar_memory_ingest",
@@ -377,6 +380,12 @@ async def _heartbeat_loop():
                                timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if any(work.values()):
                 log.info(f"Proactive work: {work}")
+
+            # After preparation, so a reminder can say "the draft is ready" about work
+            # finished in this same tick. No model call: it reads states and says them.
+            nudged = await _step("promise reminders", promise_reminders, "sweep") or {}
+            if nudged.get("reminded"):
+                log.info(f"Promise reminders: {nudged}")
 
             # Meetings, on the same principle and a fraction of the cost - no model call in
             # this path at all, because who was in a room and for how long is something the

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.core.logger import get_logger
 from app.db.client import supabase
+from app.services.company.promise_work import PROMISE_BRIEF
 
 log = get_logger(__name__)
 
@@ -54,23 +55,6 @@ The markdown contains usable work, evidence, verification steps, assumptions and
 remaining decision. It must contain substantive work, not merely describe work to do.
 If irrelevant, already handled, too little evidence, or no useful preparation is possible,
 return {"status":"no_work", "reason":"specific reason"}. Silence beats busywork.
-"""
-
-PROMISE_BRIEF = """
-THIS SOURCE IS A PROMISE THE FOUNDER MADE in their own sent email (source.promise,
-with their exact words in source.quote). Prepare the promised thing itself, finished
-enough that the founder only has to review and send it:
-- deliverable: the document, analysis, comparison or numbers - the content, not an outline.
-  Use workspace data, memory and existing deliverables; mark any figure you cannot source
-  as a placeholder to fill.
-- reply: the answer, as an email draft to source.counterparty in the founder's voice.
-- meeting: a short email draft proposing times. Use ONLY times listed in source.open_slots;
-  if there are none, leave clearly marked placeholders. Never invent availability.
-- intro: a double-opt-in introduction draft.
-- other: whatever concrete preparation the promise calls for, or no_work.
-Read source.latest_thread first: if the founder already delivered it, or the other side
-withdrew the need, return no_work. In the markdown, start with the promise, the recipient
-and the due date, then the prepared work. The founder sends it; you never do.
 """
 
 
@@ -134,11 +118,17 @@ class ProactiveWorkService:
                 if result["status"] == "no_work":
                     self._finish(job, {"status": "ignored", "reason": result["reason"]})
                     break
-                saved = self._finish(job, {
+                values = {
                     "status": "ready", "title": result["title"],
                     "summary": result["summary"], "markdown": result["markdown"],
                     "reason": None,
-                })
+                }
+                # Only what this job actually has: a workspace that has not run 122 has
+                # no such columns, and an inbox job never produces them.
+                for key in ("email_draft", "artifacts", "prepared_by"):
+                    if result.get(key):
+                        values[key] = result[key]
+                saved = self._finish(job, values)
                 counts["prepared"] += int(saved)
                 if not saved:
                     break
@@ -275,8 +265,9 @@ class ProactiveWorkService:
         from app.agents.ceo.agent import CeoAgent
         from app.core.email_text import body_of
         source = dict(job["source"])
+        is_promise = source.get("kind") == "commitment"
         brief = WORK_PROMPT
-        if source.get("kind") == "commitment":
+        if is_promise:
             brief = WORK_PROMPT + PROMISE_BRIEF
             if source.get("promise_kind") == "meeting":
                 source["open_slots"] = ProactiveWorkService._open_slots(company["id"])
@@ -291,6 +282,10 @@ class ProactiveWorkService:
                 {"id": r["id"], "direction": r.get("source"), "sender": r.get("original_from"),
                  "date": r.get("received_at"), "reply_sent_at": r.get("sent_at"),
                  "content": body_of(r.get("raw"))[:3000]} for r in thread]
+        if is_promise:
+            made = ProactiveWorkService._made_by_specialist(company["id"], source)
+            if made:
+                return made
         agent = CeoAgent(company["id"])
         agent._response_contract = brief
         agent._tools_override = RESEARCH_TOOLS
@@ -307,12 +302,14 @@ class ProactiveWorkService:
             raw = raw[7:-3].strip()
         elif raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].strip()
-        result = ProactiveWorkService._validate(json.loads(raw))
+        result = ProactiveWorkService._validate(json.loads(raw), promise=is_promise)
         if result["status"] == "ready":
             # Preserve the same numeric/credential grounding gate as write_deliverable.
             from app.agents.marketing.content_base import unsourced_claims
             evidence = json.dumps(source, ensure_ascii=False)
-            prose = result["summary"] + "\n" + result["markdown"]
+            email = result.get("email_draft") or {}
+            prose = "\n".join([result["summary"], result["markdown"],
+                               email.get("subject", ""), email.get("body", "")])
             if unsourced_claims(prose, evidence):
                 evidence += agent._fabrication_sources_for_write()
                 if unsourced_claims(prose, evidence):
@@ -320,7 +317,42 @@ class ProactiveWorkService:
         return result
 
     @staticmethod
-    def _validate(result: dict) -> dict:
+    def _made_by_specialist(company_id: str, source: dict) -> dict | None:
+        """A promised deliverable made by the specialist whose job it is, or None.
+
+        None sends the job down Alex's own path, so a missing specialist, a failed run or
+        an empty one costs quality, never the promise.
+        """
+        from app.services.company import promise_work
+        node = promise_work.pick_specialist(company_id, source)
+        if not node:
+            return None
+        try:
+            made = promise_work.run_specialist(company_id, source, node)
+        except Exception as e:
+            log.warning(f"proactive work: specialist {node.get('role')} failed: "
+                        f"{type(e).__name__}: {e}")
+            return None
+        if not made:
+            return None
+        who = made["prepared_by"]
+        promise = str(source.get("promise") or "the promised deliverable")
+        external = [a for a in made["artifacts"] if a.get("external")]
+        # Text can be handed over in an email; a deck in someone's Drive is shared by
+        # the founder, because only they know who may see it.
+        email = None if external else promise_work.cover_email(source, made["markdown"])
+        return {
+            "status": "ready",
+            "title": promise[:180] if len(promise) >= 5 else "Promised deliverable",
+            "summary": f"{who} prepared this for your promise, as a draft for you to review."[:600],
+            "markdown": made["markdown"] or f"{who} prepared the files listed below.",
+            "artifacts": made["artifacts"],
+            "prepared_by": who,
+            "email_draft": email,
+        }
+
+    @staticmethod
+    def _validate(result: dict, *, promise: bool = False) -> dict:
         if not isinstance(result, dict):
             raise ValueError("No structured work result")
         if result.get("status") == "no_work" and str(result.get("reason") or "").strip():
@@ -331,7 +363,15 @@ class ProactiveWorkService:
             value = result.get(key)
             if not isinstance(value, str) or not minimum <= len(value.strip()) <= maximum:
                 raise ValueError(f"Invalid {key}")
-        return {key: result[key].strip() for key in ("status", "title", "summary", "markdown")}
+        out = {key: result[key].strip() for key in ("status", "title", "summary", "markdown")}
+        if promise:
+            from app.services.company.promise_work import valid_email
+            # An unusable email (a placeholder, a stub) costs the one-click send, not the
+            # prepared work: the founder still gets the document.
+            email = valid_email(result.get("email"))
+            if email:
+                out["email_draft"] = email
+        return out
 
     def _deliver(self, company: dict, job: dict) -> bool:
         from app.services.analytics.research_deliverable_service import ResearchDeliverableService
@@ -348,33 +388,91 @@ class ProactiveWorkService:
         artifacts = _harvest_artifacts({"artifacts": [manifest]})
         if not artifacts:
             raise RuntimeError("Document creation failed")
+        # A specialist's own files (a deck, a sheet) travel with the prepared document.
+        seen = {a.get("url") for a in artifacts}
+        for extra in job.get("artifacts") or []:
+            if isinstance(extra, dict) and extra.get("url") and extra["url"] not in seen:
+                seen.add(extra["url"])
+                artifacts.append(extra)
         for artifact in artifacts:
+            if artifact.get("external"):
+                # Registered by the specialist when it created it (register_external_link);
+                # register_deliverables deliberately skips these, so asking would "fail".
+                continue
             existing = (supabase.table("company_documents").select("id")
                         .eq("company_id", company["id"]).eq("file_url", artifact["url"])
                         .limit(1).execute().data)
             if not existing and not DocumentService().register_deliverables(company["id"], [artifact]):
                 raise RuntimeError("Document registration failed")
-        # The chat includes the complete solution, so it remains usable even when
-        # a deployment has not configured an externally reachable download URL.
-        lead = ""
-        if source.get("kind") == "commitment":
-            who = source.get("counterparty_name") or source.get("counterparty") or "them"
-            due = f" - due {source['due_date']}" if source.get("due_date") else ""
-            lead = (f"*You promised {who}*{due}\n> {source.get('quote') or source.get('promise')}\n\n")
-        body = (lead + f"*What I prepared*\n- {job['summary']}\n\n"
-                f"Saved in Documents: {job['title']}\n\n"
-                f"Source: {source.get('title') or source['id']} ({source['kind']} {source['id']}).\n"
-                "Prepared for your review; no live changes or replies have been applied.")
+
+        sending: dict = {}
+        if source.get("kind") == "commitment" and job.get("email_draft"):
+            from app.services.company.promise_work import raise_send_approval
+            sending = raise_send_approval(company["id"], job)
+            if sending.get("approval_id") and not job.get("approval_id"):
+                # Recorded before the founder is told, so a retried delivery reuses it
+                # instead of asking twice. A lost lease is survivable: the approval is
+                # also found by its payload on the next attempt.
+                self._record(job, {"approval_id": sending["approval_id"]})
+                job = {**job, "approval_id": sending["approval_id"]}
+
+        body = self._message(job, sending)
+        chat_body = body + "\n\n" + job["markdown"]
+        email = job.get("email_draft") or {}
+        if email:
+            chat_body += (f"\n\n---\n*Email draft to {source.get('counterparty')}*\n"
+                          f"Subject: {email.get('subject')}\n\n{email.get('body')}")
         sent = deliver(company["id"], company, body, header="",
                        subject=titled(company, job["title"]), kind="proactive_work",
                        subject_id=job["id"], want_thread=True, chat_title=job["title"],
-                       broadcast=False, chat_body=body + "\n\n" + job["markdown"])
+                       broadcast=False, chat_body=chat_body)
         delivered = any(sent.get(key) for key in ("chat", "in_app", "email", "whatsapp"))
         self._finish(job, {"status": "delivered" if delivered else (
                                "failed" if job.get("delivery_attempts", 0) >= 5 else "ready"),
                            "artifacts": artifacts, "delivery": sent,
                            "completed_at": _now() if delivered else None})
         return delivered
+
+    @staticmethod
+    def _message(job: dict, sending: dict) -> str:
+        """What the founder is told. The full solution goes in the chat copy only."""
+        source = job["source"]
+        if source.get("kind") != "commitment":
+            # The chat includes the complete solution, so it remains usable even when
+            # a deployment has not configured an externally reachable download URL.
+            return (f"*What I prepared*\n- {job['summary']}\n\n"
+                    f"Saved in Documents: {job['title']}\n\n"
+                    f"Source: {source.get('title') or source['id']} ({source['kind']} {source['id']}).\n"
+                    "Prepared for your review; no live changes or replies have been applied.")
+        who = source.get("counterparty_name") or source.get("counterparty") or "them"
+        due = f" - due {source['due_date']}" if source.get("due_date") else ""
+        maker = f" (made by {job['prepared_by']})" if job.get("prepared_by") else ""
+        lines = [f"*You promised {who}*{due}",
+                 f"> {source.get('quote') or source.get('promise')}", "",
+                 f"*What I prepared*{maker}", f"- {job['summary']}", "",
+                 f"Saved in Documents: {job['title']}"]
+        email = job.get("email_draft") or {}
+        if sending.get("approval_id"):
+            where = ", in the same thread" if source.get("thread_id") else ""
+            lines += ["", f"*Ready to send:* \"{email.get('subject')}\" to "
+                          f"{source.get('counterparty')}. Approve it and it goes from your "
+                          f"mailbox{where}. Nothing is sent until you do."]
+        elif email:
+            lines += ["", f"The email is drafted below, but I have not queued it to send: "
+                          f"{sending.get('reason') or 'it could not be queued'}. "
+                          "Send it yourself once you have checked it."]
+        else:
+            lines += ["", "Nothing is queued to send: share it yourself when you are happy "
+                          "with it."]
+        return "\n".join(lines)
+
+    @staticmethod
+    def _record(job: dict, values: dict) -> bool:
+        """Save a field mid-delivery without releasing the lease."""
+        result = (supabase.table("proactive_work").update(values)
+                  .eq("company_id", job["company_id"]).eq("id", job["id"])
+                  .eq("lease_token", job["lease_token"]).execute())
+        return bool(result.data)
 
     @staticmethod
     def list_recent(company_id: str) -> list[dict]:

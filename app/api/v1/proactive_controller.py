@@ -175,12 +175,22 @@ def list_promises(auth: dict = Depends(get_current_user_with_session),
     rows = CommitmentRepository().open_from_email(company_id, limit=50)
     rows.sort(key=lambda r: (r.get("due_date") or "9999-12-31", r.get("created_at") or ""))
     keys = [f"commitment:{r['id']}" for r in rows]
-    work = {}
+    work: dict = {}
     if keys:
         for job in (supabase.table("proactive_work")
-                    .select("source_key,id,status,title,summary,artifacts,completed_at")
+                    .select("source_key,id,status,title,summary,artifacts,completed_at,"
+                            "approval_id,prepared_by")
                     .eq("company_id", company_id).in_("source_key", keys).execute().data or []):
             work[job["source_key"]] = {k: v for k, v in job.items() if k != "source_key"}
+    approval_ids = [w["approval_id"] for w in work.values() if w.get("approval_id")]
+    approvals: dict = {}
+    if approval_ids:
+        approvals = {a["id"]: a.get("status") for a in (
+            supabase.table("approvals").select("id,status").eq("company_id", company_id)
+            .in_("id", approval_ids).execute().data or [])}
+    for w in work.values():
+        # The send's own state, so the list can say "ready to send" or "sent".
+        w["approval_status"] = approvals.get(w.get("approval_id"))
     return success(data=[{**r, "prepared": work.get(f"commitment:{r['id']}")} for r in rows])
 
 

@@ -1,74 +1,13 @@
 """Promises the founder made in sent mail -> ledger -> prepared work, under its own consent."""
 import copy
 from datetime import date
-from types import SimpleNamespace
 
 import pytest
 
 from app.core.email_text import latest_text
 from app.services.inbox import sent_commitment_service as promises
 from app.services.inbox.sent_commitment_service import SentCommitmentReader
-
-
-class Query:
-    def __init__(self, db, table):
-        self.db, self.name = db, table
-        self.filters, self.values, self.upserting = [], None, None
-
-    def select(self, *_a): return self
-    def order(self, *_a, **_k): return self
-    def limit(self, *_a): return self
-
-    def eq(self, key, value):
-        self.filters.append(lambda r: r.get(key) == value)
-        return self
-
-    def in_(self, key, values):
-        self.filters.append(lambda r: r.get(key) in values)
-        return self
-
-    def gte(self, key, value):
-        self.filters.append(lambda r: str(r.get(key) or "") >= value)
-        return self
-
-    def is_(self, key, value):
-        assert value == "null"
-        self.filters.append(lambda r: r.get(key) is None)
-        return self
-
-    def update(self, values):
-        self.values = values
-        return self
-
-    def upsert(self, row, **kwargs):
-        self.upserting = (row, kwargs)
-        return self
-
-    def execute(self):
-        rows = self.db.tables.setdefault(self.name, [])
-        if self.upserting:
-            row, kwargs = self.upserting
-            keys = kwargs["on_conflict"].split(",")
-            if any(all(r.get(k) == row.get(k) for k in keys) for r in rows):
-                assert kwargs.get("ignore_duplicates") is True
-                return SimpleNamespace(data=[])
-            new = {**copy.deepcopy(row), "id": f"{self.name}-{len(rows)}",
-                   "created_at": "2026-09-25T10:00:00+00:00"}
-            rows.append(new)
-            return SimpleNamespace(data=[copy.deepcopy(new)])
-        matched = [r for r in rows if all(f(r) for f in self.filters)]
-        if self.values is not None:
-            for r in matched:
-                r.update(self.values)
-        return SimpleNamespace(data=copy.deepcopy(matched))
-
-
-class DB:
-    def __init__(self):
-        self.tables = {}
-
-    def table(self, name):
-        return Query(self, name)
+from tests.fake_supabase import DB
 
 
 SENT = {

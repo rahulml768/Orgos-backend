@@ -55,7 +55,7 @@ BODY_ROOM = 700
 #: only see two thirds of is not approving it. Reported by the founder: a draft arrived cut
 #: off mid-sentence with two buttons under it. So these get Meta's full allowance, and when
 #: even that is not enough they are told plainly rather than handed an ellipsis.
-FULL_TEXT_TYPES = {"inbound_reply"}
+FULL_TEXT_TYPES = {"inbound_reply", "promise_reply"}
 BODY_ROOM_FULL = 1000
 _CUT_NOTE = "\n\n[cut off here - open the app to read the rest before approving]"
 
