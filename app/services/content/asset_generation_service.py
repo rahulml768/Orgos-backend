@@ -904,6 +904,15 @@ class AssetGenerationService:
         surface = self._surface_colours(rendered.get("surface") or {})
         # Ordered against the ground now that there is one - see _rank_accents.
         palette = self._rank_accents(palette, surface.get("ground") or "") or palette
+        # THE MARK IS THE BRAND'S OWN STATEMENT OF COLOUR. The stylesheet ranking keeps
+        # only hues near the leading one, to drop success-green and error-red - and on a
+        # brand whose mark is violet, coral and amber it dropped two of its three colours,
+        # so every render came out a single purple. What the logo is painted in is not a
+        # state colour by definition, so those lead and bypass the hue filter.
+        from_logo = self._palette_from_logo(logo_path) if logo_path else []
+        if from_logo:
+            palette = from_logo + [h for h in palette
+                                   if not any(self._close_hex(h, l) for l in from_logo)]
 
         if not (logo_path or palette or surface.get("ground")):
             return {**out, "error": "found neither a logo nor a palette on that site"}
@@ -1192,6 +1201,50 @@ class AssetGenerationService:
                 seen.add(key)
                 out.append(line)
         return out[:10]
+
+    @staticmethod
+    def _close_hex(a: str, b: str, tol: int = 48) -> bool:
+        try:
+            ra = [int(a.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+            rb = [int(b.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+        except (ValueError, IndexError):
+            return False
+        return sum(abs(x - y) for x, y in zip(ra, rb)) <= tol
+
+    @staticmethod
+    def _palette_from_logo(logo_path) -> list[str]:
+        """The chromatic colours a logo is painted in, most-used first.
+
+        Neutrals are left out (backgrounds, outlines, anti-aliasing), as are colours
+        covering too little of the mark to be deliberate. Never raises: a logo that is
+        not a raster image (SVG, ICO) gives nothing, and the stylesheet palette stands.
+        """
+        try:
+            import colorsys
+            from PIL import Image
+            with Image.open(logo_path) as im:
+                im = im.convert("RGBA")
+                im.thumbnail((160, 160))
+                px = [p[:3] for p in im.getdata() if p[3] > 200]
+        except Exception:
+            return []
+        buckets: dict = {}
+        for r, g, b in px:
+            _, sat, val = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+            if sat < 0.35 or val < 0.25:
+                continue
+            key = (r // 24, g // 24, b // 24)
+            n, sr, sg, sb = buckets.get(key, (0, 0, 0, 0))
+            buckets[key] = (n + 1, sr + r, sg + g, sb + b)
+        total = len(px) or 1
+        out: list[str] = []
+        for n, sr, sg, sb in sorted(buckets.values(), reverse=True):
+            if n / total < 0.03:
+                break
+            hexv = "#{:02x}{:02x}{:02x}".format(sr // n, sg // n, sb // n)
+            if not any(AssetGenerationService._close_hex(hexv, o, 90) for o in out):
+                out.append(hexv)
+        return out[:4]
 
     @staticmethod
     def _palette_from_css(css: str) -> list[str]:

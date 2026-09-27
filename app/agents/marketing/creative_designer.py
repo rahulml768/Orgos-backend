@@ -1056,6 +1056,9 @@ class CreativeDesigner(ContentBaseAgent):
                 self._merge_brand_identity({"visual_vocabulary": vocab})
         except Exception as e:
             log.warning(f"visual vocabulary step skipped: {e}")
+        imagery = self._derive_imagery_style(url)
+        if imagery:
+            self._merge_brand_identity({"imagery_style": imagery})
         rows = ([["logo", out.get("logo_source") or "-"]]
                 + ([["ground", ground]] if ground else [])
                 + ([["ink", ink]] if ink else [])
@@ -1191,11 +1194,17 @@ class CreativeDesigner(ContentBaseAgent):
         # clipped to a snippet, which is how the art director never saw them.
         vocab_block = ""
         try:
-            vocab = (self._load_brand_identity() or {}).get("visual_vocabulary") or []
+            ident = self._load_brand_identity() or {}
+            imagery = (ident.get("imagery_style") or "").strip()
+            if imagery:
+                vocab_block += ("THIS BRAND'S IMAGERY DIRECTION - read off its own site. It "
+                                "decides how the picture is rendered; follow it over the image "
+                                "model's default photographic look:\n" + imagery + "\n\n")
+            vocab = ident.get("visual_vocabulary") or []
             lines = [f"- {v.get('idea')}: {v.get('form')}" for v in vocab
                      if isinstance(v, dict) and v.get("idea") and v.get("form")]
             if lines:
-                vocab_block = ("THIS BRAND'S VISUAL VOCABULARY - the forms it has chosen for "
+                vocab_block += ("THIS BRAND'S VISUAL VOCABULARY - the forms it has chosen for "
                                "its own ideas. When the request touches one of these ideas, "
                                "build the picture from its form:\n" + "\n".join(lines[:10])
                                + "\n\n")
@@ -1224,6 +1233,12 @@ class CreativeDesigner(ContentBaseAgent):
                 "light, materials, style - not a tint laid over a generic scene.\n"
                 "- Nothing that pretends to be the real product: no invented screens, "
                 "dashboards or UI passed off as theirs. No words, letters, numbers or logos.\n"
+                "- Show the work through physical, believable things. Beams, pulses, glows "
+                "and floating diagrams standing in for software are the look that review "
+                "rejects as generic.\n"
+                "- The imagery direction describes a look to carry into a full-frame picture. "
+                "Interface details it mentions (how a site crops a headshot, its cards) are "
+                "not a frame for the image.\n"
                 "- If the request already describes the picture exactly, keep its subject and "
                 "only direct how it is shot.\n\n"
                 "Return JSON: {\"concept\": \"the idea in one plain sentence\", "
@@ -2557,6 +2572,49 @@ class CreativeDesigner(ContentBaseAgent):
             return data if isinstance(data, dict) else None
         except Exception:
             return None
+
+    def _derive_imagery_style(self, url: str) -> str:
+        """How this brand renders things, read off a picture of its own site.
+
+        `imagery_style` was a field every generator read and nothing ever wrote - carried
+        forward from capture to capture as an empty string. The palette and the words came
+        off the stylesheet and the HTML, but the one thing only LOOKING can tell you - that
+        a site shows its team as 3D characters, or as candid photographs, or as flat
+        line drawings - was never looked at. So scenes fell back to the image model's
+        default look, which is stock photography, and posts looked like nobody's.
+        Never raises: no screenshot or no answer leaves the field as it was.
+        """
+        import base64
+        import tempfile
+        try:
+            shot = Path(tempfile.gettempdir()) / f"imagery_{self.company_id}.png"
+            cap = self._assets.capture_site(url, shot)
+            if not cap.get("success") or not shot.exists():
+                return ""
+            from app.core.vision import describe_image
+            b64 = base64.b64encode(shot.read_bytes()).decode()
+            answer = describe_image(
+                b64,
+                "This is a company's own website. Describe its VISUAL LANGUAGE as direction "
+                "for the images this company should post, so a picture made from your words "
+                "looks like it came from this site: how people or characters are rendered "
+                "(photographs, 3D characters, illustration - and in what finish), materials "
+                "and surfaces, light, how colour is used, shapes and recurring motifs, mood. "
+                "Only what you can actually see. Say it as it applies to one full-frame "
+                "picture: leave out interface furniture - how thumbnails are cropped or "
+                "framed, cards, buttons, screens - which is the site's layout, not its look. "
+                "Ignore every word on the page. Answer in 2-4 plain sentences, no preamble.")
+            try:
+                shot.unlink()
+            except Exception:
+                pass
+        except Exception as e:
+            log.info(f"imagery style not derived: {e}")
+            return ""
+        answer = (answer or "").strip()
+        if not answer or answer.startswith("[") or len(answer) < 60:
+            return ""
+        return answer[:700]
 
     def _derive_visual_vocabulary(self) -> list:
         """Their recurring ideas, each paired with the form that stands for it.
