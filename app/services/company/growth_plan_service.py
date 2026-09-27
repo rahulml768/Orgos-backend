@@ -101,12 +101,19 @@ def start(company_id: str) -> str | None:
 
 # ── evidence ────────────────────────────────────────────────────────────────
 
+_ACRONYMS = {"seo", "sdr", "icp", "hr", "ai", "crm", "cmo", "ceo", "pr", "ux", "ui"}
+
+
 def _role_title(t: dict) -> str:
     """A readable job title from the role slug ('sales_development_rep' -> 'Sales
     Development Rep'). `field` is a description of the specialism, often a sentence long,
     which reads badly next to a name - it is kept separately as `focus` for the planner."""
+    field = str(t.get("field") or "").strip()
+    if field and len(field) <= 28:
+        return field  # already a readable title, casing and all ('SEO & organic search')
     slug = str(t.get("role") or "").replace("_", " ").strip()
-    return slug.title() if slug else str(t.get("field") or "").strip()
+    words = [w.upper() if w.lower() in _ACRONYMS else w.capitalize() for w in slug.split()]
+    return " ".join(words) or field
 
 def _research_ready(company_id: str) -> bool:
     """True once the crawl and strategy onboarding kicked off have landed."""
@@ -298,7 +305,8 @@ def _clean(plan: dict, evidence: dict) -> dict:
 _SOURCE_LABEL = {
     "site_facts": "your site", "site": "your site", "website": "your site",
     "stated": "your onboarding answers", "company": "your onboarding answers",
-    "company description": "your onboarding answers", "strategy": "company strategy",
+    "company description": "your onboarding answers", "strategy": "company strategy", "company_strategy": "company strategy",
+    "company strategy": "company strategy", "brand_profile": "company strategy",
     "competitor_research": "competitor research", "connected": "your setup",
     "team": "your setup",
 }
@@ -332,7 +340,7 @@ def render(plan: dict, company_name: str) -> str:
         for st in stand[:5]:
             src = _one_line(st.get("from"))
             src = _SOURCE_LABEL.get(src.lower(), src)
-            L.append(f"- {_one_line(st['point'])}" + (f" _({src})_" if src else ""))
+            L.append(f"- {_one_line(st['point'])}" + (f" *({src})*" if src else ""))
 
     for w in plan.get("weeks") or []:
         L.append(f"### Week {w.get('week')} · {w.get('theme', '').strip()}")
@@ -341,7 +349,7 @@ def render(plan: dict, company_name: str) -> str:
             who = f"{t['owner']}" + (f", {t['role']}" if t.get("role") else "")
             L.append(f"- **{_one_line(t.get('task'))}** — {who}{gate}")
             if _one_line(t.get("why")):
-                L.append(f"  _{_one_line(t['why'])}_")
+                L.append(f"  *{_one_line(t['why'])}*")
 
     if plan.get("connect"):
         L.append("### Connect these to go further")
@@ -357,7 +365,6 @@ def render(plan: dict, company_name: str) -> str:
         L.append("### Worth knowing")
         L += [f"- {n}" for n in notes[:5]]
 
-    L.append("---")
     L.append("**Say “start week 1” and I'll hand these to the team.** "
              "Anything a customer would see still waits for your OK. "
              "Want to change something first? Just tell me - the plan is yours.")

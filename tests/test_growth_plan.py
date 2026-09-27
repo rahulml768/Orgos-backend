@@ -47,4 +47,4 @@ def test_render_is_tight_and_friendly():
     plan["where_you_stand"] = [{"point": "No blog yet", "from": "site_facts"}]
     text = render(plan, "Acme")
     assert "(your site)" in text and "site_facts" not in text
-    assert "**Write a post** — Blake, Content Writer · ✋ **waits for your OK**\n  _Line one line two_" in text
+    assert "**Write a post** — Blake, Content Writer · ✋ **waits for your OK**\n  *Line one line two*" in text
