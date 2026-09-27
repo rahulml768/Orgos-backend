@@ -1597,6 +1597,28 @@ class ApprovalService:
             if when:
                 return self._hold_until(company_id, payload, when)
 
+        if platform in ("twitter", "x"):
+            # Our own X client, not an integrations backend - see XService. It uploads the
+            # image itself from the asset file, so nothing is staged for a fetcher here.
+            from app.services.social.x_service import XService
+            res = XService().publish(company_id, copy,
+                                     asset_id=(payload.get("asset_id") or "").strip())
+            if not res.get("success"):
+                return {"status": ("not_connected" if res.get("needs_reconnect")
+                                   else "not_published"),
+                        "platform": "twitter", "error": res.get("error"),
+                        "message": res.get("error"),
+                        "needs_reconnect": res.get("needs_reconnect", False)}
+            item_id = payload.get("calendar_item_id")
+            if item_id:
+                try:
+                    from app.services.scheduling.calendar_service import CalendarService
+                    CalendarService().update_item(company_id, item_id, {"status": "published"})
+                except Exception as e:
+                    log.warning(f"[social] calendar not updated for {item_id}: {e}")
+            return {"status": "published", "platform": "twitter",
+                    "link": res.get("link"), "message": res.get("summary")}
+
         image_url, image_err = self._stage_social_image(company_id, payload)
         if platform == "instagram" and not image_url:
             return {

@@ -316,6 +316,14 @@ GOOGLE_ADS_REDIRECT_URI = (
     os.getenv("GOOGLE_ADS_REDIRECT_URI") or _callback_url("google-ads")
 ).strip()
 
+# X (Twitter), authorised by us and called directly - not through an integrations
+# backend. An OAuth 2.0 client from developer.x.com (type: Web App, confidential), with
+# X_REDIRECT_URI registered there as its callback.
+X_CLIENT_ID = (os.getenv("X_CLIENT_ID") or os.getenv("TWITTER_CLIENT_ID") or "").strip()
+X_CLIENT_SECRET = (os.getenv("X_CLIENT_SECRET") or os.getenv("TWITTER_CLIENT_SECRET")
+                   or "").strip()
+X_REDIRECT_URI = (os.getenv("X_REDIRECT_URI") or _callback_url("x")).strip()
+
 # Google Calendar is authorised by us rather than through Pipedream for one concrete
 # reason: a Meet link only exists if the event is created with conferenceData in the same
 # request (conferenceDataVersion=1), and a prebuilt connector that does not expose that

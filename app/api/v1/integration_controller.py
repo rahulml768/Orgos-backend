@@ -92,6 +92,80 @@ async def google_ads_callback(request: Request, code: str = "", state: str = "",
                 "your safety limits.", 200)
 
 
+@router.get("/x/authorize")
+async def x_authorize(auth: dict = Depends(get_current_user_with_session)):
+    """Start X consent. X is authorised by us and called directly - see XService."""
+    from app.services.social.x_service import (
+        XService, STATE_COOKIE, STATE_TTL, COOKIE_PATH, COOKIE_SECURE, COOKIE_SAMESITE,
+    )
+    company_id = auth["session"]["active_company_id"]
+    if not company_id:
+        raise AppException(400, "NO_WORKSPACE", "No active workspace")
+    svc = XService()
+    if not svc.configured():
+        raise AppException(400, "NOT_CONFIGURED",
+                           "X OAuth client is not configured on the server "
+                           "(X_CLIENT_ID / X_CLIENT_SECRET).")
+    url, verifier = svc.begin_authorization(company_id)
+    response = success(data={"authorize_url": url})
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie(STATE_COOKIE, verifier, max_age=STATE_TTL, path=COOKIE_PATH,
+                        secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
+    return response
+
+
+@router.get("/x/callback")
+async def x_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    """Verify the signed workspace and the initiating browser, then exchange the code and
+    send the founder back to the app."""
+    from html import escape
+    from fastapi.responses import HTMLResponse, RedirectResponse
+    from app.services.social.x_service import (
+        XService, STATE_COOKIE, COOKIE_PATH, COOKIE_SECURE, COOKIE_SAMESITE,
+    )
+    from app.core.config import FRONTEND_URL
+
+    def back(status: str, detail: str = ""):
+        # Connected: straight back into the app, which reads the new row on load.
+        # Failed: a page that SAYS why - the integrations page reads no query string, so
+        # a redirect would drop the reason and leave a card that simply is not connected.
+        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+        if status == "connected":
+            response = RedirectResponse(f"{FRONTEND_URL}/integrations", status_code=302,
+                                        headers=headers)
+        else:
+            response = HTMLResponse(
+                f"<html><body style='font-family:system-ui;padding:40px;max-width:32rem'>"
+                f"<h2>X not connected</h2><p>{escape(detail)}</p>"
+                f"<p><a href='{escape(FRONTEND_URL, quote=True)}/integrations'>Back to "
+                f"Zavorik</a></p></body></html>", status_code=400,
+                headers={**headers, "Content-Security-Policy":
+                         "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                         "frame-ancestors 'none'"})
+        response.delete_cookie(STATE_COOKIE, path=COOKIE_PATH, secure=COOKIE_SECURE,
+                               httponly=True, samesite=COOKIE_SAMESITE)
+        return response
+
+    svc = XService()
+    verifier = request.cookies.get(STATE_COOKIE, "")
+    try:
+        company_id = svc.validate_state(state, verifier)
+    except ValueError as exc:
+        return back("error", str(exc))
+    if error:
+        return back("error", f"X returned: {error}")
+    if not code:
+        return back("error", "Missing authorisation code.")
+    try:
+        result = await svc.exchange_code(company_id, code, code_verifier=verifier)
+    except Exception:
+        log.warning("X connection could not be saved")
+        return back("error", "Could not save the connection. Please try again.")
+    if not result.get("success"):
+        return back("error", result.get("error", "Token exchange failed."))
+    return back("connected")
+
+
 @router.get("/google-calendar/authorize")
 async def google_calendar_authorize(auth: dict = Depends(get_current_user_with_session)):
     """Start Google Calendar consent.
