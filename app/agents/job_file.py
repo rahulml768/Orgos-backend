@@ -109,6 +109,17 @@ def _earlier_excerpt(text: str) -> str:
     return text[:head] + marker + text[-tail:]
 
 
+def _verbatim_excerpt(text: str, limit: int) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    marker = "\n[... middle omitted; retrieve full text if needed ...]\n"
+    if limit <= len(marker):
+        return text[:limit]
+    head = (limit - len(marker)) // 2
+    return text[:head] + marker + text[-(limit - len(marker) - head):]
+
+
 class JobFile:
 
     def __init__(
@@ -123,9 +134,9 @@ class JobFile:
     ):
         self._auto_brief = compile_brief(request, prior=prior_brief,
                                         earlier_requests=earlier_requests or []) if request else {}
-        self.request = (request or "").strip()[:REQUEST_CHARS]
+        self.request = _verbatim_excerpt(request, REQUEST_CHARS)
         self.requested_by = _clean(requested_by, 80) or "the founder"
-        self.previous_reply = (previous_reply or "").strip()[:1200]
+        self.previous_reply = _verbatim_excerpt(previous_reply, 1200)
         self.earlier_requests = [
             _earlier_excerpt(r) for r in (earlier_requests or []) if (r or "").strip()
         ][-EARLIER_MAX:]
@@ -262,7 +273,7 @@ class JobFile:
         ]
         if self.request:
             out.append(
-                f"\nTHE REQUEST, WORD FOR WORD (from {self.requested_by}):\n"
+                f"\nTHE REQUEST, WORD FOR WORD (bounded excerpt; from {self.requested_by}):\n"
                 f'"{self.request}"'
             )
         # The generated brief shares the existing budget. Reserve space for current
@@ -285,7 +296,7 @@ class JobFile:
             # Leave room for shared decisions even in a long conversation.
             room = RENDER_CHARS - len("\n".join(out)) - len(_HOW_TO_USE) - len(heading) - 604
             if room > 0:
-                out.append(heading + self.previous_reply[:room])
+                out.append(heading + _verbatim_excerpt(self.previous_reply, room))
 
         # Reserve the actual rendered cost, including headings, names and file pointers.
         # Prioritise rules before applying the count cap; busy teams must not push an

@@ -8,6 +8,24 @@ from app.services.scheduling.availability_service import AvailabilityService
 from app.services.scheduling.meeting_prep_service import MeetingPrepService
 
 
+@pytest.fixture(autouse=True)
+def fixed_calendar_clock(monkeypatch):
+    """These scenarios describe Sep 18/20 from the founder's Sep 17 perspective."""
+    import datetime as clock_module
+    import app.services.scheduling.availability_service as availability
+
+    class ScenarioDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = cls(2026, 9, 17, 8, 30, tzinfo=clock_module.timezone.utc)
+            return current.astimezone(tz) if tz else current.replace(tzinfo=None)
+
+    # Availability imports datetime at module scope; Alex's scheduling tools
+    # import it inside their handlers. Both must see the same scenario clock.
+    monkeypatch.setattr(availability, "datetime", ScenarioDateTime)
+    monkeypatch.setattr(clock_module, "datetime", ScenarioDateTime)
+
+
 def stamp(hour):
     return f"2026-09-18T{hour:02d}:00:00+05:30"
 

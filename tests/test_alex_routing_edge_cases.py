@@ -203,3 +203,51 @@ def test_correct_role_in_wrong_department_is_corrected(monkeypatch):
         user_message="research competitors", iteration=0, force_first_tool=True,
         routed_tool="delegate_to_specialist", company_id="co1")
     assert args["department"] == "Marketing"
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("dynamic_team", {"action": "discrad", "id": "team-1"}),
+    ("playbook", {"action": "preview", "id": "playbook-1"}),
+    ("task", {"action": "delete", "task_id": "task-1"}),
+    ("resolve", {"kind": "unknown", "id": "record-1"}),
+    ("report", {"source": "unknown"}),
+])
+def test_unknown_tool_selector_never_runs_the_default_action(tool, args):
+    from app.agents.ceo.agent import CeoAgent
+    agent = CeoAgent.__new__(CeoAgent)
+    result, action = agent._dispatch_tool(tool, args)
+    assert "error" in result
+    assert "No action was taken" in result["instruction"]
+    assert action["type"] == "error"
+
+
+@pytest.mark.parametrize("args", [[], ["value"], "text", 42])
+def test_malformed_tool_arguments_return_a_recoverable_error(args):
+    from app.agents.ceo.agent import CeoAgent
+    agent = CeoAgent.__new__(CeoAgent)
+    result, action = agent._dispatch_tool("dynamic_team", args)
+    assert "JSON object" in result["error"]
+    assert action["type"] == "error"
+
+
+def test_alex_passes_workspace_and_only_connected_providers_to_router(monkeypatch):
+    from app.agents.ceo.agent import CeoAgent
+    agent = CeoAgent.__new__(CeoAgent)
+    agent.company_id = "company-a"
+    agent._departments = Mock()
+    agent._dept_employees = Mock()
+    agent._approvals = Mock()
+    agent._collect = lambda *a, **kw: {"departments": DEPTS, "agents": ROSTER, "pending": 0}
+    agent._router = Mock()
+    repo = Mock()
+    repo.get_by_company.return_value = [
+        {"provider": "google_ads", "status": "connected"},
+        {"provider": "gmail", "status": "configured"},
+        {"provider": "slack", "status": "disconnected"},
+        {"provider": "google_analytics"},
+    ]
+    monkeypatch.setattr("app.repositories.integration_repository.IntegrationRepository", lambda: repo)
+    agent._route("what is connected", [])
+    args = agent._router.route.call_args.kwargs
+    assert args["company_id"] == "company-a"
+    assert args["connected"] == ["google_ads"]

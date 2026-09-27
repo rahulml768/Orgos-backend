@@ -25,6 +25,10 @@ _REVISION = re.compile(
     r"|\b(?:same|previous|earlier)\s+(?:draft|post|article|introduction|email|reply|content)\b",
     re.I,
 )
+_ACKNOWLEDGEMENT = re.compile(r"\s*(?:thanks|thank you|thankyou|ok|okay|got it|understood|shukriya|theek hai)[.!\s]*", re.I)
+_BRIEF_CORRECTION = re.compile(
+    r"^\s*(?:(?:audience|tone|language|format|cta|length)\s*(?::|is\b|should be\b|to\b)"
+    r"|(?:remove|drop|omit)\s+(?:the\s+)?(?:cta|call to action)\b)", re.I)
 _FORMATS = (
     (r"\b(?:one|single)\s+(?:connected\s+)?paragraph\b", "one paragraph"),
     (r"\b(?:blog|article|blog introduction)\b", "article"),
@@ -119,9 +123,12 @@ def compile_brief(request: str, *, prior: dict | None = None,
                   earlier_requests: list[str] = ()) -> dict:
     instructions = _positive(_unquoted(request or ""))
     reset = bool(_RESET.search(instructions))
-    revision = bool(not reset and _REVISION.search(instructions))
+    has_context = bool(prior or earlier_requests)
+    acknowledgement = bool(has_context and _ACKNOWLEDGEMENT.fullmatch(request or ""))
+    revision = bool(not reset and (_REVISION.search(instructions)
+                    or (has_context and _BRIEF_CORRECTION.search(instructions))))
     inherited = {}
-    if revision:
+    if revision or acknowledgement:
         if isinstance(prior, dict) and prior.get("v") == 1:
             inherited = prior
         elif earlier_requests:
@@ -129,7 +136,7 @@ def compile_brief(request: str, *, prior: dict | None = None,
             for previous in earlier_requests[-3:]:
                 inherited = compile_brief(previous, prior=inherited)
     fields, constraints = {}, []
-    if revision:
+    if revision or acknowledgement:
         for key, item in (inherited.get("fields") or {}).items():
             if key in _FIELDS and isinstance(item, dict) and isinstance(item.get("value"), str):
                 fields[key] = {"value": _excerpt(item["value"], 600 if key == "facts" else 220),
@@ -154,6 +161,12 @@ def compile_brief(request: str, *, prior: dict | None = None,
             else "more detail than the previous draft", "source": "current request"}
     if re.search(r"\b(?:remove|drop|omit|no)\s+(?:the\s+)?(?:cta|call to action)\b", _unquoted(request or ""), re.I):
         fields.pop("cta", None)
+    if acknowledgement:
+        # A thank-you must not replace the last substantive brief with an empty one.
+        # This retains context only; it does not authorize another action.
+        return deepcopy(inherited) if inherited else {"v": 1, "mode": "request",
+            "operation": "acknowledge", "subject": "", "fields": {}, "constraints": [],
+            "has_prior_brief": False}
     return {"v": 1, "mode": "revision" if revision else "new task" if reset else "request",
             "operation": operation if revision else "fulfil request",
             "subject": inherited.get("subject", "") if revision and inherited else

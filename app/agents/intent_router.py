@@ -145,11 +145,6 @@ def _is_window_ask(text: str) -> bool:
 # company - none of which is the deep-dive SEO report that was offered.
 _DEEP_DIVE_OFFER_SIG = re.compile(
     r"deep[\s-]?dive", re.I)
-_DEEP_DIVE_ACCEPT_SIG = re.compile(
-    r"^\W*(yes|yeah|yep|yup|sure|ok(ay)?|show|go ahead|please|do it|haan|ha|kro|karo|dikhao)\b"
-    r"|deep[\s-]?dive", re.I)
-
-
 def _is_deep_dive_offer(text: str) -> bool:
     """Did the previous assistant turn offer the deep-dive SEO report?"""
     return bool(text and _DEEP_DIVE_OFFER_SIG.search(text))
@@ -757,12 +752,8 @@ class RouteDecision:
         return None
 
 
-# Cross-request decision cache. A CeoAgent (and its router) is built PER REQUEST, so
-# the per-instance memo never survives to the next message - "hy" paid a fresh 1-2s
-# routing LLM call every single time. The memo key already ignores history (same
-# message + same gate state ⇒ same decision), so reusing the LLM's own recent decision
-# across requests changes nothing semantically. Short TTL keeps it honest when the
-# installed teams change; size cap keeps memory bounded.
+# Cross-request reuse is scoped to a workspace and identical routing inputs,
+# including conversation history and the live roster. The TTL bounds staleness.
 import time as _time
 _ROUTE_CACHE_TTL = 300   # seconds
 _ROUTE_CACHE_MAX = 500
@@ -851,15 +842,6 @@ class IntentRouter:
         roles_table = _roles_from_agents(agents or [])
         self._connected = [str(c) for c in (connected or []) if c]
 
-        # A pending gate changes what an "approve"/"reject" message means, so it's part
-        # of the memo key - the same words route differently with vs without a gate open.
-        # A SHORT message is keyed on the conversation as well as the words. "Yes",
-        # "30 days", "do it" and "show the Deep Dive report" mean whatever the turn before
-        # them asked, so caching on the message alone let one chat's answer decide
-        # another's - the deep-dive route was reused in a conversation that had never run
-        # an audit. A longer message carries its own meaning and is keyed on the words
-        # alone, which is also what keeps the cache useful: fingerprinting every message
-        # made almost every lookup a miss, and a miss is a live classification call.
         # Long follow-ups also depend on history, and identical team names do not
         # identify a workspace or its current roster. Hash the complete routing
         # inputs so a cached task cannot cross tenants, threads or roster changes.
@@ -872,16 +854,7 @@ class IntentRouter:
         if cached is not None:
             return deepcopy(cached)
 
-        # Cross-request cache: the decision depends on the message, the gate state,
-        # which teams are installed, AND which platforms can be read - so all four
-        # are in the key. Leaving connected out reused a Meta/GA4 route after Google
-        # Ads was the only live paid channel.
-        conn_key = ",".join(sorted(
-            str(c).lower().replace(" ", "_") for c in self._connected
-        ))
-        shared_key = (
-            f"{key}|{','.join(sorted(n.lower() for n in dept_names))}|{conn_key}"
-        )
+        shared_key = key
         shared = _route_cache_get(shared_key) if company_id else None
         if shared is not None:
             self._memo[key] = shared
@@ -893,13 +866,9 @@ class IntentRouter:
         # "SEO" in it, so leaving this to the router LLM is how "yes, show the deep dive"
         # became a company research brief plus an unrelated competitor dossier.
         hist = history or []
-        # Looked for the offer in the LAST assistant turn only, and it is not there. The
-        # deterministic hand-back replaced the model's wording with a summary of the
-        # published report, and the "Want the Deep Dive report?" prompt lives in the card
-        # the chat renders beside it - so the guard never fired, the router read "Yes, show
-        # the Deep Dive report" as a research request, and it went to the research analyst
-        # as a brief. The offer is looked for across the recent assistant turns, where an
-        # audit that mentions its own deep dive still counts.
+        # The current assistant turn must offer the deep dive or contain the audit
+        # report beside its UI chip. An older offer must not steal "yes" from a
+        # newer invoice, approval or calendar question.
         recent_assistant = [h.get("content", "") for h in hist[-6:]
                             if h.get("role") == "assistant"]
         # The offer itself, or the audit it was offered beside. The hand-back text names
@@ -1296,8 +1265,8 @@ class IntentRouter:
         records that asymmetry one layer down, where a "chat" verdict on a substantive
         message is refused the cache for the same reason.
 
-        So only that one direction is re-asked, and only when the message is long enough
-        to be real work - greetings agree with themselves and never reach here. Two
+        Only that direction is re-asked; unambiguous greetings skip this check,
+        while short commands still qualify as work. Two
         independent "chat" answers ARE agreement and stand. One dissent wins, because a
         classifier that saw work in it once had a reason, and the cost of believing it is
         far below the cost of ignoring it.

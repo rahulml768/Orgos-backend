@@ -21,9 +21,40 @@ product for weeks:
 from __future__ import annotations
 
 import pytest
+from datetime import datetime, timezone
 
 from app.services.company.proactive_service import ProactiveService, _MAX_ATTEMPTS_PER_DAY
 from app.services.team_report_service import TeamReportService
+
+
+@pytest.fixture(autouse=True)
+def offline_delivery_dependencies(monkeypatch):
+    from app.repositories import memory_repository
+    from app.repositories.suggestion_repository import SuggestionRepository
+    from app.services.memory.reflection_service import ReflectionService
+    from app.services.company import company_clock
+    from app.services.social import digest_delivery
+
+    class Memory:
+        def __init__(self):
+            self.rows = []
+
+        def save(self, cid, kind, **fields):
+            row = {"company_id": cid, "memory_type": kind, **fields}
+            self.rows.insert(0, row)
+            return row
+
+        def get_by_type(self, cid, kind, limit=20):
+            return [r for r in self.rows if r["company_id"] == cid and r["memory_type"] == kind][:limit]
+
+    monkeypatch.setattr(memory_repository, "MemoryRepository", Memory)
+    monkeypatch.setattr(SuggestionRepository, "age_out_unanswered", lambda *_: 0)
+    monkeypatch.setattr(ReflectionService, "reflect", lambda *_: None)
+    monkeypatch.setattr(company_clock, "local_now", lambda *_a, **_k: datetime(2026, 9, 25, 10, tzinfo=timezone.utc))
+    monkeypatch.setattr(digest_delivery, "deliver", lambda *_a, **_k: {"chat": True})
+    monkeypatch.setattr(ProactiveService, "_quiet_day_note", lambda *_: "All clear today.")
+    monkeypatch.setattr(ProactiveService, "_ensure_shelf_follow_through", lambda self, c, d, a: (d, a))
+    monkeypatch.setattr(ProactiveService, "_ensure_one_safe_execution", lambda self, c, d, a: (d, a))
 
 
 # ── A weekly review is not a daily briefing ──────────────────────────────────
@@ -35,7 +66,7 @@ def test_the_weekly_review_is_delivered_as_weekly(monkeypatch):
 
     monkeypatch.setattr(svc, "_already_ran_this_week", lambda cid: False)
     monkeypatch.setattr(svc, "_mark_ran_week", lambda cid: None)
-    monkeypatch.setattr(svc, "_review", lambda *a, **kw: ("A real weekly review.", ["tool"]))
+    monkeypatch.setattr(svc, "_review", lambda *a, **kw: ("A real weekly review.", [{"type": "tasks_fetched"}]))
     monkeypatch.setattr(svc, "_companies", type("C", (), {
         "find_one": staticmethod(lambda **kw: {"id": "co1", "owner_id": "o1"})})())
 
@@ -56,7 +87,7 @@ def test_alex_update_is_kind_proactive(monkeypatch):
     import app.services.social.digest_delivery as dd
     monkeypatch.setattr(dd, "deliver", lambda *a, **kw: seen.update(kw) or {})
     monkeypatch.setattr(svc, "_memory", type("M", (), {
-        "save": staticmethod(lambda *a, **k: None)})())
+        "save": staticmethod(lambda *a, **k: {"id": "saved"})})())
 
     svc._deliver("co1", {"owner_id": "o1"}, "the digest")
     assert seen.get("kind") == "proactive"
@@ -67,7 +98,7 @@ def test_alex_update_is_kind_proactive(monkeypatch):
 
 @pytest.mark.parametrize("digest,actions,label", [
     # The agent's own exhaustion phrasing - see ProactiveService._is_truncated.
-    ("That took more steps than expected. Tell me to continue.", ["tool"], "truncated"),
+    ("That took more steps than expected. Tell me to continue.", [{"type": "tasks_fetched"}], "truncated"),
     ("All set, anything else?", [], "no tool calls"),
 ])
 def test_a_pass_that_reached_nobody_does_not_burn_the_day(monkeypatch, digest, actions, label):
@@ -109,7 +140,7 @@ def test_nothing_to_report_does_mark_the_day(monkeypatch):
     monkeypatch.setattr(svc, "_mark_ran", lambda cid: marked.append(cid))
     monkeypatch.setattr(svc, "_mark_attempt", lambda cid: None)
     monkeypatch.setattr(svc, "_sweep_comments", staticmethod(lambda cid: {}))
-    monkeypatch.setattr(svc, "_review", lambda *a, **kw: ("NOTHING_TO_REPORT", ["tool"]))
+    monkeypatch.setattr(svc, "_review", lambda *a, **kw: ("NOTHING_TO_REPORT", [{"type": "tasks_fetched"}]))
     monkeypatch.setattr(svc, "_companies", type("C", (), {
         "find_one": staticmethod(lambda **kw: {"id": "co1", "owner_id": "o1"})})())
 

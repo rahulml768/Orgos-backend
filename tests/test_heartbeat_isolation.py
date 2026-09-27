@@ -16,6 +16,12 @@ import pytest
 from app import main
 
 
+@pytest.fixture(autouse=True)
+def isolate_briefing(monkeypatch):
+    from app.core.container import container
+    monkeypatch.setattr(container, "briefing", _Stub(result={}))
+
+
 class _Stub:
     """Answers to whatever method the heartbeat asks for.
 
@@ -97,8 +103,8 @@ def test_a_hanging_job_gives_up_instead_of_holding_the_tick_forever():
     leaves the await pending forever: the tick never finishes, every job below it never
     runs again, and the loop never reaches its sleep - so the heartbeat is dead, silently
     and permanently, with nothing in the logs after the last line it managed to print."""
-    hung = _Hangs(seconds=30)
-    assert asyncio.run(main._step("stuck", hung, "run", timeout=0.2)) is None
+    hung = _Hangs(seconds=0.1)
+    assert asyncio.run(main._step("stuck", hung, "run", timeout=0.01)) is None
     assert hung.calls == 1
 
 
@@ -108,12 +114,12 @@ def test_a_timeout_does_not_stop_the_jobs_after_it(monkeypatch):
     built = {}
 
     def fake_service(label, module, cls):
-        built[label] = _Hangs(seconds=30) if label == "meeting prep" else _Stub(result={})
+        built[label] = _Hangs(seconds=0.1) if label == "meeting prep" else _Stub(result={})
         return built[label]
 
     monkeypatch.setattr(main, "_service", fake_service)
-    monkeypatch.setattr(main, "STEP_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setattr(main, "AGENT_STEP_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(main, "STEP_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(main, "AGENT_STEP_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(main.asyncio, "sleep", _stop_after_one_tick())
 
     with pytest.raises(asyncio.CancelledError):

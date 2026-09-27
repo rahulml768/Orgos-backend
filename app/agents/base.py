@@ -1702,6 +1702,17 @@ class EmployeeAgent:
     #: founder's money.
     _READ_ONLY_TOOLS: tuple = ()
 
+    def _restricted_tool_allowed(self, name: str) -> bool:
+        declared = set(self._READ_ONLY_TOOLS)
+        if declared:
+            # Explicit research capabilities may contain 'ads' or 'campaign'. The
+            # common core also contains request_approval, which is not unattended work.
+            return name in declared or (
+                name in self._LEAN_CORE
+                and not any(frag in name.lower() for frag in self._OUTBOUND_FRAGMENTS)
+            )
+        return not any(frag in name.lower() for frag in self._OUTBOUND_FRAGMENTS)
+
     def _apply_restriction(self, tools: list) -> list:
         """Cut this run down to what only READS, when it was reached from a restricted one.
 
@@ -1714,9 +1725,8 @@ class EmployeeAgent:
 
         declared = set(self._READ_ONLY_TOOLS)
         if declared:
-            kept = [t for t in tools
-                    if (t.get("function", {}).get("name") or "") in declared
-                    or (t.get("function", {}).get("name") or "") in self._LEAN_CORE]
+            kept = [t for t in tools if self._restricted_tool_allowed(
+                t.get("function", {}).get("name") or "")]
             log.info(f"[restricted] {self.node.get('name') or 'agent'}: "
                      f"{len(kept)} reading tool(s) of {len(tools)}")
             return kept
@@ -1813,7 +1823,7 @@ class EmployeeAgent:
             msg = "planned a campaign before opening the account"
         return (
             {"error": "the account has not been opened yet", "instruction": why},
-            {"type": "error", "tool": name, "message": msg},
+            {"type": "error", "tool": name, "message": msg, "deferred": True},
         )
 
     def _execute(self, name: str, args: dict, delegations: list) -> tuple[dict, dict]:
@@ -1831,9 +1841,12 @@ class EmployeeAgent:
         # model can emit a call for a tool it was never shown - carried over from earlier
         # context, or simply invented - and without this it would land in the handler and
         # take effect.
-        if getattr(self, "_restricted", False) and any(
-            frag in name.lower() for frag in self._OUTBOUND_FRAGMENTS
-        ):
+        if args is not None and not isinstance(args, dict):
+            return ({"error": "Tool arguments must be a JSON object. No action was taken."},
+                    {"type": "error", "tool": name, "message": "invalid tool arguments"})
+        args = args or {}
+        if (getattr(self, "_restricted", False)
+                and not self._restricted_tool_allowed(name)):
             log.warning(f"[restricted] blocked outward tool '{name}' "
                         f"({self.node.get('role')})")
             return ({"error": f"'{name}' is not available in this run."},
@@ -1874,7 +1887,10 @@ class EmployeeAgent:
         if cache is None:
             cache = self._call_cache = {}
         try:
-            key = f"{name}|{_json.dumps(args, sort_keys=True, default=str)[:500]}"
+            import hashlib
+            key = name + "|" + hashlib.sha256(
+                _json.dumps(args, sort_keys=True, default=str).encode("utf-8")
+            ).hexdigest()
         except Exception:
             key = None
         if key and key in cache:
@@ -1882,7 +1898,7 @@ class EmployeeAgent:
                      "arguments - returning the first result instead of re-running it")
             return cache[key]
         result = self._dispatch_call(name, args, delegations)
-        if key:
+        if key and not result[1].get("deferred"):
             cache[key] = result
         return result
 
@@ -2101,6 +2117,7 @@ class EmployeeAgent:
             from app.agents.registry import agent_for
             from app.agents.base import MAX_DELEGATION_DEPTH as _MAX
             consulted = agent_for(self.company_id, node, depth=_MAX)
+            consulted._restricted = getattr(self, "_restricted", False)
             # The teammate answers INTO this job, so they read the same file. Without it
             # they are answering a bare question with no idea what it is for.
             consulted._job = getattr(self, "_job", None)
@@ -2175,6 +2192,7 @@ class EmployeeAgent:
             )
             from app.agents.registry import agent_for
             consulted = agent_for(self.company_id, node, depth=MAX_DELEGATION_DEPTH)
+            consulted._restricted = getattr(self, "_restricted", False)
             # Cross-team is exactly where a bare question goes wrong: the other department
             # cannot tell what the answer is for, so it answers the general case. Same file,
             # same job - including for whoever they consult in turn.

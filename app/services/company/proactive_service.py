@@ -646,7 +646,8 @@ class ProactiveService:
 
     def run_for_company(self, company_id: str, *, company: dict | None = None,
                         force: bool = False) -> dict:
-        if not force and self._already_ran_today(company_id):
+        already_ran = self._already_ran_today(company_id)
+        if not force and already_ran:
             return {"skipped": True, "reason": "already ran today"}
         # A failed pass is retried rather than written off - but not forever. Each attempt is
         # nine tool rounds of a real model, and the heartbeat wakes 48 times a day: a company
@@ -659,6 +660,10 @@ class ProactiveService:
         company = company or self._companies.find_one(id=company_id)
         if not company:
             return {"skipped": True, "reason": "no company"}
+        self._mark_attempt(company_id)
+        pending = None if already_ran else self._retry_pending_delivery(company_id, company, kind="proactive")
+        if pending is not None:
+            return pending
 
         # Retire proposals nobody ever answered, BEFORE the signals are gathered - so this
         # run sees the same list the founder does, and does not treat something they have
@@ -691,21 +696,27 @@ class ProactiveService:
         # needs the same room the weekly review gets. With the default budget it spent
         # every round gathering and had none left to write the digest.
         digest, actions = self._review(company, max_iterations=9)
+        if not digest and not actions:
+            return {"posted": False, "review_failed": True}
         digest, actions = self._ensure_shelf_follow_through(company, digest, actions)
         digest, actions = self._ensure_one_safe_execution(company, digest, actions)
 
         clean = (digest or "").strip()
+        if not clean or not any(isinstance(a, dict) and a.get("type") not in (None, "error") for a in actions):
+            return {"posted": False, "empty_run": True}
         # "Nothing to report" is a real answer - but total silence used to be
         # indistinguishable from "the pass never ran". Ship a one-line intentional quiet
         # note so the morning still feels staffed.
-        if ((not clean or "NOTHING_TO_REPORT" in clean.upper())
+        if (clean.upper() == "NOTHING_TO_REPORT"
                 and not self._execution_actions(actions)):
             quiet = self._quiet_day_note(company_id, company)
             if quiet:
                 from app.services.social.digest_delivery import titled
-                self._deliver(
+                delivered = self._deliver(
                     company_id, company, quiet,
                     subject=titled(company, "Alex's update — all clear"))
+                if not delivered:
+                    return {"posted": False, "delivery_failed": True}
                 self._mark_ran(company_id)
                 log.info(f"proactive[{company_id[:8]}]: quiet day delivered "
                          f"({len(actions)} tool calls)")
@@ -723,27 +734,17 @@ class ProactiveService:
         # the whole day's check-in and the next tick would not retry - which is why seven of
         # nine workspaces had a marker every single day and no digest to show for it.
         if self._is_truncated(clean):
-            self._mark_attempt(company_id)
             log.warning(f"proactive[{company_id[:8]}]: ran out of iterations, not delivering "
                         f"({len(actions)} tool calls) - will retry on the next tick")
             return {"posted": False, "skipped": False, "truncated": True}
-        # A pass that called no tools looked at nothing. Whatever it wrote came from the
-        # prompt alone, so it cannot be a finding - and the model fills that void with a
-        # cheerful sign-off rather than silence. Mailing "all set, anything else?" to
-        # someone who did not ask anything is worse than sending nothing at all.
-        if not actions:
-            self._mark_attempt(company_id)
-            log.warning(f"proactive[{company_id[:8]}]: no tool calls made, not delivering "
-                        f"- will retry on the next tick")
-            return {"posted": False, "skipped": False, "empty_run": True}
-
         # The drafts the sweep would not send on its own. Without this they existed only
         # in a log line: the comment was read, judged, a reply was written - and nobody
         # was ever told. A draft nobody sees is the same as no draft.
         clean = clean + self._community_section(comments)
         clean = self._reconcile_did(clean, actions)
 
-        self._deliver(company_id, company, clean)
+        if not self._deliver(company_id, company, clean, inbox_cutoff=inbox_cutoff):
+            return {"posted": False, "delivery_failed": True}
         # Marked only now, on the one outcome that actually reached the founder.
         self._mark_ran(company_id)
         # Same rule, same reason: the surfaced mail this digest carried counts as told only
@@ -2071,7 +2072,7 @@ class ProactiveService:
     def _deliver(self, company_id: str, company: dict, digest: str,
                  header: str | None = None,
                  *, subject: str | None = None,
-                 kind: str = "proactive") -> None:
+                 kind: str = "proactive", inbox_cutoff: str | None = None) -> bool:
         # Slack, the in-app briefing and the founder's inbox - all three, each independent
         # of the others. Shared with the meeting passes so a second kind of unprompted
         # digest cannot quietly ship reaching fewer places than this one.
@@ -2082,11 +2083,27 @@ class ProactiveService:
         # check-in" eyebrow, so the inbox could not tell a status list from a working pass.
         # Weekly must stay `weekly` so exists_today() does not eat Friday's morning briefing.
         from app.services.social.digest_delivery import deliver, titled
+        import json
         label = "Alex's update"
-        deliver(company_id, company, digest,
+        # Persist the composed result before attempting delivery. A retry must not run
+        # the agent's writes/delegations again just because every channel was down.
+        saved = self._memory.save(
+            company_id, f"{kind}_pending_delivery", title=None,
+            content=json.dumps({
+                "period": self._this_week(company_id) if kind == "weekly" else self._today(company_id),
+                "digest": digest, "header": header, "subject": subject,
+                "inbox_cutoff": inbox_cutoff,
+            }), source="proactive")
+        if not saved:
+            log.warning(f"{kind}[{company_id[:8]}]: could not persist delivery for retry")
+            return False
+        sent = deliver(company_id, company, digest,
                 header=header or f":sunrise: *{titled(company, label)}*\n\n",
                 subject=subject or titled(company, label),
                 kind=kind)
+        if not any(sent.get(channel) for channel in ("chat", "in_app", "email", "slack", "whatsapp")):
+            log.warning(f"{kind}[{company_id[:8]}]: no channel accepted the digest")
+            return False
         # Novelty gate for tomorrow: without this the model only sees today's live
         # signals (often identical) and rewrites the same morning.
         if kind == "proactive":
@@ -2096,10 +2113,38 @@ class ProactiveService:
                     content=(digest or "")[:4000], source="proactive")
             except Exception as e:
                 log.debug(f"proactive digest memory skipped: {e}")
+        return True
+
+    def _retry_pending_delivery(self, company_id: str, company: dict, *, kind: str) -> dict | None:
+        import json
+
+        rows = self._memory.get_by_type(company_id, f"{kind}_pending_delivery", limit=1)
+        if not rows:
+            return None
+        try:
+            pending = json.loads(rows[0].get("content") or "{}")
+        except (TypeError, ValueError):
+            return None
+        period = self._this_week(company_id) if kind == "weekly" else self._today(company_id)
+        if not isinstance(pending, dict) or pending.get("period") != period or not pending.get("digest"):
+            return None
+        if not self._deliver(company_id, company, pending["digest"],
+                             header=pending.get("header"), subject=pending.get("subject"),
+                             kind=kind, inbox_cutoff=pending.get("inbox_cutoff")):
+            return {"posted": False, "delivery_failed": True}
+        if kind == "weekly":
+            self._mark_ran_week(company_id)
+        else:
+            self._mark_ran(company_id)
+            if pending.get("inbox_cutoff"):
+                self._mark_inbox_shown(company_id, pending["inbox_cutoff"])
+        return {"posted": True, "digest": pending["digest"], "retried_delivery": True}
 
     # ── Weekly review (autonomous Friday meeting) ──────────────────────────────
 
-    def run_weekly_for_all_companies(self) -> dict:
+    def run_weekly_for_all_companies(self, briefing_hour: int = 9) -> dict:
+        from app.services.company.company_clock import local_now
+
         totals = {"ran": 0, "posted": 0}
         try:
             companies = self._companies.get_all()
@@ -2111,6 +2156,9 @@ class ProactiveService:
             if not cid or not self._enabled(cid):
                 continue
             try:
+                now = local_now(cid, company=c)
+                if now.weekday() < 4 or now.hour < briefing_hour:
+                    continue
                 r = self.run_weekly_for_company(cid, company=c)
                 totals["ran"] += 1
                 totals["posted"] += 1 if r.get("posted") else 0
@@ -2120,11 +2168,18 @@ class ProactiveService:
 
     def run_weekly_for_company(self, company_id: str, *, company: dict | None = None,
                                force: bool = False) -> dict:
-        if not force and self._already_ran_this_week(company_id):
+        already_ran = self._already_ran_this_week(company_id)
+        if not force and already_ran:
             return {"skipped": True, "reason": "already ran this week"}
+        if not force and self._attempts_today(company_id, kind="weekly") >= _MAX_ATTEMPTS_PER_DAY:
+            return {"skipped": True, "reason": "too many failed attempts today"}
         company = company or self._companies.find_one(id=company_id)
         if not company:
             return {"skipped": True, "reason": "no company"}
+        self._mark_attempt(company_id, kind="weekly")
+        pending = None if already_ran else self._retry_pending_delivery(company_id, company, kind="weekly")
+        if pending is not None:
+            return pending
 
         # Reflect first - synthesise fresh cross-memory insights so the review (and every
         # reply after) draws on the bigger picture, not just this week's rows.
@@ -2137,15 +2192,18 @@ class ProactiveService:
             log.debug(f"weekly reflection skipped: {e}")
 
         digest, actions = self._review(company, _WEEKLY_PROMPT, max_iterations=9)
-        self._mark_ran_week(company_id)
         clean = (digest or "").strip()
-        if not clean:
-            return {"posted": False, "did_nothing": True}
+        if not clean or self._is_truncated(clean) or not any(
+            isinstance(a, dict) and a.get("type") not in (None, "error") for a in actions
+        ):
+            return {"posted": False, "review_failed": True}
         from app.services.social.digest_delivery import titled
-        self._deliver(company_id, company, clean,
+        if not self._deliver(company_id, company, clean,
                       header=f":calendar_spiral: *{titled(company, 'weekly review')}*\n\n",
                       subject=titled(company, "your weekly review"),
-                      kind="weekly")
+                      kind="weekly"):
+            return {"posted": False, "delivery_failed": True}
+        self._mark_ran_week(company_id)
         log.info(f"weekly[{company_id[:8]}]: posted review ({len(actions)} tool calls)")
         return {"posted": True, "digest": clean}
 
@@ -2197,8 +2255,8 @@ class ProactiveService:
         except Exception as e:
             log.debug(f"proactive mark_ran skipped: {e}")
 
-    def _attempts_today(self, company_id: str) -> int:
-        """How many times a pass has already failed for this company today.
+    def _attempts_today(self, company_id: str, *, kind: str = "proactive") -> int:
+        """How many attempts have started for this company today.
 
         Counted from rows rather than a running total, because a counter would have to be
         read and written atomically and this does not need to be exact - it needs an upper
@@ -2206,35 +2264,36 @@ class ProactiveService:
         """
         try:
             today = self._today(company_id)
-            rows = self._memory.get_by_type(company_id, "proactive_attempt",
+            rows = self._memory.get_by_type(company_id, f"{kind}_attempt",
                                             limit=_MAX_ATTEMPTS_PER_DAY + 2)
             return sum(1 for r in rows if (r.get("content") or "").strip() == today)
         except Exception:
             return 0
 
-    def _mark_attempt(self, company_id: str) -> None:
-        """Record that a pass ran and did NOT reach the founder. Paired with the retry:
-        without it a broken pass would be retried on all 48 of the day's ticks."""
+    def _mark_attempt(self, company_id: str, *, kind: str = "proactive") -> None:
+        """Count before starting, so exceptions also consume the bounded retry budget."""
         try:
-            self._memory.save(company_id, "proactive_attempt", title=None,
+            self._memory.save(company_id, f"{kind}_attempt", title=None,
                               content=self._today(company_id), source="proactive")
         except Exception as e:
             log.debug(f"proactive mark_attempt skipped: {e}")
 
-    def _this_week(self) -> str:
-        y, w, _ = datetime.now(timezone.utc).isocalendar()
+    def _this_week(self, company_id: str | None = None) -> str:
+        from app.services.company.company_clock import local_now
+        now = local_now(company_id) if company_id else datetime.now(timezone.utc)
+        y, w, _ = now.isocalendar()
         return f"{y}-W{w:02d}"
 
     def _already_ran_this_week(self, company_id: str) -> bool:
         try:
             rows = self._memory.get_by_type(company_id, "weekly_review_run", limit=1)
-            return bool(rows) and (rows[0].get("content") or "").strip() == self._this_week()
+            return bool(rows) and (rows[0].get("content") or "").strip() == self._this_week(company_id)
         except Exception:
             return False
 
     def _mark_ran_week(self, company_id: str) -> None:
         try:
             self._memory.save(company_id, "weekly_review_run", title=None,
-                              content=self._this_week(), source="proactive")
+                              content=self._this_week(company_id), source="proactive")
         except Exception as e:
             log.debug(f"weekly mark_ran skipped: {e}")

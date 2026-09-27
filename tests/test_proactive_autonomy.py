@@ -101,7 +101,7 @@ def test_offering_is_not_enough_running_is_blocked_too():
     and take effect."""
     import inspect
     src = inspect.getsource(EmployeeAgent._execute)
-    assert "_OUTBOUND_FRAGMENTS" in src
+    assert "_restricted_tool_allowed" in src
     assert "not permitted" in src
 
 

@@ -563,11 +563,11 @@ class ChatService:
         if "⟦SHEETDATA:" in (user_message or ""):
             user_message = _process_spreadsheet_attachments(user_message)
 
-        # 2. Load history (agent compacts older turns into a summary itself)
+        # 2. Let the agent compact history; cutting it here loses the original ask.
         history = self._messages.get_by_session(session_id)
         groq_history = [
             {"role": m["role"], "content": m["content"]}
-            for m in history[-30:]
+            for m in history
             if m["role"] in ("user", "assistant")
         ]
         agent_message = _augment_user_message(user_message, history)
@@ -716,11 +716,11 @@ class ChatService:
                     ).start()
                 return
 
-        # Load history (agent compacts older turns into a summary itself)
+        # Let the agent compact history; cutting it here loses the original ask.
         history = self._messages.get_by_session(session_id)
         groq_history = [
             {"role": m["role"], "content": m["content"]}
-            for m in history[-30:]
+            for m in history
             if m["role"] in ("user", "assistant")
         ]
 

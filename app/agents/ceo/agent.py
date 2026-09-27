@@ -2040,12 +2040,14 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "duration_minutes", "earliest", "latest", "date", "count")):
                 raw_kind = "slots"
         variant = raw_kind or family["default"]
+        if name == "pending" and variant in {"all", "everything"}:
+            variant = family["default"]
         target = family["targets"].get(variant)
         if not target:
-            # An unknown variant is a typo, not a new capability - fall back rather than
-            # fail, since the default is the reading almost every such call intends.
-            log.info(f"{name}: unknown {family['key']}='{variant}', using {family['default']}")
-            target = family["targets"][family["default"]]
+            # A misspelled action is not consent to the default action. In particular,
+            # dynamic_team defaults to KEEP and playbook defaults to USE (may send).
+            raise ValueError(f"Unknown {name}.{family['key']} '{variant}'. "
+                             f"Choose one of: {', '.join(family['targets'])}.")
 
         if family.get("passthrough"):
             # Nothing to translate - and nothing may be POPPED either: `note` and `outcome`
@@ -2112,6 +2114,9 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         return target, args
 
     def _dispatch_tool(self, name: str, args: dict) -> tuple[dict, dict]:
+        if args is not None and not isinstance(args, dict):
+            return ({"error": "Tool arguments must be a JSON object. No action was taken."},
+                    {"type": "error", "tool": name, "message": "invalid tool arguments"})
         # `_why` is narration for the activity trail, not an argument any tool takes.
         # Dropped at the single choke point so no handler has to know it exists.
         args = {k: v for k, v in (args or {}).items() if k != "_why"}
@@ -2124,7 +2129,11 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # will actually run. Checking the family name instead would grant every variant in
         # it at once - the unattended pass may close a commitment it made, and must not be
         # able to close a question the founder never answered, and both are `resolve`.
-        name, args = self._expand_family_call(name, args)
+        try:
+            name, args = self._expand_family_call(name, args)
+        except ValueError as exc:
+            return ({"error": str(exc), "instruction": "Correct the selector and retry. No action was taken."},
+                    {"type": "error", "tool": name, "message": "invalid tool selector"})
 
         override = getattr(self, "_tools_override", None)
         if override is not None and name not in override:
@@ -2235,7 +2244,13 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             if name == "update_task_status":
                 # 'completed' is the agent-facing word; storage uses 'done'.
                 new_status = "done" if args["status"] == "completed" else args["status"]
-                self._tasks.update(args["task_id"], self.company_id, {"status": new_status})
+                if new_status not in ("pending", "in_progress", "done", "cancelled"):
+                    return ({"error": "Invalid task status. Use pending, in_progress, completed, or cancelled."},
+                            {"type": "error", "tool": name, "message": "invalid task status"})
+                updated = self._tasks.update(args["task_id"], self.company_id, {"status": new_status})
+                if not updated:
+                    return ({"error": "Task not found in this company. No task was updated."},
+                            {"type": "error", "tool": name, "message": "task not found"})
                 return (
                     {"success": True},
                     {"type": "task_updated", "task_id": args["task_id"], "status": args["status"]},

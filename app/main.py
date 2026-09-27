@@ -1,5 +1,6 @@
 import asyncio
 import os
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, Request
@@ -47,8 +48,13 @@ STEP_TIMEOUT_SECONDS = 300
 # and killing a real one mid-think would be worse than the wait.
 AGENT_STEP_TIMEOUT_SECONDS = 900
 
+# The worker, not the cancelled asyncio waiter, owns this reservation. A timeout
+# cannot stop a Python thread; the next tick must not duplicate its side effects.
+_running_steps: set[tuple[int, str]] = set()
+_running_steps_lock = threading.Lock()
 
-async def _step(label: str, service, method: str, *args, timeout: float = STEP_TIMEOUT_SECONDS):
+
+async def _step(label: str, service, method: str, *args, timeout: float | None = None):
     """Run one heartbeat job. Neither its failure NOR its hanging may cost the jobs after it.
 
     The tick body was a single try, so the first job to raise silently skipped every
@@ -67,9 +73,25 @@ async def _step(label: str, service, method: str, *args, timeout: float = STEP_T
     """
     if service is None:
         return None
+    if timeout is None:
+        timeout = STEP_TIMEOUT_SECONDS
+
+    def run_once():
+        key = (id(service), method)
+        with _running_steps_lock:
+            if key in _running_steps:
+                log.warning(f"Heartbeat: {label} is still running - skipping duplicate")
+                return None
+            _running_steps.add(key)
+        try:
+            return getattr(service, method)(*args)
+        finally:
+            with _running_steps_lock:
+                _running_steps.discard(key)
+
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(getattr(service, method), *args), timeout=timeout)
+            asyncio.to_thread(run_once), timeout=timeout)
     except asyncio.CancelledError:                 # shutdown, not a job failure
         raise
     except (asyncio.TimeoutError, TimeoutError):
@@ -154,6 +176,8 @@ async def _heartbeat_loop():
                        "CandidateReplyService")
     competitors = _service("competitor intake", "app.services.content.competitor_intake",
                            "CompetitorIntake")
+    team_roster = _service("weekly team roster", "app.services.team_report_service",
+                           "TeamReportService")
     last_news_slot = -1
     last_maint_date = None
 
@@ -186,20 +210,17 @@ async def _heartbeat_loop():
                 # catch-up reason: a Friday spent down should not cost the week's review.
                 # Sat/Sun are still the same ISO week, so the per-week marker keeps it to
                 # exactly one.
-                if now.weekday() >= 4:
-                    wk = await _step("weekly review", proactive,
-                                     "run_weekly_for_all_companies",
-                                     timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
-                    if wk.get("posted"):
-                        log.info(f"Weekly review tick: {wk}")
+                wk = await _step("weekly review", proactive,
+                                 "run_weekly_for_all_companies", BRIEFING_HOUR,
+                                 timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+                if wk.get("posted"):
+                    log.info(f"Weekly review tick: {wk}")
 
                 # The team roster, once a week, with the week's new arrivals highlighted.
                 # No weekday gate: the per-week marker inside makes it weekly, so a server
                 # that was down on Monday still sends it - and the week it would have been
                 # skipped is exactly the week somebody joined.
-                from app.services.team_report_service import TeamReportService
-
-                roster = await _step("weekly team roster", TeamReportService(),
+                roster = await _step("weekly team roster", team_roster,
                                      "run_weekly_all") or {}
                 if roster.get("sent"):
                     log.info(f"Team roster tick: {roster}")

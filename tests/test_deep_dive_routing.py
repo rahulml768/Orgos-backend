@@ -29,34 +29,6 @@ def test_the_audit_itself_is_the_signal_that_survives():
     assert re.search(r"\bseo\b", HANDBACK, re.I) and re.search(r"\b(audit|report)\b", HANDBACK, re.I)
 
 
-def test_a_short_reply_is_cached_against_the_turn_it_answers():
-    """"Yes", "30 days", "do it" mean whatever the turn before them asked. Cached on the
-    message alone, one chat's answer decided another's - the deep-dive route was reused in
-    a conversation that had never run an audit."""
-    def key_for(message, history):
-        last = next((h["content"] for h in reversed(history)
-                     if h.get("role") == "assistant"), "")
-        k = f"0|{message.lower()}"
-        return k + f"|{hash(last[:400])}" if len(message.strip()) <= 80 else k
-
-    msg = "Yes, show the Deep Dive report"
-    assert key_for(msg, [{"role": "assistant", "content": HANDBACK}]) !=         key_for(msg, [{"role": "assistant", "content": "Hey! How can I help?"}])
-
-
-def test_a_long_message_is_cached_on_its_own_words():
-    """It carries its own meaning, and fingerprinting every message made almost every
-    lookup a miss - and a miss is a live classification call."""
-    def key_for(message, history):
-        last = next((h["content"] for h in reversed(history)
-                     if h.get("role") == "assistant"), "")
-        k = f"0|{message.lower()}"
-        return k + f"|{hash(last[:400])}" if len(message.strip()) <= 80 else k
-
-    long_msg = ("please run a full seo audit of https://nucleoanalytics.com and then write "
-                "me a content brief for their homepage targeting digital marketing agency")
-    assert key_for(long_msg, [{"role": "assistant", "content": HANDBACK}]) ==         key_for(long_msg, [{"role": "assistant", "content": "something else entirely"}])
-
-
 def test_declining_is_not_an_acceptance():
     for no in ("No, executive report is enough", "no thanks", "nahi", "skip it"):
         assert not _accepts_deep_dive(no), no
