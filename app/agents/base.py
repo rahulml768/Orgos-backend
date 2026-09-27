@@ -423,6 +423,22 @@ class EmployeeAgent:
         except Exception:
             return ""
 
+    def _product_understanding_block(self) -> str:
+        """What we sell, for whom, the problem it removes and why they need it - see
+        product_understanding_service. Read once per agent run; derived on first use for a
+        company that onboarded before it existed, so nobody waits on a re-onboarding."""
+        cached = getattr(self, "_understanding_cache", None)
+        if cached is not None:
+            return cached
+        try:
+            from app.services.company.product_understanding_service import prompt_block
+            block = prompt_block(self.company_id)
+        except Exception as e:
+            log.debug(f"product understanding unavailable: {e}")
+            block = ""
+        self._understanding_cache = block
+        return block
+
     def _company_profile_line(self) -> str:
         """One line describing WHO this company is - name, what it does, industry,
         audience - always injected into a deliverable's context.

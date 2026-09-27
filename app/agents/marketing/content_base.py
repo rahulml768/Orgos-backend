@@ -919,6 +919,13 @@ class ContentBaseAgent(EmployeeAgent):
             profile = self._company_profile_line()
             if profile:
                 ctx_parts.append(profile)
+            # WHO IS ON THE OTHER SIDE OF THE POST. The facts say what we sell and the
+            # strategy where we stand; neither said who buys it, why they cannot do this
+            # themselves, or what they fear - so copy explained the mechanism and pictures
+            # drew metaphors. Derived once, then read by every writer and the designer.
+            understanding = self._product_understanding_block()
+            if understanding:
+                ctx_parts.append(understanding)
 
             # Who it goes out AS, beside who the company IS. Without this the model has
             # the company name and nothing about the person, which is how a sendable

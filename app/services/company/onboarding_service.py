@@ -331,6 +331,15 @@ class OnboardingService:
             except Exception as e:
                 log.warning(f"Brand strategy auto-kickoff failed for {company_id}: {e}")
 
+            # The buyer, after the strategy it reasons from: who this is for, what they
+            # cannot do themselves and why they would choose it. Every writer and the
+            # designer read it - see product_understanding_service.
+            try:
+                from app.services.company.product_understanding_service import derive
+                derive(company_id)
+            except Exception as e:
+                log.warning(f"Product understanding failed for {company_id}: {e}")
+
             # Named nobody? Then the strategy just written has no rivals in it - the
             # strategist refuses to invent them, correctly, so the gap is real and the
             # founder is the only one who can close it. Recorded as an open question

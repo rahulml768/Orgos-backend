@@ -726,7 +726,9 @@ class AssetGenerationService:
         self,
         prompt: str,
         aspect_ratio: str = "1:1",
-        reference_bytes: bytes | None = None,
+        reference_bytes: bytes | list | None = None,
+        image_size: str = "",
+        models: tuple | None = None,
     ) -> bytes | None:
         """Generate via Gemini's image model (generateContent, inline image parts).
 
@@ -742,15 +744,24 @@ class AssetGenerationService:
 
         ratio = _gemini_aspect(aspect_ratio)
         parts: list[dict] = []
-        if reference_bytes:
-            mime = "image/jpeg" if reference_bytes[:3] == b"\xff\xd8\xff" else "image/png"
+        # One reference or several: a designed canvas is briefed with the brand's own site,
+        # its logo and the section it is drawing from, all at once.
+        refs = (reference_bytes if isinstance(reference_bytes, list)
+                else [reference_bytes] if reference_bytes else [])
+        for ref in refs:
+            if not ref:
+                continue
+            mime = "image/jpeg" if ref[:3] == b"\xff\xd8\xff" else "image/png"
             parts.append({
                 "inlineData": {
                     "mimeType": mime,
-                    "data": base64.b64encode(reference_bytes).decode("ascii"),
+                    "data": base64.b64encode(ref).decode("ascii"),
                 },
             })
         parts.append({"text": prompt})
+        image_config: dict = {"aspectRatio": ratio}
+        if image_size:
+            image_config["imageSize"] = image_size
 
         try:
             with httpx.Client(timeout=120) as client:
@@ -760,13 +771,13 @@ class AssetGenerationService:
                 # marked "asset pending". The other image model is tried next, and the
                 # whole list once more after a short pause, before giving up.
                 for attempt in range(2):
-                    for model in _GEMINI_IMAGE_MODELS:
+                    for model in (models or _GEMINI_IMAGE_MODELS):
                         resp = client.post(
                             f"{_GEMINI_IMAGE_URL_BASE}/{model}:generateContent",
                             headers={"x-goog-api-key": key, "Content-Type": "application/json"},
                             json={
                                 "contents": [{"parts": parts}],
-                                "generationConfig": {"imageConfig": {"aspectRatio": ratio}},
+                                "generationConfig": {"imageConfig": image_config},
                             },
                         )
                         if resp.status_code not in (404, 429, 500, 503):

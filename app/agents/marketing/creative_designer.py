@@ -2011,6 +2011,51 @@ class CreativeDesigner(ContentBaseAgent):
                        "their language, call again and it will render.")},
                 {"type": "note", "tool": "design_creative", "deferred": True})
 
+        # DESIGNED AS A WHOLE CANVAS FIRST - see canvas_designer. The composer below lays
+        # words on one half of a fixed frame beside a generated metaphor; this briefs the
+        # frame the way a designer would, from the product understanding and the brand's
+        # own site. An explicit direction or screenshot from the caller keeps the composer,
+        # and so does any failure here: the composer is the fallback, not a competitor.
+        if not args.get("art_direction") and not args.get("screenshot_asset_id"):
+            try:
+                from app.services.content.canvas_designer import design as design_canvas
+                self._emit_orch(event="activity",
+                                message=f"{self.node.get('name') or 'Jordan'} (creative "
+                                        "designer): designing the canvas")
+                canvas = design_canvas(
+                    self, headline=headline,
+                    content=(args.get("content") or "").strip() or headline,
+                    platform=(args.get("platform") or "linkedin").strip(),
+                    request=(args.get("request") or "").strip())
+            except Exception as e:
+                log.warning(f"designed canvas failed, using the composer: {e}")
+                canvas = {}
+            if canvas.get("success"):
+                platform = (args.get("platform") or "linkedin").strip().lower()
+                if canvas.get("qa_pass"):
+                    self._record_asset(asset_id=canvas["asset_id"], platform=platform,
+                                       prompt=canvas.get("headline") or headline)
+                return (
+                    {"success": True, "asset_id": canvas["asset_id"],
+                     "art_direction": "designed-canvas",
+                     "file_path": canvas.get("file_path"),
+                     "visual_idea": canvas.get("idea"),
+                     "headline_used": canvas.get("headline"),
+                     "qa_pass": canvas.get("qa_pass"),
+                     "qa_issues": canvas.get("qa_issues") or "",
+                     "instruction": (
+                         "Designed and stored. Say in one line what it shows and the "
+                         "headline it carries. "
+                         + ("QA passed - every word reads exactly as written; it can ship."
+                            if canvas.get("qa_pass") else
+                            "QA flagged it: " + str(canvas.get("qa_issues"))[:160]
+                            + ". Treat it as a preview and offer a redo.")
+                         + " Do not claim it was posted, and do not paste its id.")},
+                    {"type": "creative_designed",
+                     "asset_id": canvas["asset_id"] if canvas.get("qa_pass") else None,
+                     "qa_pass": canvas.get("qa_pass"), "direction": "designed-canvas",
+                     "agent": self.ROLE})
+
         # THE DIRECTOR COSTS A CALL, SO IT RUNS ONLY ONCE THE PIECE WILL EXIST. Briefing
         # above the copy gate meant every rejected headline paid for a brief that was
         # thrown away, and the rewrite paid for it again. Nothing before this point needs

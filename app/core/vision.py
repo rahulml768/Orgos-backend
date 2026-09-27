@@ -41,7 +41,7 @@ def _to_data_url(image: str) -> str | None:
     return f"data:image/png;base64,{s}"
 
 
-def describe_image(image: str, question: str | None = None) -> str:
+def describe_image(image: str, question: str | None = None, *, max_tokens: int = 1200) -> str:
     """Return a text description/answer for an image (data URL, URL, or base64).
     Never raises - returns a short error note the caller can surface instead."""
     url = _to_data_url(image)
@@ -67,7 +67,7 @@ def describe_image(image: str, question: str | None = None) -> str:
     last = ""
     for name, fn in attempts:
         try:
-            text = (fn(messages) or "").strip()
+            text = (fn(messages, max_tokens) or "").strip()
             if text:
                 if name != attempts[0][0]:
                     log.info(f"describe_image answered by {name}")
@@ -80,13 +80,15 @@ def describe_image(image: str, question: str | None = None) -> str:
     return "[Image analysis is temporarily unavailable.]"
 
 
-def _describe_gemini(messages: list) -> str:
+def _describe_gemini(messages: list, max_tokens: int = 1200) -> str:
+    # A thinking model spends much of this before it answers; a caller that asks for a
+    # long structured reply (every word read off a busy graphic) passes more.
     resp = get_gemini().chat.completions.create(
-        model=GEMINI_MODEL, messages=messages, temperature=0, max_tokens=1200)
+        model=GEMINI_MODEL, messages=messages, temperature=0, max_tokens=max_tokens)
     return resp.choices[0].message.content or ""
 
 
-def _describe_zerog(messages: list) -> str:
+def _describe_zerog(messages: list, max_tokens: int = 1200) -> str:
     """The 0G router's vision model - the second pair of eyes."""
     from app.core.config import (ZEROG_BASE_URL, ZEROG_LLM_API_KEY,
                                  ZEROG_VISION_MODEL)
@@ -98,7 +100,7 @@ def _describe_zerog(messages: list) -> str:
         headers={"Authorization": f"Bearer {ZEROG_LLM_API_KEY}",
                  "Content-Type": "application/json"},
         json={"model": ZEROG_VISION_MODEL, "messages": messages,
-              "temperature": 0, "max_tokens": 1200},
+              "temperature": 0, "max_tokens": max_tokens},
     )
     if r.status_code >= 400:
         raise RuntimeError(f"{r.status_code} {r.text[:160]}")
