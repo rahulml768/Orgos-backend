@@ -47,7 +47,6 @@ import time
 sys.path.insert(0, "e:/OrgOs/OrgOsBackend")
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
-COMPANY_ID = "1a3ec55b-5064-4c76-9464-ce8670059736"
 
 
 def _memory_text(r: dict) -> str:
@@ -102,7 +101,10 @@ def _fetch(table: str, cols: str, *, every: bool, limit: int) -> list[dict]:
     while len(rows) < limit:
         q = supabase.table(table).select(cols).order("id")
         if not every:
-            q = q.eq("company_id", COMPANY_ID).is_("embedding", "null")
+            # Every company, not one: this was pinned to a single workspace id, so after
+            # the workspace was recreated it reported "nothing to do" while the new
+            # company had no vectors at all. A missing vector is missing wherever it is.
+            q = q.is_("embedding", "null")
         got = (q.range(len(rows), len(rows) + page - 1).execute()).data or []
         rows += got
         if len(got) < page:

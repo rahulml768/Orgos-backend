@@ -108,6 +108,25 @@ def _cache_put(key: tuple, results: list[dict]) -> None:
         _cache[key] = (time.time(), results)
 
 
+#: When the search provider last refused us for a reason that is about the ACCOUNT - out
+#: of credit, over the plan limit, rate-limited - and not about the query. Every caller
+#: gets [] back either way, and without this an empty result reads as "nothing exists":
+#: onboarding logged "could not find an official website for 'Lindy'" for all seven named
+#: competitors while the real reason was a used-up plan.
+_ACCOUNT_BLOCKED = {401, 402, 403, 429, 432, 433}
+_last_block: dict = {"at": 0.0, "status": 0}
+
+
+def unavailable_reason(within_s: float = 300) -> str:
+    """A plain sentence when web search is currently blocked at the account level, else ''."""
+    import time as _t
+    if _last_block["status"] and _t.time() - _last_block["at"] < within_s:
+        return (f"Web search is unavailable right now - the search provider refused the "
+                f"account (HTTP {_last_block['status']}: usage limit or credit). This is not "
+                f"a sign that nothing exists; it needs the search plan topped up.")
+    return ""
+
+
 @retry(
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=0.6, min=0.6, max=4),
@@ -166,7 +185,11 @@ def web_search(
         res = _tavily_post(payload)
         if res.status_code >= 400:
             log.error(f"Tavily error {res.status_code}: {res.text[:200]}")
+            if res.status_code in _ACCOUNT_BLOCKED:
+                import time as _t
+                _last_block.update(at=_t.time(), status=res.status_code)
             return []
+        _last_block.update(at=0.0, status=0)
         data = res.json()
     except Exception as e:
         log.error(f"Tavily search error (after retries): {e}")
@@ -212,7 +235,7 @@ def web_search(
 def format_results(results: list[dict]) -> str:
     """Format Tavily results for the LLM, showing source + relevance so it can judge trust."""
     if not results:
-        return "No relevant results found (try a more specific, contextual query)."
+        return unavailable_reason() or "No relevant results found (try a more specific, contextual query)."
     lines = []
     for i, r in enumerate(results, 1):
         # The unsourced AI summary must not read like a result. Presented plainly it was

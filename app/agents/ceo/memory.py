@@ -319,6 +319,10 @@ class MemoryMixin:
             return False
         if actions and all(a.get("type") == "error" for a in actions):
             return False
+        # The claim checker already read this reply and found a statement nobody looked
+        # up. Storing it would turn that exact claim into a "fact" the next turn repeats.
+        if any(a.get("type") == "anomaly_detected" for a in actions or []):
+            return False
         resp_lower = response.lower()
         if any(phrase in resp_lower for phrase in self._UNCERTAIN_PHRASES):
             return False
@@ -392,14 +396,44 @@ class MemoryMixin:
     def _task_grounding(self, task: str) -> str:
         """Relevant company facts from memory for a task - the real inputs agents
         should build on instead of inventing. '' if nothing found."""
+        # ORG MEMORY IS THREE STORES, NOT ONE. General memory lives in `memories`, but the
+        # calls the founder made live in `decisions` and facts that change over time live
+        # in `temporal_observations` - and only Alex could read those two. Every brief to a
+        # specialist was built from the first alone, so "launch emails go out Tuesdays",
+        # decided in chat, never reached the writer planning the launch emails.
+        lines: list[str] = []
         try:
             from app.repositories.memory_repository import MemoryRepository
             hits = MemoryRepository().search(self.company_id, task, limit=6)
-            return "\n".join(f"- {str(h.get('content') or '').strip()[:300]}"
-                             for h in (hits or []) if h.get("content"))
+            lines += [f"- {str(h.get('content') or '').strip()[:300]}"
+                      for h in (hits or []) if h.get("content")]
         except Exception as e:
             log.warning(f"grounding fetch failed: {e}")
-            return ""
+        try:
+            # Only decisions that MATCH the task by meaning. recall() falls back to the
+            # most recent decisions when nothing matches (right for Alex, who should always
+            # know the standing calls) - in a brief that is noise: a pricing decision
+            # attached to every LinkedIn post. A fallback row carries no similarity.
+            decided = [d for d in (self._decisions.recall(self.company_id, task, limit=3) or [])
+                       if (d.get("status") or "active") == "active" and d.get("decision")
+                       and float(d.get("similarity") or 0) >= 0.3]
+            if decided:
+                lines.append("Standing decisions (honour these; flag it if the work would reverse one):")
+                lines += [f"- {str(d.get('summary') or '').strip()[:120]}: "
+                          f"{str(d.get('decision')).strip()[:220]}" for d in decided]
+        except Exception as e:
+            log.debug(f"grounding decisions skipped: {e}")
+        try:
+            facts = self._temporal._match(self.company_id, task, 4) or []
+            if facts:
+                lines.append("Facts as of their latest record (newer beats older):")
+                lines += [f"- {str(f.get('subject') or '').strip()[:60]}: "
+                          f"{str(f.get('detail') or '').strip()[:200]}"
+                          + (f" (as of {str(f.get('observed_at'))[:10]})" if f.get("observed_at") else "")
+                          for f in facts]
+        except Exception as e:
+            log.debug(f"grounding timeline skipped: {e}")
+        return "\n".join(lines)
 
     def _company_profile_facts(self) -> str:
         """The founder's OWN profile as captured at setup - the companies row plus the

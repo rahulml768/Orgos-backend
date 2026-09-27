@@ -4040,14 +4040,20 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         if not url and name_arg:
             url = self._resolve_company_url(name_arg)
             if not url:
+                from app.core.tavily_client import unavailable_reason
+                blocked = unavailable_reason()
                 return (
                     {"success": False,
-                     "error": f"Could not find an official website for '{name_arg}'.",
+                     "error": blocked or f"Could not find an official website for '{name_arg}'.",
                      "instruction": (
-                         "Tell the user you couldn't find their site and ask for the URL. "
-                         "Do NOT invent this competitor's positioning, pricing or messaging."
+                         ("Tell the user competitor research can't run because web search is "
+                          "unavailable (usage limit) - they can share the competitor's URL, or "
+                          "it will run once search is back. " if blocked else
+                          "Tell the user you couldn't find their site and ask for the URL. ")
+                         + "Do NOT invent this competitor's positioning, pricing or messaging."
                      )},
-                    {"type": "error", "tool": "analyze_competitor", "message": "url not found"},
+                    {"type": "error", "tool": "analyze_competitor",
+                     "message": "web search unavailable" if blocked else "url not found"},
                 )
 
         if not url:

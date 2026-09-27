@@ -28,6 +28,17 @@ log = get_logger(__name__)
 _SYS = (
     "Read the text and extract structured memory. Capture ONLY what the text actually "
     "states - never infer facts that aren't there. Return four lists (any may be empty):\n"
+    "WHO SAID IT DECIDES WHAT IT IS. A conversation turn has the founder's words (lines "
+    "starting 'Q:' or 'User:') and the assistant's reply ('A:'). What the founder states "
+    "about their own business is fact. The assistant's reply is a CLAIM: take a fact from it "
+    "only when it reports something it looked up or did - a number from a report, a result "
+    "a tool returned. Its advice, reassurance, estimates, projections, examples and "
+    "descriptions of how things usually work are not facts about this company, however "
+    "confidently worded. That includes what the assistant says about this company itself - "
+    "its security, policies, prices, certifications, capabilities: if only the assistant "
+    "said it, it is the assistant's belief, and the only way it becomes a fact is the "
+    "founder saying it. And a decision is only one the founder made or approved - the "
+    "assistant suggesting, planning or describing a change is not a decision.\n"
     '- "entities": concrete named things (company, client, person, competitor, product, '
     "deliverable, goal, decision) with a short lowercase \"type\". EVERY named person gets "
     "an entity, including ones mentioned only in passing - a person dropped here is a person "

@@ -469,6 +469,16 @@ class EmployeeAgent:
                 parts.append(f"audience: {aud}")
             if mkt:
                 parts.append(f"markets: {mkt}")
+            # What the company is trying to achieve and who it is up against - the two
+            # things every specialist's work should be aimed at. Alex knew both; the team
+            # doing the work did not, so a post or a prospect list was built blind to the
+            # goal it was meant to serve.
+            goals = ", ".join(str(g) for g in (cfg.get("goals") or []))[:200]
+            rivals = ", ".join(str(c) for c in (cfg.get("competitors") or []))[:160]
+            if goals:
+                parts.append(f"current goals: {goals}")
+            if rivals:
+                parts.append(f"competitors: {rivals}")
         except Exception:
             pass
         self._profile_line_memo = ("OUR COMPANY - " + " · ".join(parts)) if parts else ""
