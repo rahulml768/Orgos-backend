@@ -395,8 +395,8 @@ class GoogleAdsManager(AdsChannelAgent):
                 "health), account_health (weekly PPC audit), asset_groups (what a "
                 "Performance Max campaign actually runs on - keywords/search_terms/ads do "
                 "NOT apply to PMax, this is the report that describes it), changes (who "
-                "changed this account in the last 14 days and whether it was us or a "
-                "person working in Google Ads directly). PDF via Download PDF on the "
+                "changed this account in the last 14 days and through which client "
+                "channel; API activity alone does not identify OrgOS). PDF via Download PDF on the "
                 "HTML; Excel opens in Google Sheets. Prefer this over dumping raw metrics "
                 "when the founder asks for a report.",
                 {

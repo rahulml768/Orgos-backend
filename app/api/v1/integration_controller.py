@@ -27,7 +27,9 @@ async def google_ads_authorize(auth: dict = Depends(get_current_user_with_sessio
     """Start Google Ads consent. Google Ads is the one provider we authorise ourselves:
     its developer token is rejected unless the OAuth client sits in the same Cloud
     project, which rules out Pipedream's client."""
-    from app.services.analytics.google_ads_oauth_service import GoogleAdsOAuthService
+    from app.services.analytics.google_ads_oauth_service import (
+        GoogleAdsOAuthService, STATE_COOKIE, STATE_TTL, COOKIE_PATH, COOKIE_SECURE, COOKIE_SAMESITE,
+    )
     company_id = auth["session"]["active_company_id"]
     if not company_id:
         raise AppException(400, "NO_WORKSPACE", "No active workspace")
@@ -36,34 +38,58 @@ async def google_ads_authorize(auth: dict = Depends(get_current_user_with_sessio
         raise AppException(400, "NOT_CONFIGURED",
                            "Google Ads OAuth client is not configured on the server "
                            "(GOOGLE_ADS_CLIENT_ID / GOOGLE_ADS_CLIENT_SECRET).")
-    return success(data={"authorize_url": svc.authorize_url(company_id)})
+    url, verifier = svc.begin_authorization(company_id)
+    response = success(data={"authorize_url": url})
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie(STATE_COOKIE, verifier, max_age=STATE_TTL, path=COOKIE_PATH,
+                        secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
+    return response
 
 
 @router.get("/google-ads/callback")
-async def google_ads_callback(code: str = "", state: str = "", error: str = ""):
-    """Google redirects here after consent. `state` carries the company id."""
+async def google_ads_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    """Verify the signed workspace and initiating browser before exchanging a code."""
+    from html import escape
     from fastapi.responses import HTMLResponse
-    from app.services.analytics.google_ads_oauth_service import GoogleAdsOAuthService
+    from app.services.analytics.google_ads_oauth_service import (
+        GoogleAdsOAuthService, STATE_COOKIE, COOKIE_PATH, COOKIE_SECURE, COOKIE_SAMESITE,
+    )
     from app.core.config import FRONTEND_URL
 
-    def page(title: str, detail: str) -> HTMLResponse:
-        return HTMLResponse(
+    def page(title: str, detail: str, status_code: int = 400) -> HTMLResponse:
+        response = HTMLResponse(
             f"<html><body style='font-family:system-ui;padding:40px;max-width:32rem'>"
-            f"<h2>{title}</h2><p>{detail}</p>"
-            f"<p><a href='{FRONTEND_URL}/integrations'>Back to Zavorik AI</a></p></body></html>"
+            f"<h2>{escape(title)}</h2><p>{escape(str(detail))}</p>"
+            f"<p><a href='{escape(FRONTEND_URL, quote=True)}/integrations'>Back to Zavorik AI</a></p></body></html>",
+            status_code=status_code,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"},
         )
+        response.delete_cookie(STATE_COOKIE, path=COOKIE_PATH, secure=COOKIE_SECURE,
+                               httponly=True, samesite=COOKIE_SAMESITE)
+        return response
 
+    svc = GoogleAdsOAuthService()
+    verifier = request.cookies.get(STATE_COOKIE, "")
+    try:
+        company_id = svc.validate_state(state, verifier)
+    except ValueError as exc:
+        return page("Google Ads not connected", str(exc))
     if error:
         return page("Google Ads not connected", f"Google returned: {error}")
-    if not code or not state:
+    if not code:
         return page("Google Ads not connected", "Missing authorisation code.")
 
-    result = await GoogleAdsOAuthService().exchange_code(state, code)
+    try:
+        result = await svc.exchange_code(company_id, code, code_verifier=verifier)
+    except Exception:
+        log.warning("Google Ads connection could not be saved")
+        return page("Google Ads not connected", "Could not save the connection. Please try again.", 503)
     if not result.get("success"):
         return page("Google Ads not connected", result.get("error", "Token exchange failed."))
     return page("Google Ads connected ✅",
                 "Zavorik AI can now read campaign performance and pause campaigns that breach "
-                "your safety limits.")
+                "your safety limits.", 200)
 
 
 @router.get("/google-calendar/authorize")

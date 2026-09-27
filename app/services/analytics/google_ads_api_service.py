@@ -270,6 +270,10 @@ class GoogleAdsApiService:
             candidates = [c for c in body["_list"] if isinstance(c, dict)] or candidates
         for cand in candidates:
             err = cand.get("error") or {}
+            if isinstance(err, str):
+                return err
+            if not isinstance(err, dict):
+                continue
             try:
                 for d in (err.get("details") or []):
                     for e in (d.get("errors") or []):
@@ -590,10 +594,8 @@ class GoogleAdsApiService:
         the question "what did it actually do in my account" must be answerable from
         Google's side or it is not an answer, it is a claim.
 
-        `client_type` is what makes this worth reading: GOOGLE_ADS_API is a change we made,
-        GOOGLE_ADS_UI or GOOGLE_ADS_EDITOR is a person working in the account directly. A
-        change nobody here made is not a fault - it is the founder, or their agency - but
-        it explains a metric that moved for no reason this system knows about.
+        `client_type` identifies the channel, not the application. GOOGLE_ADS_API
+        may be OrgOS or another integration; it cannot prove which agent acted.
 
         Google keeps change history for 30 days and requires a LIMIT on the query.
         """
@@ -601,13 +603,22 @@ class GoogleAdsApiService:
         if not cid:
             return {"success": False, "error": "could not resolve Google Ads customer id"}
         days = max(1, min(int(days or 14), 30))
-        rows = await self._rows(company_id, cid, (
+        from datetime import date, timedelta
+        # Custom LAST_N_DAYS names are not GAQL literals. Include the complete
+        # final day for this datetime field, just as metric reports do for dates.
+        end = date.today()
+        start = end - timedelta(days=days)
+        result = await self._report_rows(company_id, cid, (
             "SELECT change_event.change_date_time, change_event.change_resource_type, "
             "change_event.resource_change_operation, change_event.user_email, "
             "change_event.client_type, change_event.changed_fields, campaign.name "
             "FROM change_event "
-            f"WHERE change_event.change_date_time DURING LAST_{days}_DAYS "
+            f"WHERE change_event.change_date_time >= '{start}' "
+            f"AND change_event.change_date_time < '{end}' "
             f"ORDER BY change_event.change_date_time DESC LIMIT {max(1, min(limit, 500))}"))
+        if not result["success"]:
+            return result
+        rows = result["rows"]
         events = []
         for r in rows:
             e = r.get("changeEvent") or {}
@@ -620,19 +631,21 @@ class GoogleAdsApiService:
                 "fields": e.get("changedFields") or "",
                 "campaign": (r.get("campaign") or {}).get("name") or "",
             })
-        ours = [e for e in events if e["via"] == "GOOGLE_ADS_API"]
+        by_api = sum(e["via"] == "GOOGLE_ADS_API" for e in events)
         return {
             "success": True, "customer_id": cid, "days": days,
             "events": events, "total": len(events),
-            "by_us": len(ours), "by_hand": len(events) - len(ours),
+            "by_api": by_api, "by_other": len(events) - by_api,
+            "possibly_truncated": len(events) >= max(1, min(limit, 500)),
             "instruction": (
-                "This is Google's own record, not ours. GOOGLE_ADS_API means the change came "
-                "through this system; GOOGLE_ADS_UI or _EDITOR means somebody worked in the "
-                "account directly. State counts and the most recent changes; do not describe "
-                "a change that is not in this list."
+                "This is Google's record of changes through supported clients. GOOGLE_ADS_API "
+                "identifies API activity, not OrgOS specifically; other integrations also use "
+                "the API. Other client types may include manual or automated activity. "
+                "Counts cover returned events only and the query has a row limit. "
+                "Do not attribute changes to an OrgOS agent without matching execution evidence."
                 if events else
-                "Google has no recorded changes in this window. Say that - it means the "
-                "account was not touched, not that the history is unavailable.")}
+                "Google returned no change events in this window. This is not proof that "
+                "the account was untouched: not every change/client is covered.")}
 
     async def asset_groups(self, company_id: str, days: int = 30) -> dict:
         """Performance Max asset groups - the thing a PMax campaign actually runs on.
@@ -647,11 +660,14 @@ class GoogleAdsApiService:
         if not cid:
             return {"success": False, "error": "could not resolve Google Ads customer id"}
         days = max(1, min(int(days or 30), 365))
-        rows = await self._rows(company_id, cid, (
+        result = await self._report_rows(company_id, cid, (
             "SELECT asset_group.name, asset_group.status, asset_group.final_urls, "
             "campaign.name, campaign.status, metrics.clicks, metrics.impressions, "
             "metrics.cost_micros, metrics.conversions, metrics.conversions_value "
-            f"FROM asset_group WHERE segments.date DURING LAST_{days}_DAYS"))
+            f"FROM asset_group WHERE {_date_where(days)}"))
+        if not result["success"]:
+            return result
+        rows = result["rows"]
         groups = []
         for r in rows:
             g = r.get("assetGroup") or {}
@@ -664,11 +680,11 @@ class GoogleAdsApiService:
                 "campaign": c.get("name") or "",
                 "campaign_status": c.get("status") or "",
                 "final_url": urls[0] if urls else "",
-                "clicks": _num(m.get("clicks")),
-                "impressions": _num(m.get("impressions")),
-                "cost": round(_num(m.get("costMicros")) / 1_000_000, 2),
-                "conversions": _num(m.get("conversions")),
-                "conversions_value": round(_num(m.get("conversionsValue")), 2),
+                "clicks": _n0(m.get("clicks")),
+                "impressions": _n0(m.get("impressions")),
+                "cost": round(_n0(m.get("costMicros")) / 1_000_000, 2),
+                "conversions": _n0(m.get("conversions")),
+                "conversions_value": round(_n0(m.get("conversionsValue")), 2),
             })
         return {
             "success": True, "customer_id": cid, "days": days,
@@ -2148,6 +2164,21 @@ class GoogleAdsApiService:
                        "widens what it spends on."
                        if live else
                        "This campaign is PAUSED, so nothing changes until it is enabled."))}
+
+    async def _report_rows(self, company_id: str, cid: str, query: str) -> dict:
+        """Reports must distinguish a failed read from a successful empty account."""
+        try:
+            status, body = await self._call(
+                company_id, "POST", f"customers/{cid}/googleAds:searchStream",
+                {"query": query}, login_customer_id=cid)
+        except httpx.HTTPError:
+            return {"success": False, "error": "Could not reach Google Ads. Please retry."}
+        if status != 200:
+            return {"success": False, "error": self._error_of(body)}
+        rows = []
+        for chunk in (body.get("_list") or [body]):
+            rows.extend(chunk.get("results") or [])
+        return {"success": True, "rows": rows}
 
     async def _rows(self, company_id: str, cid: str, query: str) -> list:
         """One GAQL query, flattened. searchStream answers in chunks; nothing here cares."""

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 from contextvars import ContextVar
+from urllib.parse import urlsplit
 
 from app.core.logger import get_logger
 from app.core.money import money
@@ -742,7 +743,8 @@ _CHANGE_WORDS = {
     "CUSTOMER_ASSET": "account asset",
 }
 _VIA_WORDS = {
-    "GOOGLE_ADS_API": "through OrgOS",
+    "GOOGLE_ADS_API": "through the Google Ads API",
+    "GOOGLE_ADS_WEB_CLIENT": "in the Google Ads web interface",
     "GOOGLE_ADS_UI": "by hand in Google Ads",
     "GOOGLE_ADS_EDITOR": "in Google Ads Editor",
     "GOOGLE_ADS_SCRIPTS": "by a Google Ads script",
@@ -754,16 +756,10 @@ _VIA_WORDS = {
 
 
 def _spec_changes(days: int, hist: dict) -> tuple:
-    """Who changed what in this account, and through what.
-
-    The point of this page is not the list - it is the split. An account touched only
-    through OrgOS behaves the way this system believes it does; one also being edited by
-    hand explains a metric that moved for a reason nothing here recorded. So the count by
-    route is the headline, and the changes are the evidence under it.
-    """
+    """Show the recorded client channels without guessing which application acted."""
     events = hist.get("events") or []
-    by_us = int(hist.get("by_us") or 0)
-    by_hand = int(hist.get("by_hand") or 0)
+    by_api = sum(e.get("via") == "GOOGLE_ADS_API" for e in events)
+    by_other = len(events) - by_api
 
     rows = []
     items = []
@@ -784,17 +780,13 @@ def _spec_changes(days: int, hist: dict) -> tuple:
 
     sections = [
         {"icon": "🧾", "heading": f"Who changed this account — last {days} days",
-         "status": "pass" if not by_hand else "warning",
-         "note": ("Every change below is Google's own record. "
-                  + ("Everything in this window came through OrgOS."
-                     if not by_hand else
-                     f"{by_hand} change(s) were made outside OrgOS - by a person working "
-                     f"in the account directly. That is not a fault, but it explains "
-                     f"movement this system did not cause.")),
+         "status": "info",
+         "note": ("Google identifies the client channel, not the application. API changes "
+                  "may come from OrgOS or another integration; other channels may be manual "
+                  "or automated. Attribution to a specific agent needs execution evidence."),
          "items": [
-             {"label": "Changes through OrgOS", "detail": str(by_us), "status": "info"},
-             {"label": "Changes made by hand", "detail": str(by_hand),
-              "status": "warning" if by_hand else "info"},
+             {"label": "Changes through the API", "detail": str(by_api), "status": "info"},
+             {"label": "Other client channels", "detail": str(by_other), "status": "info"},
              {"label": "Window", "detail": f"last {days} days (Google keeps 30)",
               "status": "info"},
          ]},
@@ -808,19 +800,23 @@ def _spec_changes(days: int, hist: dict) -> tuple:
             "status": "info",
             "items": [{"label": "No changes recorded", "status": "info",
                        "detail": f"Google has no change events for the last {days} days. "
-                                 f"The account was not touched."}]})
+                                 f"Some changes and clients are not covered by this report."}]})
+
+    if hist.get("possibly_truncated"):
+        sections.append({"heading": "Result limit reached", "status": "warning",
+                         "note": "Counts cover the returned events only. More changes may exist in this window."})
 
     spec = {
         "title": "Google Ads Change History",
         "subtitle": f"Last {days} days · {len(events)} change(s)",
         "summary": [
-            f"{by_us} change(s) came through OrgOS and {by_hand} were made by hand.",
+            f"{by_api} returned change(s) came through the API and {by_other} through other channels.",
             "Google keeps 30 days of change history; anything older is gone from this record.",
         ],
         "stats": [
             {"label": "Changes", "value": str(len(events))},
-            {"label": "Through OrgOS", "value": str(by_us)},
-            {"label": "By hand", "value": str(by_hand)},
+            {"label": "Through the API", "value": str(by_api)},
+            {"label": "Other channels", "value": str(by_other)},
         ],
         "sections": sections,
         "footer": "Source: Google Ads change history",
@@ -846,7 +842,13 @@ def _spec_asset_groups(days: int, data: dict, expected_domain: str = "") -> tupl
                      _num(g.get("clicks")), _num(g.get("impressions")),
                      _num(g.get("conversions")), g.get("final_url")])
         url = g.get("final_url") or ""
-        off_domain = bool(expected_domain and url and expected_domain not in url)
+        expected_host = expected_domain.lower().removeprefix("www.").rstrip(".")
+        try:
+            actual_host = (urlsplit(url).hostname or "").lower().removeprefix("www.").rstrip(".")
+        except ValueError:
+            actual_host = ""
+        off_domain = bool(expected_host and url and actual_host != expected_host
+                          and not actual_host.endswith("." + expected_host))
         items.append({
             "label": f"{g.get('name')} — {g.get('campaign')}",
             "status": "issue" if off_domain else (
@@ -919,7 +921,7 @@ def build_google_ads_report(agent, report_type: str, days: int | None = None,
         _REPORT_CURRENCY.set("")
 
     days = int(days) if days else _DEFAULT_DAYS[kind]
-    days = max(1, min(days, 365))
+    days = max(1, min(days, 30 if kind == "changes" else 365))
     camp = (campaign or "").strip()
 
     from app.services.analytics.google_ads_api_service import GoogleAdsApiService
@@ -1043,6 +1045,10 @@ def build_google_ads_report(agent, report_type: str, days: int | None = None,
                     return_exceptions=True,
                 )
             camps_res, guard, health = _run(_health())
+            for label, result in (("campaign metrics", camps_res),
+                                  ("campaign checks", guard), ("conversion tracking", health)):
+                if not isinstance(result, dict) or not result.get("success"):
+                    return agent._err("google_ads_report", f"Could not read {label}; account health could not be verified.")
             camps = (camps_res or {}).get("campaigns") or [] if isinstance(camps_res, dict) else []
             totals = (camps_res or {}).get("totals") or {} if isinstance(camps_res, dict) else {}
             findings = (guard or {}).get("findings") or [] if isinstance(guard, dict) else []

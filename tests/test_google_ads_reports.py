@@ -9,10 +9,10 @@ from app.services.analytics.google_ads_report_builder import (
 )
 
 
-def test_all_eight_report_types_are_registered():
+def test_all_report_types_are_registered():
     assert set(REPORT_TYPES) == {
         "performance", "campaigns", "keywords", "search_terms", "ads",
-        "budget", "conversions", "account_health",
+        "budget", "conversions", "account_health", "asset_groups", "changes",
     }
 
 
