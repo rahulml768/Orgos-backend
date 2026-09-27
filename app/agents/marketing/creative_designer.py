@@ -1104,7 +1104,10 @@ class CreativeDesigner(ContentBaseAgent):
             text_in_image=None,      # the prompt then says: no text of any kind
         )
         if not out.get("success"):
-            return self._err("generate_scene_image", str(out.get("error"))[:200])
+            return self._err(
+                "generate_scene_image",
+                "Image generation failed. Quote this to the founder exactly, provider by "
+                "provider - it names what to fix: " + str(out.get("error"))[:600])
         self._fit_to_platform(out.get("file_path") or "", platform)
         qa = self._inspect_design(
             out.get("asset_id") or "", file_path=out.get("file_path") or "",

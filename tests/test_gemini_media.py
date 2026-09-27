@@ -236,3 +236,28 @@ def test_scene_image_survives_scoping_for_the_live_request():
         j._open_families = {fam}
         scoped = j._scope_tools(j._extra_tools(), "one LinkedIn image, no text")
         assert "generate_scene_image" in {t["function"]["name"] for t in scoped}, fam
+
+
+def test_a_gemini_refusal_is_not_hidden_behind_the_last_providers_error(monkeypatch):
+    """Live: Gemini failed, Hugging Face's DNS error came back alone, and the founder was
+    told the image service was 'unreachable' with nothing to act on."""
+    monkeypatch.setattr(ags, "GEMINI_API_KEY", "g")
+    monkeypatch.setattr(ags, "HF_TOKEN", "h")
+    monkeypatch.setattr(ags, "RECRAFT_API_KEY", "")
+    monkeypatch.setattr(ags, "ZEROG_API_KEY", "")
+    monkeypatch.setattr(ags, "IMAGE_PROVIDER", "auto")
+    svc = AssetGenerationService.__new__(AssetGenerationService)
+
+    def gem(*a, **k):
+        svc._last_image_error = "Gemini image generation failed (403): API key not valid"
+    def hf(*a, **k):
+        svc._last_image_error = "HF request failed: Name or service not known"
+    svc._call_gemini_image = gem
+    svc._call_imagen = lambda *a, **k: None
+    svc._call_huggingface = hf
+
+    out = svc.generate_image("co", prompt="a desk", platform="linkedin")
+
+    assert not out["success"]
+    assert "gemini: Gemini image generation failed (403)" in out["error"]
+    assert "huggingface: HF request failed" in out["error"]

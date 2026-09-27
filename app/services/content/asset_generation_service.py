@@ -143,6 +143,7 @@ class AssetGenerationService:
         # free 4-step model is a visible quality cliff, so it only happens if Recraft
         # actually failed - never as a silent default.
         image_bytes = None
+        tried: list[str] = []
         if ref_bytes:
             # Style-lock / mockup / cutout MUST use the reference. A text-only fallback
             # would ignore the source file and invent a cousin of it.
@@ -178,18 +179,26 @@ class AssetGenerationService:
             chain = [provider] + ([p for p in self._PROVIDER_ORDER
                                    if p != provider and have.get(p)]
                                   if IMAGE_PROVIDER == "auto" else [])
+            # EVERY PROVIDER'S REASON, NOT THE LAST ONE'S. Only the final rung's error
+            # came back, so a Gemini refusal (wrong key, unfunded project, retired model)
+            # reached the founder as "the image service is unreachable" - Hugging Face's
+            # DNS failure, from the bottom of the chain.
             for name in chain:
+                self._last_image_error = None
                 image_bytes = attempt[name](full_prompt, aspect_ratio)
                 if image_bytes:
                     drawn_by = name
                     if name != chain[0]:
                         log.info(f"image drawn by {name} after {chain[0]} declined")
                     break
-                log.warning(f"image provider {name} produced nothing")
+                why = getattr(self, "_last_image_error", None) or "produced no image"
+                tried.append(f"{name}: {why}")
+                log.warning(f"image provider {name} produced nothing: {why}")
 
         if not image_bytes:
-            detail = getattr(self, "_last_image_error", None) or "Image generation failed"
-            return {"success": False, "error": detail}
+            detail = ("; ".join(tried)
+                      or getattr(self, "_last_image_error", None) or "Image generation failed")
+            return {"success": False, "error": detail[:600]}
 
         asset_id = str(uuid.uuid4())
         file_path = self._store_image(company_id, asset_id, image_bytes)
@@ -724,6 +733,7 @@ class AssetGenerationService:
         """
         key = GEMINI_API_KEY or ""
         if not key:
+            self._last_image_error = "GEMINI_API_KEY is not set on the server"
             return None
 
         ratio = _gemini_aspect(aspect_ratio)
