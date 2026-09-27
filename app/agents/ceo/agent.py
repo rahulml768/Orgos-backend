@@ -1331,8 +1331,14 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
     def _build_prompt(self, company: dict) -> str:
         cid = self.company_id
+        # Same workspace, changed profile: do not reuse the old company description
+        # merely because the two-minute snapshot TTL has not elapsed yet.
+        import hashlib
+        company_key = hashlib.sha256(json.dumps(
+            company, sort_keys=True, default=str).encode("utf-8")).hexdigest()
         cached = _snapshot_cache.get(cid)
-        if cached and (_time.time() - cached[0]) < _SNAPSHOT_TTL:
+        if (cached and len(cached) >= 4 and cached[3] == company_key
+                and (_time.time() - cached[0]) < _SNAPSHOT_TTL):
             base = cached[1]
         else:
             data = self._collect(
@@ -1374,6 +1380,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 },
             )
             departments = data["departments"]
+            departments_read_ok = departments is not None
             if departments is None:
                 departments = self._cached_departments()
                 log.warning(
@@ -1406,13 +1413,14 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             # A prompt built without the team list is not worth keeping for two minutes.
             # The read failing is a blip; caching what it produced turns one slow query into
             # every answer for the next TTL insisting the company has no teams.
-            if data["departments"]:
-                _snapshot_cache[cid] = (_time.time(), base, data["departments"])
+            if departments_read_ok:
+                _snapshot_cache[cid] = (_time.time(), base, data["departments"], company_key)
 
         # Stamp accurate client local time (overrides the cached server-time value)
         if self.local_time:
             import re as _re
-            base = _re.sub(r'\| Now: [^\n|]+', f'| Now: {self.local_time}', base, count=1)
+            base = _re.sub(r'\| Now: [^\n|]+', lambda _: f'| Now: {self.local_time}', base, count=1)
+        self._company_snapshot = base
         return base
 
     def _playbooks_for_prompt(self, company_id: str) -> list:
@@ -5991,6 +5999,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
           Phase 1 - tool-calling loop (sync Groq in thread, fast DB ops)
           Phase 2 - final text response streamed token-by-token via AsyncGroq
         """
+        thread_id = thread_id or getattr(self, "_thread_id", None)
+        self._thread_id = thread_id
         self._current_user_message = user_message or ""
         self._reply_output_only = False
         # THE JOB FILE for this turn - see agents/job_file.py. Opened before routing, so

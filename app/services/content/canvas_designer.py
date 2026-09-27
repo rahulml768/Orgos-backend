@@ -68,6 +68,7 @@ POST THIS IS FOR ({platform}):
 HEADLINE THE WRITER SUGGESTED (use, sharpen or replace): {headline}
 {request}
 SITE SECTIONS YOU CAN BORROW FROM (by label): {sections}
+{taste}
 
 Return JSON: {{"idea": "the one idea, one sentence",
  "headline": "...", "support": "... or empty",
@@ -154,6 +155,15 @@ def _fit_canvas(path: str, platform: str) -> None:
         nh = round(w / want)
         im = im.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
     im.resize((tw, th), Image.LANCZOS).save(path, "PNG")
+
+
+def _taste(company_id: str) -> str:
+    """The founder's verdicts on past images - see design_feedback_service."""
+    try:
+        from app.services.content.design_feedback_service import prompt_block
+        return prompt_block(company_id)
+    except Exception:
+        return ""
 
 
 def _aspect_for(platform: str) -> str:
@@ -281,7 +291,8 @@ def design(agent, *, headline: str, content: str, platform: str,
                       headline=headline,
                       request=(f"THE FOUNDER SAID ABOUT THE PICTURE: {request}\n"
                                if request else ""),
-                      sections=", ".join(labels) or "(none captured)"),
+                      sections=", ".join(labels) or "(none captured)",
+                      taste=_taste(agent.company_id)),
         recall_query=f"design {headline[:60]}", max_tokens=1500,
         critique_copy=False) or {}
     texts = [str(t).strip() for t in (brief.get("texts") or []) if str(t).strip()]

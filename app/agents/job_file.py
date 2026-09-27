@@ -37,8 +37,11 @@ Design notes:
 from __future__ import annotations
 
 import threading
+import re
 from copy import deepcopy
-from app.agents.auto_brief import BRIEF_CHARS, brief_snapshot, compile_brief, render_brief
+from app.agents.auto_brief import (
+    BRIEF_CHARS, _ACKNOWLEDGEMENT, brief_snapshot, compile_brief, render_brief,
+)
 
 # Caps. Every one of these is a prompt-size decision, not a storage decision.
 REQUEST_CHARS = 2000        # the request, verbatim
@@ -184,8 +187,23 @@ class JobFile:
                 for e in (prior.get("entries") or [])
                 if isinstance(e, dict)
             ]
-        previous_reply = next((m.get("content") or "" for m in reversed(history or [])
-                               if m.get("role") == "assistant"), "")
+        previous_reply = ""
+        prior_messages = history or []
+        for index in range(len(prior_messages) - 1, -1, -1):
+            message = prior_messages[index]
+            if message.get("role") != "assistant":
+                continue
+            text = message.get("content") or ""
+            # A courtesy exchange is not a new draft. "Thanks" -> "You're welcome"
+            # -> "shorten it" still refers to the last substantive output.
+            preceding_user = next((m.get("content") or "" for m in reversed(prior_messages[:index])
+                                   if m.get("role") == "user"), "")
+            if (_ACKNOWLEDGEMENT.fullmatch(preceding_user)
+                    and re.fullmatch(r"\s*(?:you(?:'|’)re welcome|you are welcome|anytime|"
+                                     r"no problem|happy to help|glad to help)[.!\s]*", text, re.I)):
+                continue
+            previous_reply = text
+            break
         job = cls(request, requested_by=requested_by, previous_reply=previous_reply,
                   earlier_requests=earlier, carried=carried,
                   prior_brief=prior.get("auto_brief") if isinstance(prior, dict) else None)

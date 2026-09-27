@@ -67,8 +67,8 @@ class CreativeDesigner(ContentBaseAgent):
         # request for a reference file instead of the image it was asked to produce.
         return (
             "\n\nThis is a delegated visual-design subtask. Call your generation tools "
-            "(design_creative for a branded social image when the renderer is available; "
-            "generate_branded_graphic if it is unavailable; design_carousel for a carousel) NOW to "
+            "(design_creative for a branded image; generate_scene_image for one with no "
+            "text; design_carousel for a carousel) NOW to "
             "produce REAL image files.\n"
             "Do NOT ask questions - the director is waiting on the asset, not on a reply. "
             "A missing reference asset (a logo, an avatar, an existing photo) is NEVER a "
@@ -133,9 +133,8 @@ class CreativeDesigner(ContentBaseAgent):
             "CRITICAL: You generate ACTUAL images using AI tools - NEVER write text descriptions "
             "of images as a substitute. If asked for graphics, you MUST call a generation "
             "tool. Text-only image specs are NOT acceptable.\n"
-            "ANYTHING CARRYING THE BRAND uses generate_branded_graphic - it composites the "
-            "company's REAL logo file over the render. No image model can draw a logo: it "
-            "makes something the right shape and wrong in every other way. If no logo is on "
+            "ANYTHING CARRYING THE BRAND uses design_creative - it designs the whole frame "
+            "from the brand's own site and logo and checks every word. If no logo is on "
             "file yet, run capture_brand_from_site on their website first. "
             "An image with NO text at all (the founder said no text, or it is a plain "
             "background) is generate_scene_image - it needs no headline and no logo, so "
@@ -174,7 +173,7 @@ class CreativeDesigner(ContentBaseAgent):
         # tool call could tell it, and by then the turn was spent asking the founder for a
         # file they had already given.
         if self._brand_logo_path():
-            parts.append("brand logo ON FILE - use generate_branded_graphic, do NOT ask "
+            parts.append("brand logo ON FILE - use design_creative, do NOT ask "
                          "the founder for a logo or re-capture it")
         try:
             recent = self._assets.get_recent_assets(self.company_id, limit=3)
@@ -265,27 +264,24 @@ class CreativeDesigner(ContentBaseAgent):
                 "Composites the real logo file rather than letting a model draw one, and "
                 "captures the logo and palette off the company's site if they are not on "
                 "file yet",
-                ("design_creative", "capture_site",
-                 "generate_branded_graphic", "capture_brand_from_site",
+                ("design_creative", "capture_site", "capture_brand_from_site",
                  "generate_scene_image", "find_existing_assets"),
             ),
             "GRAPHIC": (
                 "a still image for a specific placement - a social graphic, a blog header, "
                 "ad creative, an infographic, a carousel, a product mockup, or a studio "
                 "cutout of a product",
-                # generate_branded_graphic is cross-listed from BRAND. Measured three
-                # times, "design our LinkedIn launch graphic" opened GRAPHIC twice and
-                # BRAND once - a fair reading either way, since a launch graphic IS a
-                # graphic and only the word "our" carries the brand. Rather than tune the
-                # wording until one run agrees, the branded tool is reachable from both, so
-                # the guard that redirects unbranded calls has somewhere to send them.
+                # design_creative is cross-listed from BRAND. Measured three times,
+                # "design our LinkedIn launch graphic" opened GRAPHIC twice and BRAND once -
+                # a fair reading either way, since a launch graphic IS a graphic and only
+                # the word "our" carries the brand. So the branded tool is reachable from
+                # both, and the guard that redirects unbranded calls has somewhere to go.
                 # generate_scene_image in both: a picture with no words is a graphic,
                 # and "our LinkedIn image, no text" opens BRAND. Listed in neither, it was
                 # scoped out of every run - Jordan never saw it and described an image
                 # at a path that did not exist, twice.
-                ("design_carousel", "generate_branded_graphic",
-                 "design_creative", "capture_site", "generate_scene_image",
-                 "find_existing_assets"),
+                ("design_carousel", "design_creative", "capture_site",
+                 "generate_scene_image", "find_existing_assets"),
             ),
             "VIDEO": (
                 "moving pictures - an actual generated clip, the storyboard and shot list "
@@ -401,44 +397,11 @@ class CreativeDesigner(ContentBaseAgent):
                 ["scene"],
             ),
             tool(
-                "generate_branded_graphic",
-                "Produce a finished branded graphic: generate the background, then lay the "
-                "company's REAL logo and exact headline over it. Use this - not "
-                "generate_social_graphic - whenever the piece must carry a brand, because "
-                "no image model can draw a logo correctly and this one composites the real "
-                "file instead. Needs capture_brand_from_site to have run once for that "
-                "brand, or a logo already on file.",
-                {
-                    "background": {"type": "string",
-                                   "description": "The scene to generate behind the type. "
-                                                  "The brand's own colours are added for "
-                                                  "you - do not restate them. No text in "
-                                                  "it, and no subject where the type goes."},
-                    "style": {"type": "string",
-                              "description": "Visual treatment: gradient (default), "
-                                             "3d-render, minimal, bold, dark. Pick 'dark' "
-                                             "only for a brand that is actually dark."},
-                    "layout": {"type": "string",
-                               "description": "announcement (default), split, quote, stat "
-                                              "or photo. Decides where the type sits, and "
-                                              "the background is generated to leave that "
-                                              "area clear."},
-                    "headline": {"type": "string",
-                                 "description": "Exact words. Two short lines, separated by "
-                                                "a newline, reads best."},
-                    "kicker": {"type": "string", "description": "Small label above, e.g. the brand name"},
-                    "subline": {"type": "string", "description": "One or two supporting lines"},
-                    "accent_hex": {"type": "string", "description": "Brand colour for the second headline line"},
-                    "platform": {"type": "string", "description": "linkedin, instagram, twitter"},
-                },
-                ["background", "headline"],
-            ),
-            tool(
                 "design_creative",
                 "The best-looking branded asset this system can make. Renders the piece as "
                 "a real web page - actual fonts, actual layout - so it does not read as AI "
-                "art. PREFER THIS over generate_branded_graphic and generate_social_graphic "
-                "for anything the brand puts its name on.\n"
+                "art. PREFER THIS over generate_social_graphic for anything the brand puts "
+                "its name on.\n"
                 "Leave art_direction OUT unless you mean to override the "
                 "director. What each one is, for when you do:\n"
                 "  editorial - a statement or announcement. Light ground, black type.\n"
@@ -689,7 +652,6 @@ class CreativeDesigner(ContentBaseAgent):
             "design_creative": self._design_creative,
             "capture_site": self._capture_site,
             "capture_brand_from_site": self._capture_brand_from_site,
-            "generate_branded_graphic": self._generate_branded_graphic,
             "generate_scene_image": self._generate_scene_image,
             "find_existing_assets": self._find_existing_assets,
             "design_qa": self._design_qa,
@@ -716,7 +678,7 @@ class CreativeDesigner(ContentBaseAgent):
         r"|\btext\s+(?:mat|nahi|nahin)\b",
         re.I)
     #: Tools that cannot make a picture without a headline.
-    _HEADLINE_TOOLS = ("generate_branded_graphic", "design_creative")
+    _HEADLINE_TOOLS = ("design_creative",)
 
     def _wants_no_text(self, args: dict) -> bool:
         blob = " ".join(str(v) for v in (
@@ -763,68 +725,21 @@ class CreativeDesigner(ContentBaseAgent):
         if (name in self._UNBRANDED_IMAGE_TOOLS
                 and self._brand_logo_path()
                 and not args.get("unbranded")):
-            # THIS IS WHERE THE TWO COMPOSERS ARE CHOSEN BETWEEN. The renderer
-            # (design_creative -> render_art_direction) wins when chromium is up;
-            # the PIL composer (generate_branded_graphic -> compose_branded_image)
-            # is what runs when it is not. Both are real and neither is dead code.
-            #
-            # One hop, not branded-graphic-then-renderer. Two defers is how a
-            # LinkedIn ask still landed as an unbranded Gemini plate in the
-            # images section: Jordan spent the turn bouncing and then shipped
-            # the tool that paints words into pixels.
-            try:
-                from app.services.content.html_render import renderer_available
-                have_renderer = renderer_available()
-            except Exception:
-                have_renderer = False
-            if have_renderer:
-                return (
-                    {"not_yet": True, "use_instead": "design_creative",
-                     "instruction": (
-                         "Nothing was generated. Logo is on file and the HTML renderer "
-                         "is up. Call design_creative RIGHT NOW with the exact headline "
-                         "and art_direction (editorial / quote / spotlight / product / "
-                         "grid / photo). Do not generate an image with text in the model.")},
-                    {"type": "note", "tool": name, "deferred": True})
+            # ONE BRANDED DOOR. design_creative chooses the method itself - a designed
+            # canvas first, the page renderer when that cannot run, the PIL composer when
+            # there is no browser - so a caller no longer picks between three tools that
+            # all make "a branded image". Three tools was a guard chain bouncing Jordan
+            # from one to the next; one tool is one call.
             return (
-                {"not_yet": True, "use_instead": "generate_branded_graphic",
+                {"not_yet": True, "use_instead": "design_creative",
                  "instruction": (
-                     "Nothing was generated. This company's real logo and palette are on "
-                     "file, and this tool cannot put either on the image - it would come "
-                     "back unbranded, or wearing a mark the model invented. Use "
-                     "generate_branded_graphic RIGHT NOW: give it the background scene "
-                     "(their hex colours, no text in it) and the exact headline; the real "
-                     "logo goes on afterwards. Nothing is missing - do not ask the founder "
-                     "for a logo or a palette, both are already captured. If you genuinely "
-                     "want an unbranded plate - a texture, a background with no mark on "
-                     "it - call this tool again with unbranded=true and it will run.")},
+                     "Nothing was generated. This company's real logo is on file, and this "
+                     "tool cannot put it on the image. Call design_creative RIGHT NOW with "
+                     "the exact headline and the post copy - leave art_direction out. "
+                     "Nothing is missing: do not ask the founder for a logo or palette. "
+                     "If you genuinely want an unbranded plate - a texture, a background - "
+                     "call this tool again with unbranded=true.")},
                 {"type": "note", "tool": name, "deferred": True})
-        # AND THE OLD BRANDED PATH GIVES WAY TO THE RENDERER. `generate_branded_graphic`
-        # composites a real logo and measured type with PIL and was a real step forward -
-        # but it cannot set a rule tight under a word, bleed a number off the frame, or
-        # clip a screenshot into a device, and those are the differences between a designed
-        # asset and a template. Told in the brief to prefer the renderer, Jordan called the
-        # PIL path anyway: a preference is something a model reads past.
-        if (name == "generate_branded_graphic"
-                and not args.get("no_renderer")):
-            try:
-                from app.services.content.html_render import renderer_available
-                have_renderer = renderer_available()
-            except Exception:
-                have_renderer = False
-            if have_renderer:
-                return (
-                    {"not_yet": True, "use_instead": "design_creative",
-                     "instruction": (
-                         "Nothing was generated. The HTML renderer is available on this "
-                         "machine, and it produces a markedly better asset than this tool "
-                         "can - real fonts, real layout, and directions that do not all "
-                         "look alike. Call design_creative instead: pick art_direction from "
-                         "what the post IS (a number -> spotlight, a screenshot -> product, "
-                         "one sentence -> quote, a list -> grid, a statement -> editorial) "
-                         "and pass the same headline. If you specifically need the simple "
-                         "PIL composite, call this again with no_renderer=true.")},
-                    {"type": "note", "tool": name, "deferred": True})
 
         return super()._before_dispatch(name, args)
 
@@ -1286,105 +1201,6 @@ class CreativeDesigner(ContentBaseAgent):
                 im.crop(box).resize((tw, th), Image.LANCZOS).save(file_path, format="PNG")
         except Exception as e:
             log.warning(f"could not fit {file_path} to {platform}: {e}")
-
-    def _generate_branded_graphic(self, args: dict):
-        """Generate a background, then composite the real logo and exact type over it.
-
-        Split in two on purpose. The model is good at a scene and hopeless at a logo: asked
-        to render one it produces something the right shape and the wrong everything else.
-        So the scene is generated with NO text at all, and the mark and the words - which
-        have to be exactly right - are placed by code that can measure them.
-        """
-        background = (args.get("background") or "").strip()
-        headline = (args.get("headline") or "").strip()
-        if not background or not headline:
-            return self._err("generate_branded_graphic",
-                             "I need the background scene and the exact headline")
-
-        logo = self._brand_logo_path()
-        if not logo:
-            return self._err(
-                "generate_branded_graphic",
-                "No logo on file for this company. Run capture_brand_from_site with their "
-                "website first - a generated logo is always wrong, so this will not "
-                "improvise one.")
-
-        platform = (args.get("platform") or "linkedin").strip()
-        _, ratio = _PLATFORM_DIMS.get(platform, _PLATFORM_DIMS["general"])
-        # Chosen once and used by both passes: the background has to be told what the
-        # composer is about to do to it.
-        layout = (args.get("layout") or "announcement").strip()
-        style = (args.get("style") or "").strip() or "general"
-
-        # THE BRAND'S OWN COLOURS, NOT A FIXED MOOD. style was pinned to "dark" here,
-        # which appends "dark background, moody lighting, dramatic shadows" to the
-        # prompt - and that then argued with the brand hexes in the same prompt and won:
-        # a company whose identity is pale lavender got a crimson scene in deep shadow.
-        # The palette capture_brand_from_site already stored is ordered strongest first,
-        # so the leading few are the colours the site actually repeats.
-        palette = self._brand_palette()
-        scene = background
-        if palette:
-            scene += (" Use this brand's own colours and no others: "
-                      + ", ".join(palette[:3]) + ".")
-        # AND THE BACKGROUND IS TOLD WHERE THE WORDS WILL GO - see brand_layouts. Without
-        # it both passes draw into the same rectangle and the headline lands on top of
-        # the subject.
-        from app.services.content.brand_layouts import clear_zone_note
-        scene += " " + clear_zone_note(layout)
-
-        bg = self._assets.generate_image(
-            self.company_id,
-            prompt=scene,
-            platform=platform, style=style, aspect_ratio=ratio,
-            agent_role=self.ROLE, department_id=self._dept_id,
-            tags=["branded-background"],
-            text_in_image=None,      # the words go on afterwards, sharp and correct
-        )
-        if not bg.get("success"):
-            return self._err("generate_branded_graphic",
-                             f"background failed: {str(bg.get('error'))[:160]}")
-
-        surface = self._brand_surface()
-        out = self._assets.compose_branded_image(
-            self.company_id,
-            background_path=bg.get("file_path"),
-            logo_path=logo,
-            layout=layout,
-            palette=palette,
-            # What their own pages are painted, so the card looks like it came from the
-            # same company as the site rather than from a house style.
-            ground_hex=surface.get("ground") or "",
-            ink_hex=surface.get("ink") or "",
-            kicker=(args.get("kicker") or "").strip(),
-            headline=headline,
-            subline=(args.get("subline") or "").strip(),
-            accent_hex=(args.get("accent_hex") or "#ffffff").strip(),
-            agent_role=self.ROLE, department_id=self._dept_id,
-        )
-        if not out.get("success"):
-            return self._err("generate_branded_graphic", str(out.get("error"))[:200])
-        qa = self._inspect_design(
-            out.get("asset_id") or "", file_path=out.get("file_path") or "",
-            intended_platform=platform)
-        if qa.get("pass"):
-            self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=headline)
-        return (
-            {"success": True, "asset_id": out.get("asset_id"),
-             "file_path": out.get("file_path"),
-             "size": f"{out.get('width')}x{out.get('height')}",
-             "logo_used": out.get("logo_used"),
-             "qa_pass": qa.get("pass"),
-             "qa_issues": qa.get("vision_review") if not qa.get("pass") else "",
-             "instruction": (
-                 "The graphic is generated and stored, with the real logo on it. Say what "
-                 "it shows and what the headline reads. "
-                 + ("QA passed; it can ship. " if qa.get("pass") else
-                    "QA failed; treat this as a preview and revise before publishing. ")
-                 + "Do not claim it was posted.")},
-            {"type": "branded_graphic",
-             "asset_id": out.get("asset_id") if qa.get("pass") else None,
-             "qa_pass": qa.get("pass"), "agent": self.ROLE})
 
     def _brand_palette(self) -> list[str]:
         """The brand's ACCENTS, from the identity capture_brand_from_site stored.
@@ -2014,9 +1830,12 @@ class CreativeDesigner(ContentBaseAgent):
         # DESIGNED AS A WHOLE CANVAS FIRST - see canvas_designer. The composer below lays
         # words on one half of a fixed frame beside a generated metaphor; this briefs the
         # frame the way a designer would, from the product understanding and the brand's
-        # own site. An explicit direction or screenshot from the caller keeps the composer,
-        # and so does any failure here: the composer is the fallback, not a competitor.
-        if not args.get("art_direction") and not args.get("screenshot_asset_id"):
+        # own site. A real screenshot from the caller keeps the composer (it frames that
+        # exact image), and so does any failure here: the composer is the fallback, not a
+        # competitor. An art_direction does NOT skip it - the redirect guards and the
+        # model both pass one by habit, and honoured here it sent every redirected call
+        # around the canvas to the template it replaced.
+        if not args.get("screenshot_asset_id"):
             try:
                 from app.services.content.canvas_designer import design as design_canvas
                 self._emit_orch(event="activity",
@@ -2406,45 +2225,6 @@ class CreativeDesigner(ContentBaseAgent):
         if brand:
             parts.append(brand)
         return ". ".join(parts)
-
-    def _image_fails_product_lock(self, file_path: str, company_name: str) -> str | None:
-        """Vision sniff against THIS company's profile - not a static deny-list.
-
-        A fintech profile may correctly say 'payments'. Fail only when the pixels claim
-        another brand, or a product category the profile does not support.
-        """
-        try:
-            from app.core.vision import describe_image
-            p = Path(file_path)
-            if not p.is_file():
-                root = Path(__file__).resolve().parents[3]
-                p = root / file_path
-            if not p.is_file():
-                return None
-            profile = (self._company_profile_line() or "").strip() or "(no profile on file)"
-            b64 = base64.b64encode(p.read_bytes()).decode("ascii")
-            data_url = f"data:image/png;base64,{b64}"
-            q = (
-                f"Company name: '{company_name}'.\n"
-                f"Company profile (source of truth):\n{profile[:600]}\n\n"
-                "Read ALL text visible in this marketing image. Answer YES on the first "
-                "line if EITHER: (1) it names/logos any company other than the company "
-                "name above, OR (2) the on-image slogan/product claim is NOT supported by "
-                "the profile (invented category). Answer NO if the image matches the "
-                "profile (including when the profile IS payments/fintech and the image "
-                "says payments). Second line: quote the visible text."
-            )
-            desc = describe_image(data_url, q)
-            if not desc or desc.startswith("["):
-                return None
-            head = desc.strip().splitlines()[0].upper()
-            if head.startswith("YES"):
-                return desc[:240]
-        except Exception as e:
-            log.warning(f"product-lock vision check skipped: {e}")
-        return None
-
-
 
     def _design_carousel(self, args: dict):
         topic = (args.get("topic") or "").strip()
@@ -3463,21 +3243,6 @@ class CreativeDesigner(ContentBaseAgent):
             {"type": "image_edited", "asset_id": result["asset_id"],
              "source": rec.get("id"), "agent": self.ROLE},
         )
-
-    def _list_templates_raw(self) -> list[dict]:
-        try:
-            rows = self._memory.get_by_type(self.company_id, self._TEMPLATE_TYPE, limit=40)
-        except Exception:
-            rows = []
-        out = []
-        for r in rows or []:
-            data = self._json_blob(r.get("content") or "")
-            if data and data.get("name"):
-                out.append(data)
-        return out
-
-
-
 
     def _generate_creative_concepts(self, args: dict):
         brief = (args.get("brief") or "").strip()

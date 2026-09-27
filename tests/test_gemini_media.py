@@ -153,7 +153,7 @@ def test_no_text_brief_turns_headline_tools_toward_scene_image():
     for task in ("Make one LinkedIn image. No text in the image.",
                  "craft a text-free LinkedIn image", "image without any words"):
         j._task = task
-        for tool_name in ("generate_branded_graphic", "design_creative"):
+        for tool_name in ("design_creative",):
             out, action = j._before_dispatch(tool_name, {"background": "a desk"})
             assert out["use_instead"] == "generate_scene_image", (task, tool_name)
 

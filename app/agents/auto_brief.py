@@ -126,7 +126,7 @@ def compile_brief(request: str, *, prior: dict | None = None,
     has_context = bool(prior or earlier_requests)
     acknowledgement = bool(has_context and _ACKNOWLEDGEMENT.fullmatch(request or ""))
     revision = bool(not reset and (_REVISION.search(instructions)
-                    or (has_context and _BRIEF_CORRECTION.search(instructions))))
+                    or (has_context and _BRIEF_CORRECTION.search(_unquoted(request or "")))))
     inherited = {}
     if revision or acknowledgement:
         if isinstance(prior, dict) and prior.get("v") == 1:
@@ -164,7 +164,11 @@ def compile_brief(request: str, *, prior: dict | None = None,
     if acknowledgement:
         # A thank-you must not replace the last substantive brief with an empty one.
         # This retains context only; it does not authorize another action.
-        return deepcopy(inherited) if inherited else {"v": 1, "mode": "request",
+        if inherited:
+            continued = deepcopy(inherited)
+            continued.update(mode="continuation", operation="acknowledge only", has_prior_brief=True)
+            return continued
+        return {"v": 1, "mode": "request",
             "operation": "acknowledge", "subject": "", "fields": {}, "constraints": [],
             "has_prior_brief": False}
     return {"v": 1, "mode": "revision" if revision else "new task" if reset else "request",

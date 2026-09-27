@@ -190,10 +190,11 @@ class DelegationMixin:
         Alex uses the cached company snapshot as context to answer decisively."""
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
-        from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, NEEDS_FOUNDER, _use_primary_provider, _llm_call, _snapshot_cache
+        from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, NEEDS_FOUNDER, _use_primary_provider, _llm_call, _snapshot_cache, _SNAPSHOT_TTL, _time
         company_id = self.company_id
         cached = _snapshot_cache.get(company_id)
-        snapshot_text = cached[1] if cached else ""
+        snapshot_text = getattr(self, "_company_snapshot", "") or (
+            cached[1] if cached and _time.time() - cached[0] < _SNAPSHOT_TTL else "")
         # Alex was answering these from the snapshot and the task she wrote - never from
         # what the founder actually said. So a question the founder had already answered in
         # their own message came back as "only the founder knows this".
@@ -243,10 +244,11 @@ class DelegationMixin:
             try:
                 resp = _llm_call(_use_primary_provider(), model=GROQ_MODEL,
                                  messages=msgs, temperature=GROQ_TEMPERATURE_CHAT, max_tokens=180)
-                return (resp.choices[0].message.content or "").strip() or "Use your professional judgement."
+                return (resp.choices[0].message.content or "").strip() or (
+                    f"{NEEDS_FOUNDER}: I could not verify the answer to: {question}")
             except Exception as e:
                 log.warning(f"Alex reply_fn failed: {e}")
-                return "Use your professional judgement."
+                return f"{NEEDS_FOUNDER}: I could not verify the answer to: {question}"
 
         return reply
 

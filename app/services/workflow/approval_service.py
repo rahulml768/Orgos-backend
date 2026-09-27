@@ -530,6 +530,9 @@ class ApprovalService:
         if status == "approved":
             if stage != "ceo" and (approval.get("approval_stage") or "").lower() != "ceo":
                 return updated
+            # The designer learns from this - see design_feedback_service.
+            from app.services.content.design_feedback_service import record_from_approval
+            record_from_approval(company_id, approval, "approved", feedback)
             # Founder edits must reach the executor. Previously edited_inputs were only
             # persisted AFTER _execute_approved, so "Approve all" with rewritten copies
             # still published the draft the agent wrote.
@@ -686,6 +689,8 @@ class ApprovalService:
                     mark_rejected(payload.get("email_id") or "", feedback)
                 except Exception as e:
                     log.warning(f"inbound_reply reject handling failed: {e}")
+            from app.services.content.design_feedback_service import record_from_approval
+            record_from_approval(company_id, approval, "rejected", feedback)
             try:
                 from app.services.memory.learning_service import LearningService
                 LearningService().capture_approval_rejection(
