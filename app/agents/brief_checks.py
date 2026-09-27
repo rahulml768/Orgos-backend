@@ -65,10 +65,27 @@ _TEXT_ONLY_MARKERS = (
 )
 
 
+def wholly_text_only(text: str) -> bool:
+    """A no-image marker that covers the WHOLE request, not one part of it.
+
+    "3 posts - 1 with image and 2 other are with no images" contains "no images", and
+    every check that saw the marker called the whole pack text-only: no designer was
+    assigned and the one image asked for was never made. The marker is taken out and the
+    rest is read again; if a picture is still asked for, the request is mixed.
+    """
+    t = (text or "").lower()
+    if not any(m in t for m in _TEXT_ONLY_MARKERS):
+        return False
+    rest = t
+    for m in sorted(_TEXT_ONLY_MARKERS, key=len, reverse=True):
+        rest = rest.replace(m, " ")
+    return not (any(w in rest for w in _VISUAL_WORDS) or re.search(r"\bpics?\b", rest))
+
+
 def visual_requested(task: str) -> bool:
     """True when the founder asked to be given something to LOOK at."""
     t = (task or "").lower()
-    if any(m in t for m in _TEXT_ONLY_MARKERS):
+    if wholly_text_only(t):
         return False
     if any(w in t for w in _VISUAL_WORDS):
         return True
@@ -126,7 +143,7 @@ def platform_post_implies_visual(task: str) -> bool:
     Instagram cannot publish without a visual.
     """
     t = (task or "").strip().lower()
-    if not t or any(m in t for m in _TEXT_ONLY_MARKERS):
+    if not t or wholly_text_only(t):
         return False
     return bool(_IG_VISUAL_RE.search(t) and _POST_ACTION_RE.search(t))
 
@@ -254,7 +271,7 @@ def can_make_images(node: dict | None) -> bool:
 def vague_visual_request(task: str) -> bool:
     """True when an image/graphic request lacks subject or use-case."""
     t = (task or "").strip().lower()
-    if any(m in t for m in _TEXT_ONLY_MARKERS):
+    if wholly_text_only(t):
         return False
     # A social pack is the designer's job to invent, not a question back to the founder.
     if social_pack_request(t):

@@ -19,7 +19,7 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 from app.agents.brief_checks import (
-    _LANDING_PAGE_MARKERS, _TEXT_ONLY_MARKERS,
+    _LANDING_PAGE_MARKERS, _TEXT_ONLY_MARKERS, wholly_text_only,
     asked_to_publish, default_social_platforms, platform_post_implies_visual,
     requested_post_count, social_pack_request, visual_requested,
 )
@@ -145,7 +145,7 @@ def apply_social_pack_brief(
     n = requested_post_count(task)
     platforms = social_production_platforms(task, profile)
     named = ", ".join(platforms) or "LinkedIn, Twitter"
-    text_only = any(m in (task or "").lower() for m in _TEXT_ONLY_MARKERS)
+    text_only = wholly_text_only(task)
     writer_note = (
         f"INVENT the campaign. The founder named a pack, not a shot list. "
         f"Produce exactly {n} distinct posts for {named}. If they did not name "
@@ -330,7 +330,7 @@ def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> 
     Adds nothing when the department has no designer: a sub-task for an empty seat is a
     gap pretending to be a plan.
     """
-    text_only = any(m in (task or "").lower() for m in _TEXT_ONLY_MARKERS)
+    text_only = wholly_text_only(task)
     needs_visual = (
         visual_requested(task)
         or platform_post_implies_visual(task)

@@ -116,3 +116,24 @@ def test_a_list_between_two_dashes_becomes_brackets():
     out = ContentWriter._strip_em_dashes(
         "A stack of point solutions — copy generators, SEO tools, dashboards — each with a login.")
     assert out == "A stack of point solutions (copy generators, SEO tools, dashboards) each with a login."
+
+
+# ── "1 with image and 2 with no images" is a mixed pack, not a text-only one ──
+
+def test_a_mixed_pack_still_gets_its_one_image():
+    """Live: '3 LinkedIn posts, 1 with image and 2 other are with no images' - the
+    marker 'no images' made the whole pack text-only and Jordan was never assigned."""
+    from app.agents.brief_checks import visual_requested, wholly_text_only
+    from app.agents.marketing.director import add_missing_designer
+    ask = ("can you provide me linkedin post for new start as i am going to market my "
+           "product and 1 with image and 2 other are with no images")
+    assert not wholly_text_only(ask) and visual_requested(ask)
+    team = [{"role": "creative_designer"}, {"role": "content_writer"}]
+    subs = add_missing_designer(ask, [{"role": "content_writer", "task": "write 3"}], team)
+    assert any(s["role"] == "creative_designer" for s in subs)
+
+
+def test_a_genuinely_text_only_ask_stays_text_only():
+    from app.agents.brief_checks import visual_requested, wholly_text_only
+    for ask in ("3 LinkedIn posts, text only, no images", "caption only please, no image"):
+        assert wholly_text_only(ask) and not visual_requested(ask), ask

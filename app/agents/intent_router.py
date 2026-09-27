@@ -2230,9 +2230,9 @@ class IntentRouter:
         """
         if self._is_quinn_ops(message) or self._is_hire_or_job_listing(message):
             return decision
-        from app.agents.brief_checks import _TEXT_ONLY_MARKERS
+        from app.agents.brief_checks import wholly_text_only
         msg = (message or "").lower()
-        if not any(m in msg for m in _TEXT_ONLY_MARKERS):
+        if not wholly_text_only(msg):
             return decision
         if not any(k in msg for k in (
             "linkedin", "linkdin", "instagram", "instgram", "facebook",
