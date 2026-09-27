@@ -1115,6 +1115,14 @@ class CreativeDesigner(ContentBaseAgent):
         # SHOWN EITHER WAY. Recorded only on a QA pass, a failed check left the founder
         # with nothing on screen, and Jordan filled the gap by describing an image at a
         # path that did not exist. The picture goes up; the QA verdict goes beside it.
+        # ONE PICTURE PER ASK. Re-rolling after a QA note, one request for "one LinkedIn
+        # image" reached the founder as a four-slide carousel. A later render replaces
+        # the earlier one on screen; the earlier files stay in the library.
+        earlier = set(getattr(self, "_scene_asset_ids", None) or ())
+        if earlier:
+            self._generated_assets[:] = [
+                a for a in self._generated_assets if a.get("asset_id") not in earlier]
+        self._scene_asset_ids = earlier | {out["asset_id"]}
         self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=scene)
         return (
             {"success": True, "asset_id": out.get("asset_id"),
@@ -1125,8 +1133,10 @@ class CreativeDesigner(ContentBaseAgent):
                  "The image is generated and stored, with no text on it. Say in one line "
                  "what it shows. "
                  + ("QA passed; it can go with the post. " if qa.get("pass") else
-                    "QA failed; treat it as a preview and offer to redo it. ")
-                 + "Do not claim it was posted.")},
+                    "QA flagged it; show it, name the issue in one line, and offer to "
+                    "redo it. Do NOT generate another one unless the founder asks. ")
+                 + "Do not claim it was posted, and do not paste its URL or asset id - "
+                   "the picture itself is shown below your reply.")},
             {"type": "scene_image",
              "asset_id": out.get("asset_id") if qa.get("pass") else None,
              "qa_pass": qa.get("pass"), "agent": self.ROLE})

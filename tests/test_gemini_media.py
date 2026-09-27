@@ -261,3 +261,14 @@ def test_a_gemini_refusal_is_not_hidden_behind_the_last_providers_error(monkeypa
     assert not out["success"]
     assert "gemini: Gemini image generation failed (403)" in out["error"]
     assert "huggingface: HF request failed" in out["error"]
+
+
+def test_a_rerolled_scene_replaces_the_earlier_one_on_screen():
+    """Live: 'one LinkedIn image' came back as a 4-slide carousel of re-rolls."""
+    j, _ = _jordan(qa_pass=False)
+    ids = iter(["a1", "a2", "a3"])
+    j._assets.generate_image = lambda company_id, **kw: {
+        "success": True, "asset_id": next(ids), "file_path": "/tmp/x.png"}
+    for _ in range(3):
+        j._generate_scene_image({"scene": "a calm office"})
+    assert [a["asset_id"] for a in j._generated_assets] == ["a3"]
