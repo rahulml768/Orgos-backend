@@ -827,15 +827,35 @@ class CreativeDesigner(ContentBaseAgent):
     _BRAND_LOGO_MEMO = "brand_logo_path"
 
     def _brand_logo_path(self) -> str | None:
-        """The logo file for this company, if one has ever been captured."""
+        """The logo file for this company - re-read off our own site if it has gone.
+
+        The logo is a FILE on the server's disk while the colours are rows in the
+        database. On a host that starts every deploy on a fresh disk, the colours captured
+        at onboarding survived and the logo did not - and because onboarding skips a
+        capture when colours exist, nothing ever read it again. Jordan then told the
+        founder "the logo isn't on file, please send it" for a site we had already read.
+        So a missing file is re-fetched once per run from the website on record.
+        """
         from pathlib import Path as _P
         try:
             from app.services.content.asset_generation_service import _STORAGE_ROOT
             p = _STORAGE_ROOT / self.company_id / "brand" / "logo.png"
-            return str(p) if _P(p).exists() else None
         except Exception as e:
             log.debug(f"logo lookup failed: {e}")
             return None
+        if _P(p).exists():
+            return str(p)
+        if getattr(self, "_logo_refetch_tried", False):
+            return None
+        self._logo_refetch_tried = True
+        try:
+            site = (self._company_website() or "").strip()
+            if site:
+                log.info(f"logo missing on disk for {self.company_id} - re-reading {site}")
+                self._assets.fetch_brand_from_site(self.company_id, site)
+        except Exception as e:
+            log.warning(f"logo re-fetch failed: {e}")
+        return str(p) if _P(p).exists() else None
 
     def _store_captured_palette(self, url: str, palette: list,
                                 voice: list | None = None, *,

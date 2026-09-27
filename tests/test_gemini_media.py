@@ -163,3 +163,38 @@ def test_a_headline_brief_is_not_redirected():
     j = CreativeDesigner.__new__(CreativeDesigner)
     j._task = "A LinkedIn graphic that says 'Delegate the work'"
     assert not j._wants_no_text({"headline": "Delegate the work"})
+
+
+def test_a_logo_lost_with_the_disk_is_read_again_once(tmp_path, monkeypatch):
+    """Colours live in the database, the logo on disk; a fresh deploy kept one and lost
+    the other, and Jordan asked the founder to send a logo we had already read."""
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    monkeypatch.setattr(ags, "_STORAGE_ROOT", tmp_path)
+    j = CreativeDesigner.__new__(CreativeDesigner)
+    j.company_id = "co"
+    j._company_website = lambda: "https://zavorik.com"
+    fetched = []
+
+    class _Assets:
+        def fetch_brand_from_site(self, company_id, url):
+            fetched.append(url)
+            d = tmp_path / company_id / "brand"
+            d.mkdir(parents=True)
+            (d / "logo.png").write_bytes(b"PNG")
+            return {"success": True}
+
+    j._assets = _Assets()
+    assert j._brand_logo_path() == str(tmp_path / "co" / "brand" / "logo.png")
+    assert j._brand_logo_path() and fetched == ["https://zavorik.com"]
+
+
+def test_logo_refetch_is_tried_once_per_run(tmp_path, monkeypatch):
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    monkeypatch.setattr(ags, "_STORAGE_ROOT", tmp_path)
+    j = CreativeDesigner.__new__(CreativeDesigner)
+    j.company_id = "co"
+    j._company_website = lambda: "https://zavorik.com"
+    calls = []
+    j._assets = type("A", (), {"fetch_brand_from_site": lambda self, c, u: calls.append(u) or {}})()
+    assert j._brand_logo_path() is None and j._brand_logo_path() is None
+    assert len(calls) == 1
