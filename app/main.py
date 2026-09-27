@@ -619,5 +619,9 @@ def health_renderer():
     passed while shipping no browser is how every branded image in production fell back to
     the PIL composer unnoticed - this makes that state visible from outside.
     """
+    import os
     from app.services.content.html_render import renderer_available
-    return {"success": True, "renderer": renderer_available()}
+    # Which commit is serving, so "is my fix live yet" is answerable from outside rather
+    # than guessed from how long a build usually takes.
+    return {"success": True, "renderer": renderer_available(),
+            "version": (os.getenv("RAILWAY_GIT_COMMIT_SHA") or "")[:7]}

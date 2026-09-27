@@ -195,12 +195,16 @@ def requested_post_count(task: str) -> int:
         total = sum(int(p) if p.isdigit() else _WORD_COUNTS.get(p, 0) for p in parts)
         if total >= 2:
             return max(1, min(total, 8))
-    m = re.search(r"\b(\d+)\s+(social\s+)?posts?\b", t)
+    # Up to two words between the number and "posts": "2 linkedin posts" and "3 short
+    # social posts" name a count as plainly as "2 posts" does. Read as needing the number
+    # right before the noun, "make 2 linkedin posts" fell through to the plural default
+    # and became a pack of three.
+    m = re.search(r"\b(\d+)\s+(?:[a-z]+\s+){0,2}posts?\b", t)
     if m:
         return max(1, min(int(m.group(1)), 8))
     m = re.search(
         r"\b(a|an|one|ek|two|do|three|teen|four|char|five|paanch|panch)\s+"
-        r"(social\s+)?posts?\b",
+        r"(?:[a-z]+\s+){0,2}posts?\b",
         t,
     )
     if m:

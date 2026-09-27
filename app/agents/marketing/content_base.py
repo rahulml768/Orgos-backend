@@ -797,6 +797,15 @@ class ContentBaseAgent(EmployeeAgent):
                 "- Keep what already worked. This is an edit, not a fresh draft.\n"
                 "- Every specific you add must be traceable to WHAT WE NOW KNOW. If it is "
                 "not in there, you do not know it.\n"
+                # REMOVING IS AN EDIT TOO. When the critic caught an invented story its fix
+                # read "remove it", and this prompt answered with its only move - ADD - by
+                # pasting the brand's own sentences in where the story had been, so one post
+                # came back saying "AI Organization OS" four times in stitched slogans.
+                "- When WHAT IS MISSING says to remove something, the edit is removing it. "
+                "Close the gap in the post's own voice, from its own point.\n"
+                "- Weave information in; never paste lines from WHAT WE NOW KNOW as they "
+                "stand, and never say a thing the post already says. A slogan repeated is "
+                "not information.\n"
                 f"- Same channel and length as the original ({channel or 'social'}).\n"
                 "Return JSON: {\"copy\": str, \"added\": str (one line: what information you "
                 "added and where it came from)}",
@@ -2796,6 +2805,25 @@ class ContentBaseAgent(EmployeeAgent):
         headline = (args.get("headline") or "").strip()
         if not headline:
             return self._err("request_image", "give me the exact words for the image")
+        # AS MANY PICTURES AS THE FOUNDER ASKED FOR, NOT ONE PER POST. The director counts
+        # "3 posts, 1 with an image" when it briefs the team - but asked straight to the
+        # social manager there is no director, and this made a second image for a post
+        # the founder wanted text-only. Same count, read the same way, on this path too.
+        try:
+            from app.agents.marketing.director import (requested_image_count,
+                                                        requested_post_count)
+            task = getattr(self, "_task", "") or ""
+            allowed = requested_image_count(task, max(1, requested_post_count(task)))
+        except Exception:
+            allowed = None
+        made = getattr(self, "_images_requested_this_turn", 0)
+        if allowed is not None and made >= allowed:
+            return self._err(
+                "request_image",
+                f"The founder asked for {allowed} image{'s' if allowed != 1 else ''} in "
+                f"this set and {'it has' if made == 1 else 'they have'} been made. The "
+                "remaining posts go out as text - that is what was asked, not a gap.")
+        self._images_requested_this_turn = made + 1
         try:
             from app.agents.registry import agent_for
             from app.repositories.agent_repository import AgentRepository
@@ -2891,7 +2919,9 @@ class ContentBaseAgent(EmployeeAgent):
              "instruction": (
                  "The image exists and is stored. Attach this asset_id to the post it was "
                  "made for - it belongs to that post and to no other. Say what the image "
-                 "shows; do not claim it was published.")},
+                 "shows; do not claim it was published. The id is for the attach step "
+                 "only: never write it, or the image URL, into the post copy or your "
+                 "reply - the picture is shown with the post.")},
             {"type": "asset_generated", "asset_id": asset_id, "agent": self.ROLE})
 
     def _record_asset_from_designer(self, asset_id, platform: str) -> None:
