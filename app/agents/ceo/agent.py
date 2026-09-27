@@ -951,6 +951,30 @@ def _stream_chunks(text: str, max_len: int = 12) -> list[str]:
     return parts
 
 
+def _strip_leading_machine_json(text: str) -> str:
+    """Drop tool-call arguments and tool results a model wrote out as prose.
+
+    Seen in a live weekly review: when the turn fell back off the primary provider, the
+    report opened with `{"scope":"task_overview",...}{"tasks": [], "total": 0}...` - the
+    model narrating its own tool calls as text, and that text went to the founder's inbox.
+    Judged by shape, not by any tool name: whole, parseable JSON values standing before the
+    first line of prose are machine output, never something written for a person. JSON
+    inside a report (a code block, a quoted payload) is untouched - only a leading run.
+    """
+    import json as _json
+    decoder = _json.JSONDecoder()
+    rest = text.lstrip()
+    stripped = False
+    while rest[:1] in ("{", "["):
+        try:
+            _, end = decoder.raw_decode(rest)
+        except ValueError:
+            break
+        rest = rest[end:].lstrip()
+        stripped = True
+    return rest if stripped else text
+
+
 def _why_or_label(name: str, args: dict) -> str:
     """The model's own reason for this step, falling back to the deterministic label.
 
@@ -1274,7 +1298,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         actions.append(action)
                 elif kind == "error":
                     failure = event.get("message") or ""
-            reply = "".join(parts).strip()
+            reply = _strip_leading_machine_json("".join(parts)).strip()
             if not reply:
                 # A turn can finish having DONE something and streamed no prose, and this
                 # caller gets no second chance to ask - Slack posts whatever it is handed.
@@ -1693,7 +1717,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
             for row in (IntegrationRepository().get_by_company(cid) or []):
                 name = (row.get("provider") or "").strip()
-                if name and (row.get("status") or "connected") != "disconnected":
+                if name and row.get("status") == "connected":
                     connected.append(name)
         except Exception as e:
             log.debug(f"Router: connected-platform list unavailable: {e}")
@@ -1701,6 +1725,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         return self._router.route(
             user_message, history or [], departments=departments, agents=agents,
             has_pending_approval=has_pending_approval, connected=connected,
+            company_id=cid,
         )
 
     def _detect_department_intent(
