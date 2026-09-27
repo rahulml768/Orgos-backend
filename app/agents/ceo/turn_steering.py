@@ -68,10 +68,6 @@ def _args_for(tool: str, route, user_message: str) -> dict:
     return {}
 
 
-#: Below this, a message is a greeting or an acknowledgement and never needs a lookup.
-_LOOKUP_MIN_WORDS = 4
-
-
 def needs_a_lookup(message: str) -> bool:
     """Can this be answered by thinking, or does the turn have to reach for a tool?
 
@@ -98,12 +94,11 @@ def needs_a_lookup(message: str) -> bool:
     agent.py, classified worse - the model read past the question.
     """
     text = (message or "").strip()
-    if len(text.split()) < _LOOKUP_MIN_WORDS:
+    from app.agents.intent_router import _chat_verdict_is_safe_to_cache, _extract_json, _json_bool
+    if not text or _chat_verdict_is_safe_to_cache(text):
         return False
     try:
         from app.agents.ceo.agent import _llm_call_resilient, GROQ_MODEL
-        import json as _json
-        import re as _re
 
         resp = _llm_call_resilient(
             model=GROQ_MODEL, temperature=0, max_tokens=60,
@@ -121,8 +116,8 @@ def needs_a_lookup(message: str) -> bool:
                 {"role": "user", "content": text[:600]}],
         )
         raw = (resp.choices[0].message.content or "").strip()
-        m = _re.search(r"\{.*\}", raw, _re.S)
-        return bool(m and _json.loads(m.group(0)).get("needs_tool"))
+        data = _extract_json(raw, require_key="needs_tool") or {}
+        return _json_bool(data.get("needs_tool"))
     except Exception as e:
         # A failed check must not force a tool call. Getting no answer is the status quo;
         # forcing a tool on a turn nobody judged would be a new failure of its own.
@@ -214,7 +209,9 @@ def correct_tool_call(
     # 1b. right tool, wrong person
     elif (fn_name == "delegate_to_specialist" and action == "delegate"
             and getattr(route, "role", None)
-            and _norm(fn_args.get("role")) != _norm(route.role)):
+            and (_norm(fn_args.get("role")) != _norm(route.role)
+                 or (getattr(route, "department", None)
+                     and _norm(fn_args.get("department")) != _norm(route.department)))):
         # THE ROUTER ALREADY DECIDED THIS, and it decided it by reading the message with a
         # prompt built for exactly that question. Alex then picks the role again from
         # memory of a fifty-tool system prompt, and sometimes picks differently - measured
