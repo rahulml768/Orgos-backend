@@ -1101,11 +1101,14 @@ class CreativeDesigner(ContentBaseAgent):
         )
         if not out.get("success"):
             return self._err("generate_scene_image", str(out.get("error"))[:200])
+        self._fit_to_platform(out.get("file_path") or "", platform)
         qa = self._inspect_design(
             out.get("asset_id") or "", file_path=out.get("file_path") or "",
             intended_platform=platform, text_free=True)
-        if qa.get("pass"):
-            self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=scene)
+        # SHOWN EITHER WAY. Recorded only on a QA pass, a failed check left the founder
+        # with nothing on screen, and Jordan filled the gap by describing an image at a
+        # path that did not exist. The picture goes up; the QA verdict goes beside it.
+        self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=scene)
         return (
             {"success": True, "asset_id": out.get("asset_id"),
              "file_path": out.get("file_path"), "platform": platform,
@@ -1120,6 +1123,33 @@ class CreativeDesigner(ContentBaseAgent):
             {"type": "scene_image",
              "asset_id": out.get("asset_id") if qa.get("pass") else None,
              "qa_pass": qa.get("pass"), "agent": self.ROLE})
+
+    @staticmethod
+    def _fit_to_platform(file_path: str, platform: str) -> None:
+        """Centre-crop to the platform's exact size and save as a real PNG, in place.
+
+        The image models only draw a fixed set of ratios - LinkedIn's 1.91:1 comes back
+        as 16:9 - and some return JPEG bytes under our .png name. QA then failed every
+        LinkedIn scene on aspect, or read the file as unreadable, and nothing was shown.
+        """
+        if not file_path or platform not in _PLATFORM_DIMS:
+            return
+        try:
+            from PIL import Image
+            tw, th = (int(v) for v in _PLATFORM_DIMS[platform][0].split("x"))
+            with Image.open(file_path) as im:
+                im = im.convert("RGB")
+                w, h = im.size
+                want = tw / th
+                if w / h > want:
+                    nw = round(h * want)
+                    box = ((w - nw) // 2, 0, (w - nw) // 2 + nw, h)
+                else:
+                    nh = round(w / want)
+                    box = (0, (h - nh) // 2, w, (h - nh) // 2 + nh)
+                im.crop(box).resize((tw, th), Image.LANCZOS).save(file_path, format="PNG")
+        except Exception as e:
+            log.warning(f"could not fit {file_path} to {platform}: {e}")
 
     def _generate_branded_graphic(self, args: dict):
         """Generate a background, then composite the real logo and exact type over it.

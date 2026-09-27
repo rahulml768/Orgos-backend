@@ -198,3 +198,22 @@ def test_logo_refetch_is_tried_once_per_run(tmp_path, monkeypatch):
     j._assets = type("A", (), {"fetch_brand_from_site": lambda self, c, u: calls.append(u) or {}})()
     assert j._brand_logo_path() is None and j._brand_logo_path() is None
     assert len(calls) == 1
+
+
+def test_a_16_9_jpeg_becomes_a_linkedin_sized_png(tmp_path):
+    """Gemini draws 16:9 for LinkedIn's 1.91:1 and may return JPEG under our .png name;
+    QA failed both, so the scene was never shown and Jordan described one instead."""
+    from PIL import Image
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    f = tmp_path / "a.png"
+    Image.new("RGB", (1600, 900), "purple").save(f, format="JPEG")
+
+    CreativeDesigner._fit_to_platform(str(f), "linkedin")
+
+    assert CreativeDesigner._png_dimensions(f) == (1200, 628)
+
+
+def test_a_failed_qa_still_shows_the_picture():
+    j, calls = _jordan(qa_pass=False)
+    result, _ = j._generate_scene_image({"scene": "a calm office"})
+    assert j._generated_assets and result["qa_pass"] is False
