@@ -3122,6 +3122,27 @@ class CreativeDesigner(ContentBaseAgent):
                         c.get("hex") for c in ident["colors"]
                         if isinstance(c, dict) and c.get("hex"))
                     brand_q = f" The brand palette is {pal}."
+                # ONE DEFINITION OF A TROPE, NOT TWO. The Director is told to carry every
+                # idea through a physical, machined object - modules in a rack, connectors,
+                # housings - and the brand's vocabulary is built from the same rule. QA had
+                # its own list, read "3D metallic shapes" as an AI trope, and rejected every
+                # card the Director was built to produce: a founder asked for one post with
+                # an image three times and got none. The brand's chosen forms are named
+                # here so QA judges how well they are made, not whether they may exist.
+                vocab = [v for v in ((ident or {}).get("visual_vocabulary") or [])
+                         if isinstance(v, dict) and v.get("form")]
+                if vocab:
+                    brand_q += (
+                        " This brand deliberately pictures its ideas as physical, made "
+                        "objects - for example: "
+                        + "; ".join(str(v["form"])[:120] for v in vocab[:4])
+                        + ". Forms like these are its visual language, not a trope: judge "
+                        "whether they are well made - believable material, real structure, "
+                        "clean composition, a fit with the headline. Still fail featureless "
+                        "floating blobs, glows and beams standing in for software, "
+                        "circuitry, humanoid or faceless figures standing in for AI or for "
+                        "an abstract idea (a real person in a believable scene is fine), "
+                        "fake interfaces and any stray lettering.")
                 vision_txt = describe_image(
                     b64,
                     "Design QA. Return JSON only: "

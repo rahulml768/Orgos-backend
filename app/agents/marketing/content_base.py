@@ -1551,8 +1551,13 @@ class ContentBaseAgent(EmployeeAgent):
     #: What a post on each platform should aim for, as (floor, ceiling) of the target
     #: band. Under the floor is not a failure - it is a post that left most of its room
     #: unused, which on LinkedIn is the difference between a thought and a slogan.
+    # LinkedIn aims 700-1300, not 1000-1800. Below the old floor every post was sent to
+    # grow_post, whose brief adds "the mechanism" - so in a set of three, all three grew
+    # the same paragraph about how Alex routes work, and padding is also where outcomes
+    # nobody measured got written in. A strong LinkedIn post is a hook that lands before
+    # "see more" and one idea carried through; it rarely needs 1000 characters to do it.
     POST_TARGETS = {"twitter": (200, 260), "x": (200, 260),
-                    "linkedin": (1000, 1800), "instagram": (400, 900),
+                    "linkedin": (700, 1300), "instagram": (400, 900),
                     "facebook": (400, 900), "tiktok": (300, 700)}
 
     def post_targets(self, asked: int | None = None) -> dict:

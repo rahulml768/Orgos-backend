@@ -1697,7 +1697,18 @@ class SocialMediaManager(ContentBaseAgent):
                 f"different angle and could stand alone - its own point, its own opening, "
                 f"its own reason to be read. Posts that say the same thing in different "
                 f"words are one post twice; if there is genuinely only one thing to say, "
-                f"say it once and return one.\n")
+                f"say it once and return one.\n"
+                # PLAN THE SET BEFORE WRITING IT. Asked for three, this returned three
+                # posts with one skeleton - pain, "Alex routes it to the departments",
+                # integrations, payoff - because each was written as if it were the only
+                # one. A social manager decides what each post is FOR first.
+                f"Plan the set the way a social media manager would, before writing a "
+                f"word: give each post a different job - a sharp point of view, a concrete "
+                f"moment from how the product is actually used, a problem the reader "
+                f"recognises in their own week - and a different shape to match. How the "
+                f"product works is explained in at most one of them; the others trust it. "
+                f"Open each with a line that earns the click before LinkedIn's 'see more'. "
+                f"The post that carries the image is the one whose idea is most visual.\n")
 
         from app.agents.language_pref import publish_language_instruction
 
