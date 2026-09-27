@@ -17,6 +17,11 @@ from app.core.exceptions import AppException
 
 log = get_logger(__name__)
 
+#: Provider -> path segment of our own authorize endpoint. Mirrors OWN_OAUTH in the
+#: frontend's lib/integrations/connect.ts; these never get a backend connection.
+_OWN_OAUTH = {"google_calendar": "google-calendar", "google_ads": "google-ads",
+              "twitter": "x", "x": "x"}
+
 PIPEDREAM_API = "https://api.pipedream.com/v1"
 
 
@@ -89,6 +94,16 @@ class IntegrationService:
         from `backend` which path to take, rather than this pretending they are the same.
         """
         from app.integrations import registry
+        # OURS, NEVER A BACKEND'S. These providers are authorised by our own OAuth client
+        # and called directly; a Composio or Pipedream account for one would be a second,
+        # parallel connection that nothing publishes through. The frontend already sends
+        # them to /integrations/<path>/authorize - this refuses any caller that does not.
+        own = _OWN_OAUTH.get((provider or "").strip().lower())
+        if own:
+            raise AppException(
+                400, "OWN_OAUTH",
+                f"{provider} connects through Zavorik directly - start it from "
+                f"/integrations/{own}/authorize, not the integrations backend.")
         backend = registry.default_backend()
         if backend != "pipedream":
             result = await registry.get(backend).begin_connect(
