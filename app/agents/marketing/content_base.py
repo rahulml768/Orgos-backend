@@ -2296,6 +2296,230 @@ class ContentBaseAgent(EmployeeAgent):
         return dashes, (dashes / words * 1000) if words else 0.0
 
     @staticmethod
+    def _unbold_keywords(text: str, keywords: list) -> str:
+        """A keyword is ordinary prose. Set in bold it reads as stuffing - the exact look
+        a keyword brief exists to avoid - so any bold or italic around one comes off."""
+        for k in keywords or []:
+            k = str(k).strip()
+            if k:
+                text = re.sub(r"(\*\*|__|\*|_)(" + re.escape(k) + r")\1", r"\2", text,
+                              flags=re.I)
+        return text
+
+    #: Longest piece the editor reads in one call.
+    _EDITOR_CHARS = 16000
+
+    @staticmethod
+    def _locate_once(text: str, find: str) -> tuple[int, int] | None:
+        """Where `find` sits in `text`, ignoring markdown emphasis and spacing - or None
+        unless it matches exactly once. The editor quotes prose, not markup: four of its
+        right edits were dropped because the article said "**Ready to start...**" and
+        the quote said "Ready to start...". Once, or not at all, still holds."""
+        if text.count(find) == 1:
+            i = text.find(find)
+            return i, i + len(find)
+        tokens = find.split()
+        if not tokens:
+            return None
+        # The editor also quotes with its own characters: it writes "tear‑down" with a
+        # non-breaking hyphen where the article, already cleaned, has a plain one. Any
+        # hyphen matches any hyphen, any quote any quote.
+        def token_rx(tok: str) -> str:
+            rx = re.escape(tok.strip("*_"))
+            rx = re.sub(r"(\\-|‐|‑|‒)", "[-‐‑‒]", rx)
+            rx = re.sub(r"(\\'|'|’|‘)", "['‘’]", rx)
+            return re.sub(r'(\\"|"|“|”)', '["“”]', rx)
+        gap = r"[*_]{0,3}\s+[*_]{0,3}"
+        pattern = r"[*_]{0,3}" + gap.join(token_rx(t) for t in tokens) + r"[*_]{0,3}"
+        found = list(re.finditer(pattern, text))
+        if len(found) != 1:
+            return None
+        return found[0].start(), found[0].end()
+
+    def _editor_company_names(self, sources: str) -> list[str]:
+        """Companies a piece can make claims about: ours, and a client's from its CLIENT
+        block ("Title: NCA Excavating | Local ..." -> "NCA Excavating", and its first word
+        "NCA", which is how articles tend to refer back to it)."""
+        names: list[str] = []
+        try:
+            ours = (self._company_name() or "").strip()
+            if ours:
+                names.append(ours)
+        except Exception:
+            pass
+        m = re.search(r"(?m)^Title:\s*([^|\-–—\n]+)", sources or "")
+        if m and m.group(1).strip():
+            client = m.group(1).strip()
+            names.append(client)
+            first = client.split()[0]
+            if len(first) >= 3 and first.lower() not in {"the", "local", "best"}:
+                names.append(first)
+        return list(dict.fromkeys(names))
+
+    def _editor_pass(self, text: str, sources: str, keywords: list | None = None) -> str:
+        """Fix what a careful editor would, in three short reads rather than one long one.
+
+        One call over the whole article missed most of it: across runs it caught two of
+        five invented claims, then none, and never a heading written "Overlook Utility
+        Disconnections" beside "Ignoring Permitting Requirements". Short inputs are read
+        closely, so each job gets its own: every sentence about a company, checked against
+        the sources one by one; the headings, as a list; then the whole piece for grammar
+        and keyword sentences that read bolted on. Everything comes back as exact edits,
+        applied only when the quoted text is found once and no keyword is lost. Never
+        raises: whatever part fails, the text goes through as it was.
+        """
+        if not text or len(text) < 600 or len(text) > self._EDITOR_CHARS:
+            return text
+        counts = {"claim": 0, "heading": 0, "grammar": 0}
+        text = self._editor_claims(text, sources, keywords, counts)
+        text = self._editor_headings(text, counts)
+        text = self._editor_general(text, sources, keywords, counts)
+        if any(counts.values()):
+            log.info(f"editor pass applied: {counts}")
+        return text
+
+    def _editor_json(self, system: str, user: str, max_tokens: int = 2500) -> dict:
+        try:
+            from app.agents.ceo.agent import _llm_call_resilient
+            import json as _json
+            resp = _llm_call_resilient(messages=[{"role": "system", "content": system},
+                                                 {"role": "user", "content": user}],
+                                       temperature=0.1, max_tokens=max_tokens)
+            raw = (resp.choices[0].message.content or "").strip()
+            i, j = raw.find("{"), raw.rfind("}")
+            data = _json.loads(raw[i:j + 1]) if i >= 0 and j > i else {}
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            log.warning(f"editor read skipped: {e}")
+            return {}
+
+    def _apply_edit(self, text: str, find: str, repl: str, keywords: list | None) -> str | None:
+        """The text with one edit made, or None when it cannot be made safely."""
+        if len(find) < 6:
+            return None
+        span = self._locate_once(text, find)
+        if span is None:
+            log.info(f"editor edit skipped (no single match): {find[:80]!r}")
+            return None
+        repl = repl.replace("‑", "-").replace("‐", "-")
+        candidate = text[:span[0]] + repl + text[span[1]:]
+        # An edit may not cost a keyword the founder asked for. Measured: an editor
+        # cutting a "bolted-on" sentence took the only mention of the TARGET keyword
+        # with it, undoing the keyword pass that had just put it there.
+        if keywords and (len(self._missing_keywords(candidate, keywords))
+                         > len(self._missing_keywords(text, keywords))):
+            log.info(f"editor edit skipped (would remove a keyword): {find[:80]!r}")
+            return None
+        return candidate
+
+    def _company_sentences(self, text: str, sources: str) -> list[str]:
+        """Every sentence naming a company this piece can make claims about, or picking
+        one up with their/they/our/we right after it."""
+        names = [n for n in self._editor_company_names(sources) if n]
+        out, prev_named = [], False
+        for s in re.split(r"(?<=[.!?])\s+|\n+", text):
+            s_clean = s.strip()
+            if len(s_clean) < 12 or s_clean.startswith("#"):
+                prev_named = False
+                continue
+            named = any(n.lower() in s_clean.lower() for n in names)
+            refers = bool(re.match(r"(?i)[*_]*(their|they|our|we|its)\b", s_clean)) and prev_named
+            if named or refers:
+                out.append(s_clean)
+            prev_named = named or refers
+        return out[:40]
+
+    def _editor_claims(self, text: str, sources: str, keywords, counts: dict) -> str:
+        sentences = self._company_sentences(text, sources)
+        if not sentences:
+            return text
+        data = self._editor_json(
+            "You check claims about companies before a piece is published. For EACH "
+            "numbered sentence: does the SOURCES support everything it says about the "
+            "company - each service it lists, who works there, how it works, what it "
+            "achieved? A listed service counts only if the SOURCES name it for that "
+            "company (or a plain synonym of one they name). For a sentence that is not "
+            "fully supported, give a rewrite that keeps its point and says only what the "
+            "SOURCES support - drop each unsupported item, or make it general advice "
+            "that names no company. Keep markdown such as ** as it is. Keep these "
+            "phrases wherever they appear: " + ("; ".join(map(str, keywords or [])) or "none")
+            + ".\nReturn JSON: {\"verdicts\": [{\"n\": int, \"supported\": bool, "
+            "\"rewrite\": str}]} with one entry per sentence.",
+            f"SOURCES:\n{(sources or '(none)')[:6000]}\n\nSENTENCES:\n"
+            + "\n".join(f"{n}. {s}" for n, s in enumerate(sentences, 1)))
+        for v in data.get("verdicts") or []:
+            if not isinstance(v, dict) or v.get("supported") is not False:
+                continue
+            try:
+                s = sentences[int(v.get("n")) - 1]
+            except (TypeError, ValueError, IndexError):
+                continue
+            new = self._apply_edit(text, s, str(v.get("rewrite") or "").strip(), keywords)
+            if new is not None:
+                text, counts["claim"] = new, counts["claim"] + 1
+        return text
+
+    def _editor_headings(self, text: str, counts: dict) -> str:
+        lines = text.split("\n")
+        idx = [i for i, ln in enumerate(lines) if re.match(r"#{2,6}\s", ln.strip())]
+        if len(idx) < 2:
+            return text
+        heads = [lines[i].strip() for i in idx]
+        # NAME THE FORM, THEN JUDGE IT. Asked only to "correct what is wrong", the same
+        # model fixed a bare-verb heading in one run and passed it in the next. Made to
+        # state each heading's grammatical form first, it has to look at every one.
+        data = self._editor_json(
+            "Proofread these article subheadings. For EACH one, first name its form - "
+            "\"gerund\" (starts with an -ing verb), \"noun\" (a noun phrase), \"bare_verb\" "
+            "(starts with a verb in its base form), or \"other\" - and whether it is "
+            "grammatical. A heading is WRONG when it is ungrammatical, or when it is a "
+            "bare_verb while its siblings share another form: it then reads as an "
+            "instruction, not a topic. Give a correction ONLY for a wrong heading, changing "
+            "the fewest words, keeping its meaning and any keyword. A heading that reads "
+            "well stays exactly as it is - never rephrase for uniformity alone.\n"
+            "Return JSON: {\"headings\": [{\"n\": int, \"form\": str, \"wrong\": bool, "
+            "\"fix\": str}]} - one entry per heading, in order; \"fix\" is empty unless wrong.",
+            "\n".join(f"{n}. {h.lstrip('#').strip()}" for n, h in enumerate(heads, 1)),
+            max_tokens=1600)
+        for entry in data.get("headings") or []:
+            if not isinstance(entry, dict) or not entry.get("wrong"):
+                continue
+            try:
+                k = int(entry.get("n")) - 1
+                i, old = idx[k], heads[k]
+            except (TypeError, ValueError, IndexError):
+                continue
+            # The level comes from the article, not the reply: asked for text, a model
+            # returns text, and a check that the reply kept "###" rejected every fix.
+            level = re.match(r"#+", old).group(0)
+            new = str(entry.get("fix") or "").strip().lstrip("#").strip()
+            if new and new != old.lstrip("#").strip():
+                lines[i] = f"{level} {new}"
+                counts["heading"] += 1
+        return "\n".join(lines)
+
+    def _editor_general(self, text: str, sources: str, keywords, counts: dict) -> str:
+        data = self._editor_json(
+            "You are the final copy editor. Return only the edits this piece needs for: "
+            "GRAMMAR (agreement, articles, a sentence that does not parse) and BOLTED-ON "
+            "(a sentence or clause that exists only to hold a keyword - merge it into its "
+            "neighbour). No edits for style you merely prefer, none to headings. Each "
+            "`find` is an exact span copied from the piece, long enough to be unique; "
+            "`replace` is its corrected text. Keep these phrases present: "
+            + ("; ".join(map(str, keywords or [])) or "none")
+            + ".\nReturn JSON: {\"edits\": [{\"find\": str, \"replace\": str}]} - an empty "
+            "list when the piece is clean.",
+            f"THE PIECE:\n{text}", max_tokens=3000)
+        for ed in data.get("edits") or []:
+            if not isinstance(ed, dict):
+                continue
+            new = self._apply_edit(text, str(ed.get("find") or ""),
+                                   str(ed.get("replace") or ""), keywords)
+            if new is not None:
+                text, counts["grammar"] = new, counts["grammar"] + 1
+        return text
+
+    @staticmethod
     def _missing_keywords(text: str, keywords: list) -> list[str]:
         """Keywords not in the text, compared the way a search engine would: case- and
         hyphen-insensitive, so "tear-down" and "tear‑down" are one word."""
@@ -2320,10 +2544,14 @@ class ContentBaseAgent(EmployeeAgent):
                 {"role": "system", "content":
                     "You edit a finished article. Work each phrase below into it exactly as "
                     "written, once, inside a sentence where it genuinely belongs - usually by "
-                    "adjusting a sentence that already talks about that thing. Change nothing "
-                    "else: same headings, same order, same facts, same length give or take a "
-                    "sentence. Never add a list of keywords or a new section for them. Return "
-                    "the whole article in markdown and nothing else."},
+                    "adjusting a sentence that already talks about that thing. The sentence "
+                    "around it must stay grammatical: adjust its articles and verbs to fit "
+                    "the phrase (never 'a seasoned residential demolition contractors'). No "
+                    "bold, italics or quotes around it - it is ordinary prose. Never add a "
+                    "sentence whose only job is to hold the phrase, a list of keywords, or a "
+                    "new section. Change nothing else: same headings, order, facts and length "
+                    "give or take a sentence. Return the whole article in markdown and "
+                    "nothing else."},
                 {"role": "user", "content":
                     "PHRASES TO WORK IN:\n" + "\n".join(f"- {k}" for k in missing)
                     + f"\n\nARTICLE:\n{text}"},
@@ -2585,8 +2813,22 @@ class ContentBaseAgent(EmployeeAgent):
         # worked in here, before the style and dash passes so its sentence is cleaned too.
         if keywords:
             final = self._work_in_keywords(final, keywords)
+            # A second pass only for what the first left out - measured, one pass placed
+            # three of four and the fourth shipped missing.
+            if self._missing_keywords(final, keywords):
+                final = self._work_in_keywords(final, keywords)
+            final = self._unbold_keywords(final, keywords)
             report["final"] = final
         report["keywords_missing"] = self._missing_keywords(final, keywords or [])
+
+        # An editor's last read, as exact edits rather than a rewrite: claims about any
+        # company that the sources do not hold, grammar, and keyword sentences that read
+        # bolted on. Measured on a client article: it gave the client "a multidisciplinary
+        # team of civil engineers and geotechnical technicians" found nowhere on their
+        # site, and the claims critic never saw it - it only judges copy for our own brand.
+        final = self._editor_pass(final, src or "", keywords)
+        report["keywords_missing"] = self._missing_keywords(final, keywords or [])
+        report["final"] = final
 
         # Style gate AFTER the expansion, not before. Measured: a pass placed earlier
         # took dash density from 27 to 5, and the expander then wrote the piece back up
