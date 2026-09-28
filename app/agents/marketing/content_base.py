@@ -2128,13 +2128,21 @@ class ContentBaseAgent(EmployeeAgent):
     # the same company positioning, not only the marketing content writers. Inherited here.
 
     def _target_words(self, arg_value=None) -> int | None:
-        """The length to enforce: the tool arg if the model passed one, else whatever the
-        delegated task asked for. When the founder gave no number, defer to any target a
-        teammate already set for this asset - that is how the SEO brief's length reaches
-        the writer (the rest of the brief flows through _guidance_block)."""
-        explicit = parse_target_words(arg_value) or words_from_task(self._task)
-        if explicit:
-            return explicit
+        """The length to enforce: when the founder's request or the delegated task asks
+        for one, the tool arg if the model passed it, else that asked-for number. When
+        nobody gave a number, defer to any target a teammate already set for this asset
+        - that is how the SEO brief's length reaches the writer (the rest of the brief
+        flows through _guidance_block)."""
+        # A length someone ASKED for. A number the writer picked for itself is not
+        # one: a client brief with no length came through with word_count 1200 from
+        # the model, and reaching it filled a good 900-word draft with padding - the
+        # same "Do X; X does Y" line closing every section, a list split from its
+        # lead-in, and a wrong fact (utility flag colours) stated as advice. The
+        # writer's own number still sizes the draft; only an asked-for one is enforced.
+        job = getattr(self, "_job", None)
+        asked = words_from_task(getattr(job, "request", "") or "") or words_from_task(self._task)
+        if asked:
+            return parse_target_words(arg_value) or asked
         g = self._recall_asset_guidance(self._task or "")
         if g and g.get("word_target"):
             log.info(f"Agent[{self.node.get('role')}] using teammate word target "
@@ -2767,9 +2775,24 @@ class ContentBaseAgent(EmployeeAgent):
         The client's human-written article ran 2.1 sentences to a paragraph; asked for
         two or three, ours shipped paragraphs of seven and eight, because every whole-
         article rewrite (the humaniser, a length pass) merges short paragraphs back
-        together. Only line breaks move, so this is done by rule, last."""
-        out = []
+        together. Only line breaks move, so this is done by rule, last.
+
+        A paragraph written one sentence per line renders as one paragraph, so those
+        lines are joined first - a production draft came back that way from the
+        humaniser, four "paragraphs" of four one-line sentences each."""
+        def plain(ln: str) -> bool:
+            s = ln.strip()
+            return bool(s) and not s.startswith(("#", "-", "*", ">", "|", "+")) \
+                and not re.match(r"\d+[.)]\s", s)
+
+        joined: list[str] = []
         for line in text.split("\n"):
+            if joined and plain(line) and plain(joined[-1]):
+                joined[-1] = f"{joined[-1].rstrip()} {line.strip()}"
+            else:
+                joined.append(line)
+        out = []
+        for line in joined:
             s = line.strip()
             if not s or s.startswith(("#", "-", "*", ">", "|", "+")) or re.match(r"\d+[.)]\s", s):
                 out.append(line)
