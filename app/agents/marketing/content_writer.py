@@ -27,6 +27,9 @@ log = get_logger(__name__)
 class ContentWriter(ContentBaseAgent):
 
     ROLE = "content_writer"
+    # A client article carries the client's home, About and service pages (~7.5k chars)
+    # ahead of the web research; at the default the research was cut off entirely.
+    _EVIDENCE_CHARS = 18000
 
     def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800) -> dict:
         # Nested writing calls do not inherit the employee's specialty prompt.
@@ -36,8 +39,8 @@ class ContentWriter(ContentBaseAgent):
             "question. Develop one clear point using supplied facts and explain why it "
             "matters. Prefer concrete nouns and plain verbs. Cut repeated ideas, generic "
             "introductions and empty praise. Let sentence and paragraph length follow "
-            "the thought; do not force punchy fragments, slang, contractions, questions "
-            "or contrarian opinions. Do not invent personal experience or details to "
+            "the thought; do not force punchy fragments, slang or contrarian opinions. "
+            "Do not invent personal experience or details to "
             "sound human. Preserve the requested language, format, facts and exact CTA. "
             "Keep AI scores and process commentary out of the content itself."
         )
@@ -616,12 +619,60 @@ class ContentWriter(ContentBaseAgent):
         blocks = [str(b.get("text") if isinstance(b, dict) else b).strip()
                   for b in (site.get("text_blocks") or [])]
         body = " ".join(b for b in blocks if b)[:2600]
+        extra = "".join(f"\n{label} ({href}): {text}"
+                        for label, href, text in self._client_subpages(site, read_site))
         return ("CLIENT - the company this article is written for, from its own site "
                 f"({site.get('url')}). This is the only source for what it offers and where:\n"
                 f"Title: {site.get('title') or ''}\n"
                 f"Description: {site.get('description') or ''}\n"
                 f"Headings: {' | '.join(h for h in heads if h)[:900]}\n"
-                f"Page text: {body}")
+                f"Page text: {body}" + extra)
+
+    def _client_subpages(self, site: dict, read_site) -> list[tuple[str, str, str]]:
+        """The client's About page and its own page closest to what was asked for.
+
+        The homepage alone was too thin to write from. Asked for an author bio, the
+        writer invented an author by name - who runs a company lives on its About page.
+        And a demolition article described demolition work the client never mentions,
+        while the client's demolition page said exactly what it does (small structures:
+        sheds, garages). The closest page is the one sharing the most words with the
+        founder's request. Word overlap is a rough measure - for a demolition brief it
+        ranked the site-preparation page above the demolition one - so the two closest
+        are read; a page sharing no word with the request is never read."""
+        home = str(site.get("url") or "").rstrip("/")
+        host = re.sub(r"^https?://(www\.)?", "", home).split("/")[0]
+        job = getattr(self, "_job", None)
+        asked = f"{getattr(job, 'request', '') or ''} {getattr(self, '_task', '') or ''}"
+        want = {w for w in re.findall(r"[a-z]{4,}", asked.lower())}
+        about, scored, seen = "", [], set()
+        for link in site.get("links") or []:
+            href = str(link.get("url") if isinstance(link, dict) else link).rstrip("/")
+            label = str(link.get("text") if isinstance(link, dict) else "")
+            if host not in href or href == home or href in seen:
+                continue
+            seen.add(href)
+            words = set(re.findall(r"[a-z]{4,}", f"{href.split(host, 1)[-1]} {label}".lower()))
+            if not about and "about" in words:
+                about = href
+                continue
+            if words & want:
+                scored.append((len(words & want), href))
+        closest = [h for _, h in sorted(scored, key=lambda x: -x[0])[:2]]
+        out = []
+        for label, href, cap in ([("About page", about, 1600)]
+                                 + [("Service page", h, 1500) for h in closest]):
+            if not href:
+                continue
+            try:
+                page = read_site(href)
+            except Exception:
+                continue
+            if page.get("success"):
+                text = " ".join(str(b.get("text") if isinstance(b, dict) else b).strip()
+                                for b in (page.get("text_blocks") or []))[:cap]
+                if text:
+                    out.append((label, href, text))
+        return out
 
     @staticmethod
     def _drop_repeated_title(md: str, title: str) -> str:
@@ -730,7 +781,8 @@ class ContentWriter(ContentBaseAgent):
                       "the topic genuinely needs less - a piece far thinner than everything that ranks "
                       "will not compete. COVER the subtopics in competitor_headings that are genuinely "
                       "relevant (those are the sections readers and Google expect), and ANSWER the items "
-                      "in questions_they_answer somewhere in the body. Do not invent a heading just "
+                      "in questions_they_answer that fit this article inside its sections - not by "
+                      "piling them into the FAQ, which keeps to its four to six. Do not invent a heading just "
                       "because a competitor has it; include it only if it truly belongs.")
 
         # Destination shapes the writing brief (own blog vs site page vs guest post).
@@ -756,18 +808,48 @@ class ContentWriter(ContentBaseAgent):
             "company - what it offers, where it works, how - comes from that block alone. A "
             "service it does not list is not one it offers; say nothing rather than add one. "
             "Where it serves a named place, the article speaks to readers there.\n"
-            "STRUCTURE:\n"
-            "- Begin with the reader's specific problem or the article's useful point. "
-            "Avoid generic scene-setting and invented anecdotes.\n"
-            "- Let each section run only as long as its idea needs. "
-            "Use a heading only where a reader actually needs a signpost.\n"
-            "- NEVER open a section by restating its heading.\n"
-            "- Connect ideas so the reader can follow the reasoning.\n"
+            # A WEB ARTICLE IS SKIMMED, NOT READ THROUGH. Written as long, evenly polished
+            # paragraphs, the NCA article scored 98.6% AI on ZeroGPT; the human-written
+            # article on the same topic from the client's own blog - question headings,
+            # two-sentence paragraphs, "Label: one plain line" lists, a mid-article call to
+            # action and an FAQ - scored low. Uniform, fluent, formal prose is what reads
+            # as machine-made; the shape people actually publish for the web is not.
+            "STRUCTURE - an article people skim on a phone:\n"
+            "- Subheadings are the questions this reader is actually asking, in their words "
+            "(the questions the ranking pages answer above are a good source).\n"
+            "- Paragraphs of two or three sentences. One idea per sentence.\n"
+            "- Where the content is a set - steps, costs, materials, checks, signs - use a "
+            "list, each item 'Label: one plain sentence'. Keep prose for reasoning.\n"
+            "- Begin with the reader's specific problem. No generic scene-setting, no "
+            "invented anecdotes, never open a section by restating its heading.\n"
+            "- When the article is for a company (a CLIENT above, or us), one short call to "
+            "action sits after a section mid-way and one at the end, offering only what the "
+            "company actually does.\n"
+            "- Close with an FAQ section: four to six questions a reader would still have "
+            "after the article, never more, each answered in three to five plain sentences. "
+            "The FAQ is where secondary "
+            "keywords sit most naturally. For a client, an answer may speak as the company "
+            "('we at <name>') only about what the CLIENT block supports.\n"
+            "- When the CLIENT block says who runs the company, where and what it does, end "
+            "with a two-sentence author bio built from those facts alone. Never name a "
+            "person the CLIENT block does not name; without one, the bio is about the "
+            "company.\n"
+            "- A call to action is a sentence to the reader, never labelled as one: no "
+            "'CTA:' or 'Action:', and no heading that names the device ('Call to Action'). "
+            "Headings are always the reader's questions. No horizontal rules between "
+            "sections.\n"
+            "- Name an authority (an agency, a regulation, a code), or a local office's "
+            "process, lead time or fee, only when the research above names it. Without "
+            "that, tell the reader what to ask their local office instead.\n"
             "VOICE:\n"
-            "- Write like a REAL human expert, NOT like AI. No corporate fluff or filler.\n"
-            "- Match the audience's register and the supplied brand voice.\n"
-            "- Connect sentences through clear reasoning. Use natural rhythm without "
-            "forced fragments, contractions or rhetorical questions.\n"
+            "- Plain, everyday words for this reader - a customer, not an editor. The "
+            "shorter common word beats the longer formal one.\n"
+            "- One point per sentence: most sentences under 15 words, none over 25. Where a "
+            "sentence joins two points, it is two sentences.\n"
+            "- More, shorter sections beat a few long ones: a question heading for each "
+            "thing the reader needs to decide or check.\n"
+            "- Match the audience's register and the supplied brand voice. No corporate "
+            "fluff or filler.\n"
             "- The founder's requested paragraph count, format and word range override "
             "these default article conventions. Do not add headings to a requested paragraph.\n"
             "- Explain a position or trade-off only when it is supported by the evidence.\n"
@@ -814,6 +896,7 @@ class ContentWriter(ContentBaseAgent):
         body = (data.get("markdown") or "").strip()
         if not body:
             return self._empty_llm("write_blog_post")
+        body = self._strip_rule_lines(body)
 
         title = data.get("title", topic)
         # Heading count is only for reporting now - the writer owns the structure.

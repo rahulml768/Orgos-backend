@@ -1028,7 +1028,7 @@ class ContentBaseAgent(EmployeeAgent):
             context_block = ("CONTEXT:\n" + "\n".join(ctx_parts[:_MEM_CTX_CAP])
                              + "\n\n" + _CLAIM_RULE + "\n\n")
 
-        trimmed_evidence = evidence[:_WEB_CAP] if evidence else ""
+        trimmed_evidence = evidence[:max(_WEB_CAP, self._EVIDENCE_CHARS - 2000)] if evidence else ""
         enriched = context_block + trimmed_evidence if trimmed_evidence else context_block
         # Remember what we actually knew going in - the fabrication gate checks the
         # finished copy's hard numbers against exactly this and nothing else.
@@ -2151,6 +2151,21 @@ class ContentBaseAgent(EmployeeAgent):
         floor = int(target * WORD_COUNT_TOLERANCE)
         current, rounds = text, 0
         n = count_words(current)
+        # An article with its own sections grows by ADDING to them. Rewritten whole to
+        # reach a length, a draft written as short question sections came back with a
+        # rule line between every section, a bold title card, em dashes and paragraphs
+        # of five and six sentences - what it had been written without.
+        if len(re.findall(r"(?m)^#{2,6}\s+\S", current)) >= 3:
+            while n < floor and rounds < MAX_EXPAND_ROUNDS:
+                grown = self._expand_by_adding(current, target - n)
+                if not grown or count_words(grown) <= n:
+                    log.warning(f"word-count expansion made no progress ({n}) - stopping")
+                    break
+                current, n = grown, count_words(grown)
+                rounds += 1
+            if n < floor:
+                log.warning(f"word count short after {rounds} round(s): {n} vs target {target}")
+            return current, rounds
         while n < floor and rounds < MAX_EXPAND_ROUNDS:
             try:
                 from app.agents.base import llm
@@ -2170,15 +2185,19 @@ class ContentBaseAgent(EmployeeAgent):
                         "percentages, client names, case studies, dates or credentials - inventing "
                         "'22% fewer tickets' to reach a word count is a fabricated claim the client "
                         "publishes as their own. Add THINKING, never fake evidence.\n"
-                        "WEAVE, DON'T BOLT ON. Deepen the paragraphs that are already there. Do NOT "
+                        "KEEP THE SHAPE. Paragraphs stay two or three sentences: new substance "
+                        "goes in as a further short paragraph, a list item or an FAQ answer, never "
+                        "by stretching a paragraph long - long, evenly flowing paragraphs are "
+                        "what reads as machine-written. Lists stay lists.\n"
+                        "WEAVE, DON'T BOLT ON. Build on the sections that are already there. Do NOT "
                         "append labelled add-on blocks - no 'Deeper look:', 'Further insight:', "
                         "'Additional nuance:', 'Deeper perspective:', 'Why it matters:'. Those "
                         "captions are the seam where padding got stapled to the draft, and they are "
                         "the loudest bot tell in the piece. The expanded version must read as though "
                         "it was written at this length the first time.\n"
                         "Keep the existing structure, headings, facts and voice intact. Keep it "
-                        "sounding human: contractions, varied sentence length (short punchy ones "
-                        "next to long winding ones), and no phrasing that is there for register "
+                        "sounding human: one point per sentence, most under 15 words and none "
+                        "over 25, and no phrasing that is there for register "
                         "rather than meaning - if a word can be cut and the sentence loses nothing "
                         "but polish, cut it. Vary punctuation as well as sentence length: leaning "
                         "on one device throughout is as recognisable as any single word.\n"
@@ -2202,6 +2221,68 @@ class ContentBaseAgent(EmployeeAgent):
         if n < floor:
             log.warning(f"word count short after {rounds} round(s): {n} vs target {target}")
         return current, rounds
+
+    def _expand_by_adding(self, text: str, need: int) -> str | None:
+        """The article with new material inserted where it belongs, every existing
+        word left as it was. The model returns only the additions, each anchored to the
+        line it follows; None when nothing could be placed."""
+        data = self._editor_json(
+            "You are lengthening your own article by ADDING to it, never rewriting it: "
+            "the article stays exactly as it is, and you return only new material and "
+            "where it goes. Add real substance a reader of this article needs: a further "
+            "step or check, a cost to plan for, a mistake to avoid, a question they still "
+            "have. Deepen the thin sections; leave the full ones alone. Each addition "
+            "matches the article's shape: short paragraphs of two or three sentences, "
+            "most sentences under 15 words; list items in the form the article's lists "
+            "use; new FAQ questions with their answers; or a new section under a question "
+            "heading at the article's heading level. No new numbers, prices, percentages, "
+            "timelines, names, credentials or claims about any company that the article "
+            "does not already support. An addition never announces itself: no caption or "
+            "label line, no second FAQ heading - a new FAQ question goes after an "
+            "existing answer. A list item joins a list only if it is the same kind of "
+            "item as the others there. Nothing goes after the article's closing lines. "
+            "No rule lines."
+            "\nReturn JSON: {\"additions\": [{\"after\": str (the exact last sentence of "
+            "the paragraph, list item or answer the addition follows, copied from the "
+            "article), \"markdown\": str}]}",
+            f"The article needs about {need} more words.\n\nARTICLE:\n{text}",
+            max_tokens=5000)
+        def norm(h: str) -> str:
+            return re.sub(r"[^a-z0-9 ]+", "", h.lower()).strip()
+
+        placed = 0
+        for add in data.get("additions") or []:
+            if not isinstance(add, dict):
+                continue
+            md = self._strip_rule_lines(str(add.get("markdown") or "").strip())
+            span = self._locate_once(text, str(add.get("after") or "").strip()) \
+                if len(str(add.get("after") or "").strip()) >= 12 else None
+            if not md or span is None:
+                continue
+            # Measured on the first additive run: a second "### FAQ", a "**FAQ Update**"
+            # line, "**Additional step: Erosion control:**" and blocks placed after the
+            # closing call to action. Each is the seam of a bolt-on, so each is refused.
+            heads = {norm(h) for h in re.findall(r"(?m)^#{1,6}\s+(.+)$", text)}
+            if any(norm(h) in heads for h in re.findall(r"(?m)^#{1,6}\s+(.+)$", md)):
+                continue
+            first = md.split("\n", 1)[0].strip()
+            cap = re.match(r"\*\*([^*]+)\*\*", first)
+            if cap and not first.startswith(("- ", "* ")) and not cap.group(1).strip().endswith("?"):
+                continue
+            if "\n\n" not in text[span[1]:].strip():
+                continue
+            line_end = text.find("\n", span[1])
+            line_end = len(text) if line_end < 0 else line_end
+            line = text[text.rfind("\n", 0, span[0]) + 1:line_end]
+            if md.startswith(("- ", "* ")) and line.lstrip().startswith(("- ", "* ")):
+                # A list item goes into the list, right under the item it follows.
+                at, sep = line_end, "\n"
+            else:
+                block_end = text.find("\n\n", span[1])
+                at, sep = (len(text) if block_end < 0 else block_end), "\n\n"
+            text = text[:at] + sep + md + text[at:]
+            placed += 1
+        return text if placed else None
 
     def _llm_fabrication_check(self, text: str, sources: str) -> list[str]:
         """The PRINCIPLE, not another category. The deterministic detectors each catch one
@@ -2409,25 +2490,50 @@ class ContentBaseAgent(EmployeeAgent):
         """
         if not text or len(text) < 600 or len(text) > self._EDITOR_CHARS:
             return text
-        counts = {"claim": 0, "heading": 0, "grammar": 0}
+        counts = {"claim": 0, "heading": 0, "grammar": 0, "split": 0}
         text = self._editor_claims(text, sources, keywords, counts)
         text = self._editor_headings(text, counts)
         text = self._editor_general(text, sources, keywords, counts)
+        text = self._editor_sentences(text, keywords, counts)
         if any(counts.values()):
             log.info(f"editor pass applied: {counts}")
         return text
 
-    def _editor_json(self, system: str, user: str, max_tokens: int = 2500) -> dict:
-        try:
-            from app.agents.ceo.agent import _llm_call_resilient
-            import json as _json
-            resp = _llm_call_resilient(messages=[{"role": "system", "content": system},
-                                                 {"role": "user", "content": user}],
-                                       temperature=0.1, max_tokens=max_tokens)
+    def _editor_json(self, system: str, user: str, max_tokens: int = 2500,
+                     *, strong: bool = False) -> dict:
+        """One editor read as JSON. `strong` asks a stronger model first: judging claims
+        against sources is where the default model was lenient - on a client article it
+        passed an invented author, invented equipment and invented site practices."""
+        import json as _json
+
+        def _parse(resp) -> dict | None:
             raw = (resp.choices[0].message.content or "").strip()
             i, j = raw.find("{"), raw.rfind("}")
-            data = _json.loads(raw[i:j + 1]) if i >= 0 and j > i else {}
-            return data if isinstance(data, dict) else {}
+            try:
+                data = _json.loads(raw[i:j + 1]) if i >= 0 and j > i else None
+            except ValueError:
+                return None
+            return data if isinstance(data, dict) else None
+
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        try:
+            from app.agents.ceo.agent import _llm_call, _llm_call_resilient
+            if strong:
+                # The stronger model thinks before it answers and the thinking counts
+                # against max_tokens: at the default budget it stopped mid-JSON on 13
+                # sentences. A reply that does not parse falls through to the default.
+                try:
+                    data = _parse(_llm_call(True, provider_override="gemini",
+                                            messages=messages, temperature=0.1,
+                                            max_tokens=max_tokens * 4))
+                    if data is not None:
+                        return data
+                    log.info("strong editor read did not parse, using the default")
+                except Exception as e:
+                    log.info(f"strong editor read unavailable, using the default: {e}")
+            data = _parse(_llm_call_resilient(messages=messages, temperature=0.1,
+                                              max_tokens=max_tokens))
+            return data or {}
         except Exception as e:
             log.warning(f"editor read skipped: {e}")
             return {}
@@ -2451,41 +2557,67 @@ class ContentBaseAgent(EmployeeAgent):
             return None
         return candidate
 
-    def _company_sentences(self, text: str, sources: str) -> list[str]:
-        """Every sentence naming a company this piece can make claims about, or picking
-        one up with their/they/our/we right after it."""
-        names = [n for n in self._editor_company_names(sources) if n]
-        out, prev_named = [], False
-        for s in re.split(r"(?<=[.!?])\s+|\n+", text):
-            s_clean = s.strip()
-            if len(s_clean) < 12 or s_clean.startswith("#"):
-                prev_named = False
+    def _company_sections(self, text: str, sources: str) -> list[tuple[str, list[str]]]:
+        """Each section that names a company this piece can make claims about, as its
+        heading and its sentences in order. Picking sentences by name plus a following
+        pronoun missed most of what a client article invented: "The team uses
+        industrial-grade vacuums" sat in a list item below the named sentence, "This
+        reduces landfill fees" and "A site supervisor monitors compliance" opened with
+        neither, and the invented author stood before the company name in the bio. And
+        a sentence read alone is not a claim - "The team uses..." only is one beside the
+        sentence that says whose team. Sections that never name the company are general
+        advice and are left alone."""
+        names = [n.lower() for n in self._editor_company_names(sources) if n]
+        if not names:
+            return []
+        out, seen = [], set()
+        for section in re.split(r"(?m)^(?=#{1,6}\s)", text):
+            if not any(n in section.lower() for n in names):
                 continue
-            named = any(n.lower() in s_clean.lower() for n in names)
-            refers = bool(re.match(r"(?i)[*_]*(their|they|our|we|its)\b", s_clean)) and prev_named
-            if named or refers:
-                out.append(s_clean)
-            prev_named = named or refers
-        return out[:40]
+            first = section.strip().split("\n", 1)[0]
+            heading = first.lstrip("#").strip() if first.startswith("#") else ""
+            sentences = []
+            for s in re.split(r"(?<=[.!?])\s+|\n+", section):
+                s_clean = s.strip()
+                if len(s_clean) >= 12 and not s_clean.startswith("#") \
+                        and s_clean.strip("-* ") and s_clean not in seen:
+                    seen.add(s_clean)
+                    sentences.append(s_clean)
+            if sentences:
+                out.append((heading, sentences))
+        return out
 
     def _editor_claims(self, text: str, sources: str, keywords, counts: dict) -> str:
-        sentences = self._company_sentences(text, sources)
+        sentences, listing = [], []
+        for heading, group in self._company_sections(text, sources):
+            listing.append(f"[Section: {heading or 'opening'}]")
+            for s in group[:max(0, 70 - len(sentences))]:
+                sentences.append(s)
+                listing.append(f"{len(sentences)}. {s}")
         if not sentences:
             return text
         data = self._editor_json(
-            "You check claims about companies before a piece is published. For EACH "
-            "numbered sentence: does the SOURCES support everything it says about the "
-            "company - each service it lists, who works there, how it works, what it "
-            "achieved? A listed service counts only if the SOURCES name it for that "
-            "company (or a plain synonym of one they name). For a sentence that is not "
-            "fully supported, give a rewrite that keeps its point and says only what the "
-            "SOURCES support - drop each unsupported item, or make it general advice "
-            "that names no company. Keep markdown such as ** as it is. Keep these "
-            "phrases wherever they appear: " + ("; ".join(map(str, keywords or [])) or "none")
+            "You check claims about companies before a piece is published. The numbered "
+            "sentences are grouped by the section they sit in; read each in its section, "
+            "because \"the team\", \"the crew\", \"they\", \"we\", \"this\" or a byline "
+            "after the company is named speak for the company. For EACH numbered "
+            "sentence: does the SOURCES support everything it says about the company - "
+            "each service it lists, who works there, how it works, what it charges, what "
+            "it achieved? A listed service counts only if the SOURCES name it for that "
+            "company (or a plain synonym of one they name). A person the SOURCES do not "
+            "name is never named, as author or staff; equipment, methods, billing and "
+            "practices the SOURCES do not describe are not the company's to claim. General "
+            "advice that claims nothing about the company is supported. For a sentence "
+            "that is not fully supported, give a rewrite that keeps its point and says "
+            "only what the SOURCES support - drop each unsupported item, or make it "
+            "general advice that names no company, or \"\" when nothing supported is left "
+            "of it. Keep markdown such as ** as it is. Keep these phrases wherever they "
+            "appear: " + ("; ".join(map(str, keywords or [])) or "none")
             + ".\nReturn JSON: {\"verdicts\": [{\"n\": int, \"supported\": bool, "
-            "\"rewrite\": str}]} with one entry per sentence.",
-            f"SOURCES:\n{(sources or '(none)')[:6000]}\n\nSENTENCES:\n"
-            + "\n".join(f"{n}. {s}" for n, s in enumerate(sentences, 1)))
+            "\"rewrite\": str}]} with one entry per sentence; rewrite is \"\" when "
+            "supported.",
+            f"SOURCES:\n{(sources or '(none)')[:24000]}\n\nSENTENCES:\n" + "\n".join(listing),
+            max_tokens=6000, strong=True)
         for v in data.get("verdicts") or []:
             if not isinstance(v, dict) or v.get("supported") is not False:
                 continue
@@ -2584,6 +2716,89 @@ class ContentBaseAgent(EmployeeAgent):
                 text, counts["grammar"] = new, counts["grammar"] + 1
         return text
 
+    _LONG_SENTENCE_WORDS = 25
+
+    @classmethod
+    def _sentences_of(cls, block: str) -> list[str]:
+        """The sentences of a block, line by line - a bolded question and its answer on
+        the next line are two sentences, not one."""
+        return [s.strip() for line in block.split("\n")
+                for s in re.split(r"(?<=[.!?])\s+", line.strip()) if s.strip()]
+
+    @classmethod
+    def _long_sentences(cls, block: str) -> int:
+        return sum(1 for s in cls._sentences_of(block)
+                   if len(s.split()) > cls._LONG_SENTENCE_WORDS)
+
+    def _editor_sentences(self, text: str, keywords, counts: dict) -> str:
+        """Split the long sentences, one sentence at a time.
+
+        Measured against the client's own human-written article on the same topic -
+        low on ZeroGPT where ours scored 98.6% AI - the gap was not vocabulary but
+        length: its sentences averaged 10.5 words, 2 of 83 over 25; ours averaged 22,
+        23 of 57 over 25. Asked in the brief for mostly short sentences, the draft still
+        came back long, so long sentences are found by counting. Each goes back on its
+        own and only it is replaced: handed whole paragraphs to split, the model dropped
+        FAQ questions, echoed its "[1]" numbering into the text, repeated one line three
+        times and turned a list into "First... Next... Then...".
+        """
+        for _ in range(2):
+            longs = []
+            for block in re.split(r"\n\s*\n", text):
+                if block.strip().startswith("#"):
+                    continue
+                for s in self._sentences_of(block):
+                    if len(s.split()) > self._LONG_SENTENCE_WORDS and s not in longs:
+                        longs.append(s)
+            before = counts["split"]
+            for i in range(0, min(len(longs), 40), 8):
+                text = self._split_batch(text, longs[i:i + 8], keywords, counts)
+            if counts["split"] == before:
+                break
+        return text
+
+    def _split_batch(self, text: str, longs: list[str], keywords, counts: dict) -> str:
+        data = self._editor_json(
+            # No keyword list here: told to "keep these phrases present", the model wrote
+            # them INTO its splits ("damage demolition and excavation services later").
+            # A keyword the sentence already held is protected by _apply_edit.
+            "Each numbered sentence is too long for a web page read on a phone. Rewrite "
+            "it as two or three sentences, each making one point: most under 15 words, "
+            "none over 25. Split where it joins two points - at a semicolon, a 'which' or "
+            "'while', a second clause after a comma. Every new sentence is complete and "
+            "reads naturally on its own; where chopping a clause off would leave a "
+            "fragment, restructure it instead. Keep every fact, the order and the wording "
+            "where you can; add nothing and repeat nothing. Cut only connecting words the "
+            "split leaves idle. Add no markdown: a leading '- ' or **label** the sentence "
+            "already has stays at its start, and nothing else gets one.\nReturn JSON: {\"splits\": [{\"n\": int, \"text\": str}]} with one "
+            "entry per sentence, the text without its number.",
+            "\n".join(f"{n}. {s}" for n, s in enumerate(longs, 1)),
+            max_tokens=4000)
+        for sp in data.get("splits") or []:
+            if not isinstance(sp, dict):
+                continue
+            try:
+                old = longs[int(sp.get("n")) - 1]
+            except (TypeError, ValueError, IndexError):
+                continue
+            new_s = re.sub(r"^\[?\d+[\].]\s+", "", " ".join(str(sp.get("text") or "").split()))
+            if "**" not in old and "**" in new_s:
+                new_s = new_s.replace("**", "")
+            # Markup the sentence did not have is not part of splitting it: told to keep
+            # a leading "- ", the model put one on every piece, mid-paragraph.
+            lead = re.match(r"[-*]\s+", old)
+            new_s = re.sub(r"(?:^|(?<=[.!?]))\s*[-*]\s+(?=\S)", " ", new_s).strip()
+            new_s = (lead.group(0) if lead else "") + new_s
+            # A split, not a rewrite: the words stay, give or take the joins; and it
+            # counts only if it left fewer long sentences than it found.
+            if not new_s or not (0.7 <= len(new_s) / max(1, len(old)) <= 1.2) \
+                    or self._long_sentences(new_s) >= self._long_sentences(old):
+                continue
+            new = self._apply_edit(text, old, new_s, keywords)
+            if new is not None:
+                text, counts["split"] = new, counts["split"] + 1
+        return text
+
     @staticmethod
     def _missing_keywords(text: str, keywords: list) -> list[str]:
         """Keywords not in the text, compared the way a search engine would: case- and
@@ -2633,6 +2848,17 @@ class ContentBaseAgent(EmployeeAgent):
             return text
         log.info(f"keyword pass: worked in {len(missing) - len(still)} of {len(missing)}")
         return revised
+
+    @staticmethod
+    def _strip_rule_lines(text: str) -> str:
+        """No horizontal rules. A rule between every section is a generator's habit,
+        not a publisher's: told not to, the model still put eleven into one article,
+        and a rewrite put them back into a draft that had none. Headings already divide
+        the page."""
+        if not text:
+            return text
+        text = re.sub(r"(?m)^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*(?:\n|$)", "", text)
+        return re.sub(r"\n{3,}", "\n\n", text).strip()
 
     @staticmethod
     def _strip_em_dashes(text: str) -> str:
@@ -2710,11 +2936,25 @@ class ContentBaseAgent(EmployeeAgent):
             before = sources[:m.start()].rstrip()
             if before and before[-1] not in ".!?\n":
                 ref.setdefault(m.group(0).lower(), m.group(0))
+        # The same test on the DRAFT side. Counted from every capitalised word, three
+        # sentences opening "Proper ..." read as a name misspelt from the client's
+        # "Property", and each was "corrected" into "Property cleanup". Sentence-initial
+        # capitals are grammar and title-case headings are style; and a word the draft
+        # also writes in lowercase is vocabulary, not a name.
+        names = Counter()
+        for line in text.split("\n"):
+            s = line.strip()
+            if s.startswith("#") or re.fullmatch(r"\*\*[^*]+\*\*:?", s):
+                continue
+            for m in re.finditer(r"\b[A-Z][A-Za-z]{4,}\b", line):
+                before = line[:m.start()].rstrip().rstrip("*_\"'“(")
+                if before and before[-1] not in ".!?:":
+                    names[m.group(0)] += 1
         out: list[tuple[str, str]] = []
         seen: set[str] = set()
-        for word, n in Counter(re.findall(r"\b[A-Z][A-Za-z]{4,}\b", text)).items():
+        for word, n in names.items():
             low = word.lower()
-            if n < 2 or low in seen or low in ref:
+            if n < 2 or low in seen or low in ref or re.search(rf"\b{low}\b", text):
                 continue
             # A source token this one was probably meant to be. Prefix agreement is the
             # discriminator: a genuine misspelling keeps the opening and fumbles the
@@ -2904,7 +3144,7 @@ class ContentBaseAgent(EmployeeAgent):
         # tell. The style gate only fires above a density threshold and rewrites via a
         # model that often leaves the CHARACTER in; this guarantees none ship, whatever the
         # count. Runs after every other rewrite so nothing can reintroduce them.
-        final = self._strip_em_dashes(final)
+        final = self._strip_rule_lines(self._strip_em_dashes(final))
         report["final"] = final
         # Expansion and style edits can change the detector result. Never attach
         # a passing score for an earlier draft to different delivered text.

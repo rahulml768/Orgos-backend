@@ -536,9 +536,14 @@ class ContentQuality:
                         "You are an editor improving clarity, usefulness and natural voice. "
                         "Keep the author's meaning and evidence. Do not invent firsthand experience "
                         "or claim to have done the work described.\n"
+                        "KEEP THE SHAPE: every heading, list, FAQ and short paragraph stays as it "
+                        "is. Never merge a list into prose or join short paragraphs into long "
+                        "ones. Long, evenly flowing paragraphs are what reads as machine-written; "
+                        "a skimmable page is what people publish.\n"
                         "DO THIS:\n"
                         "1) Make each sentence add a fact, explanation or consequence. Remove repeated "
-                        "claims and generic setup. Let sentence length follow the thought.\n"
+                        "claims and generic setup. One point per sentence: most under 15 words, "
+                        "none over 25.\n"
                         "2) Keep the prose connected and easy to follow. A conjunction or fragment "
                         "is optional, never a requirement. A device used once can be voice; the same device used "
                         "throughout is a signature, and a reader clocks the signature long before "
@@ -567,7 +572,7 @@ class ContentQuality:
                         "than hunting for particular words: the moment you work from a list of "
                         "banned terms you write around the list and keep the register.\n"
                         "7) Kill filler, hedging and throat-clearing. Never open a section by restating its "
-                        "heading. Vary paragraph length too: some one line, some four.\n"
+                        "heading. Paragraphs run one to three sentences.\n"
                         "HARD CONSTRAINTS: Do NOT change facts, numbers, claims or the core message, "
                         "and do NOT invent facts about the client (no fake stats, clients or case studies). "
                         "Every name of a company, product or person is reproduced EXACTLY as it appears "
@@ -621,8 +626,11 @@ class ContentQuality:
             return True
         if len(rewrite) < len(original or "") * REWRITE_MIN_RATIO:
             return True
-        # Prose that stops mid-sentence was cut off, not finished.
-        return not re.search(r"[.!?][\"')\]]*\s*$", rewrite.strip())
+        # Prose that stops mid-sentence was cut off, not finished. Closing quotes,
+        # brackets and markdown may follow the stop: an article ending on an italic
+        # call to action ("...on track.*") read as cut off, and a whole humanised
+        # rewrite at 94% of the original's length was thrown away for it.
+        return not re.search(r"[.!?][\"'’”)\]*_`]*\s*$", rewrite.strip())
 
     # ── Meaning guard ──────────────────────────────────────────────────────────
 
