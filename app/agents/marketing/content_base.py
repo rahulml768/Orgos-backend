@@ -2495,6 +2495,7 @@ class ContentBaseAgent(EmployeeAgent):
         text = self._editor_headings(text, counts)
         text = self._editor_general(text, sources, keywords, counts)
         text = self._editor_sentences(text, keywords, counts)
+        text = self._break_long_paragraphs(text, counts)
         if any(counts.values()):
             log.info(f"editor pass applied: {counts}")
         return text
@@ -2756,6 +2757,44 @@ class ContentBaseAgent(EmployeeAgent):
             if counts["split"] == before:
                 break
         return text
+
+    _ABBREV_END = re.compile(r"(?:\b[A-Za-z]\.|\b(?:e\.g|i\.e|etc|vs|approx|[ap]\.m|Mr|Mrs|Ms|Dr|St|No))\.?$")
+
+    def _break_long_paragraphs(self, text: str, counts: dict) -> str:
+        """Prose paragraphs of more than three sentences, broken at sentence ends into
+        paragraphs of two or three. No word changes - only where the blank lines go.
+
+        The client's human-written article ran 2.1 sentences to a paragraph; asked for
+        two or three, ours shipped paragraphs of seven and eight, because every whole-
+        article rewrite (the humaniser, a length pass) merges short paragraphs back
+        together. Only line breaks move, so this is done by rule, last."""
+        out = []
+        for line in text.split("\n"):
+            s = line.strip()
+            if not s or s.startswith(("#", "-", "*", ">", "|", "+")) or re.match(r"\d+[.)]\s", s):
+                out.append(line)
+                continue
+            parts, cur = [], ""
+            for piece in re.split(r"(?<=[.!?])\s+(?=[\"'“(A-Z0-9])", s):
+                cur = f"{cur} {piece}".strip() if cur else piece
+                # "U.S." or "e.g." is not a sentence end.
+                if not self._ABBREV_END.search(cur):
+                    parts.append(cur)
+                    cur = ""
+            if cur:
+                parts.append(cur)
+            if len(parts) <= 3:
+                out.append(line)
+                continue
+            groups, i = [], 0
+            while i < len(parts):
+                left = len(parts) - i
+                size = 2 if left in (2, 4) else 3
+                groups.append(" ".join(parts[i:i + size]))
+                i += size
+            out.append("\n\n".join(groups))
+            counts["paragraph"] = counts.get("paragraph", 0) + 1
+        return "\n".join(out)
 
     def _split_batch(self, text: str, longs: list[str], keywords, counts: dict) -> str:
         data = self._editor_json(
