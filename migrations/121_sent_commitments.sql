@@ -1,25 +1,8 @@
--- =====================================
--- PROMISES THE FOUNDER MADE, READ FROM WHAT THEY SENT.
---
--- Everything proactive so far starts from mail that ARRIVED: someone asked, something
--- broke, a report came back. The work a founder most often drops is the other kind - the
--- work they promised themselves. "I'll send the pricing comparison by Friday", written in
--- a reply at 11pm, is on nobody's list but the recipient's. Migration 115 reads the sent
--- folder for WHO we know and deliberately never reads a word of it. This is the separate
--- consent to read those words for one purpose: finding what the founder said they would
--- do, so Alex can prepare it before it is due.
---
--- WHY A SECOND FLAG AND NOT `sent_enabled`. That flag was agreed to for the relationship
--- graph only, and its migration promises that sent mail is never read for content.
--- Reusing it would widen an answer somebody already gave. So this is its own yes, off by
--- default, and turning it on also brings sent mail in (see GmailInboxSync._fetch).
--- =====================================
+
 
 alter table gmail_sync_state
   add column if not exists commitments_enabled boolean not null default false,
-  -- The sent folder's own first read. `backfill_done` belongs to the inbox pass and is
-  -- normally true long before a workspace says yes to this, which would otherwise start
-  -- the ledger with a one-day window and miss every promise made last week.
+  
   add column if not exists sent_backfill_done boolean not null default false;
 
 comment on column gmail_sync_state.commitments_enabled is
@@ -34,9 +17,7 @@ create index if not exists inbound_emails_sent_unread_commitments
   on inbound_emails(company_id, received_at desc)
   where source = 'sent' and commitments_read_at is null;
 
--- What a promise read from mail needs beyond a chat follow-up: who it was made to, the
--- founder's exact words (so the ledger can be checked against the mail), the message it
--- came from, and a fingerprint so reading the same message twice records it once.
+ 
 alter table commitments
   add column if not exists origin text,
   add column if not exists kind text,

@@ -2619,8 +2619,11 @@ class ContentBaseAgent(EmployeeAgent):
             "advice that claims nothing about the company is supported. For a sentence "
             "that is not fully supported, give a rewrite that keeps its point and says "
             "only what the SOURCES support - drop each unsupported item, or make it "
-            "general advice that names no company, or \"\" when nothing supported is left "
-            "of it. Keep markdown such as ** as it is. Keep these phrases wherever they "
+            "general advice that names no company. Advice to the reader is rewritten as "
+            "advice, never dropped: a section emptied of its advice leaves an orphan line "
+            "under its heading. \"\" only for a sentence that is nothing but an "
+            "unsupported claim about the company. Keep markdown such as ** as it is. Keep "
+            "these phrases wherever they "
             "appear: " + ("; ".join(map(str, keywords or [])) or "none")
             + ".\nReturn JSON: {\"verdicts\": [{\"n\": int, \"supported\": bool, "
             "\"rewrite\": str}]} with one entry per sentence; rewrite is \"\" when "
