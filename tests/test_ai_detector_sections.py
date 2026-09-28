@@ -6,7 +6,7 @@ from app.services.content import ai_detector
 from app.services.content.ai_detector import (
     MAX_SECTIONS, MIN_SECTION_CHARS, SECTION_CHARS, split_sections,
 )
-from app.services.content.content_quality import AI_MAXIMUM, ContentQuality
+from app.services.content.content_quality import AI_MAXIMUM, ContentQuality, MeaningCheck, Rewrite
 
 
 def _paragraph(n: int, words: int = 120) -> str:
@@ -172,10 +172,10 @@ def test_polish_keeps_rewriting_while_a_section_is_over_the_ceiling(provider, mo
     fixed = original.replace("word39_", "clean39_")
 
     q = _quality(ai_detector.detect_ai_score)
-    monkeypatch.setattr(q, "grammar_check", lambda text: {"corrected": text})
-    monkeypatch.setattr(q, "meaning_preserved", lambda *a: True)
+    monkeypatch.setattr(q, "grammar_check", lambda text: {"status": "verified", "corrected": text})
+    monkeypatch.setattr(q, "check_meaning", lambda *a: MeaningCheck("verified", 0.95, 1))
     drafts = iter([better, fixed])
-    monkeypatch.setattr(q, "humanize", lambda *a: next(drafts))
+    monkeypatch.setattr(q, "humanize", lambda *a: Rewrite(next(drafts), "ok"))
 
     report = q.polish(original)
     assert report["humanise_rounds"] == 2
@@ -190,10 +190,10 @@ def test_polish_never_passes_while_a_section_stays_over_the_ceiling(provider, mo
     scores["word39_"] = 85
     scores["mid39_"] = 60
     q = _quality(ai_detector.detect_ai_score)
-    monkeypatch.setattr(q, "grammar_check", lambda text: {"corrected": text})
-    monkeypatch.setattr(q, "meaning_preserved", lambda *a: True)
+    monkeypatch.setattr(q, "grammar_check", lambda text: {"status": "verified", "corrected": text})
+    monkeypatch.setattr(q, "check_meaning", lambda *a: MeaningCheck("verified", 0.95, 1))
     drafts = iter([original.replace("word39_", "mid39_"), original.replace("word39_", "mid39_ ")])
-    monkeypatch.setattr(q, "humanize", lambda *a: next(drafts))
+    monkeypatch.setattr(q, "humanize", lambda *a: Rewrite(next(drafts), "ok"))
 
     report = q.polish(original)
     assert report["ai_score_after"] <= 25      # overall number meets the target...

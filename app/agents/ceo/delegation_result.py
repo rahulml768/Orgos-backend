@@ -326,6 +326,59 @@ def _harvest_social_posts(agent_result: dict) -> list | None:
     return harvest_social_posts(agent_result)
 
 
+def _harvest_articles(agent_result: dict) -> list[dict]:
+    """Finished articles a writer produced in this run, in their exact words - from the
+    writer's own action, wherever in the delegation tree it ran."""
+    found: list[dict] = []
+    seen: set[str] = set()
+
+    def walk(actions, delegations) -> None:
+        for a in actions or []:
+            art = a.get("article") if isinstance(a, dict) else None
+            md = str((art or {}).get("markdown") or "").strip() if isinstance(art, dict) else ""
+            if md and md[:300] not in seen:
+                seen.add(md[:300])
+                found.append(art)
+        for d in delegations or []:
+            if isinstance(d, dict):
+                walk(d.get("actions"), d.get("delegations"))
+
+    if isinstance(agent_result, dict):
+        walk(agent_result.get("actions"), agent_result.get("delegations"))
+    return found
+
+
+def _article_card_from_actions(actions: list) -> str | None:
+    """The reply for a turn whose deliverable is an article: the article itself.
+
+    Skips Phase-2. Told to show it verbatim, Alex's model retyped it with licence to
+    "fix" it - an NCA Excavating article reached the founder as 850 words of "Action:"
+    bullets, its FAQ, author bio and call to action gone. Only when the turn made
+    nothing else that needs presenting (posts, a question)."""
+    articles: list[dict] = []
+    for a in actions or []:
+        if not isinstance(a, dict) or a.get("type") != "department_delegated":
+            continue
+        if a.get("social_posts"):
+            return None
+        articles += [x for x in (a.get("articles") or []) if isinstance(x, dict)]
+    if not articles:
+        return None
+    parts: list[str] = []
+    for art in articles:
+        who = art.get("writer") or "The content writer"
+        count = art.get("word_count")
+        parts.append(f"{who} wrote this one" + (f" ({count} words)." if count else "."))
+        parts.append(str(art.get("markdown") or "").strip())
+        notes = [str(n) for n in (art.get("notes") or []) if str(n).strip()]
+        if art.get("quality_note"):
+            notes.append(str(art["quality_note"]))
+        if notes:
+            parts.append("\n".join(f"_{n}_" for n in notes))
+    parts.append("Tell me what to change, or I can get it ready to publish.")
+    return "\n\n".join(parts)
+
+
 def _harvest_community_inbox(agent_result: dict) -> dict | None:
     """Sprout-shaped sweep buckets, if Quinn actually ran community_sweep."""
     from app.agents.marketing.community_inbox import harvest_community_inbox

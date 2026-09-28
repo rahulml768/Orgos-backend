@@ -541,8 +541,8 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         from app.services.content.content_quality import craft_signals
         q = self._quality
         craft = craft_signals(copy)
-        ai_score = q.ai_score(copy)
-        verified = q._score_verified
+        scored = q.score(copy)
+        ai_score, verified = scored.score, scored.verified
         passive = len(re.findall(r"\b(is|are|was|were|be|been|being)\b\s+\w+(ed|en)\b", copy, re.I))
         sentences = max(1, len(re.findall(r"[.!?]+", copy)))
         dictionary = self._load_dictionary()

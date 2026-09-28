@@ -134,16 +134,28 @@ def _zerogpt(text: str) -> int:
     return _percentage(score)
 
 
+def _local(text: str) -> int:
+    """No API, no key: GPT-2 perplexity on this machine (see predictability). A proxy
+    calibrated against ZeroGPT on a few pieces - reported as a local estimate."""
+    from app.services.content.predictability import estimate
+    return estimate(text)
+
+
 _PROVIDERS = {
     "gptzero": _gptzero,
     "sapling": _sapling,
     "originality": _originality,
     "zerogpt": _zerogpt,
+    "local": _local,
 }
+
+#: Providers that run here and need no key.
+_KEYLESS = {"local"}
 
 
 def detector_enabled() -> bool:
-    return bool(AI_DETECTOR_PROVIDER and AI_DETECTOR_API_KEY and AI_DETECTOR_PROVIDER in _PROVIDERS)
+    return bool(AI_DETECTOR_PROVIDER in _PROVIDERS
+                and (AI_DETECTOR_API_KEY or AI_DETECTOR_PROVIDER in _KEYLESS))
 
 
 # ── Sections ─────────────────────────────────────────────────────────────────
@@ -233,7 +245,7 @@ def detect_ai_breakdown(text: str) -> dict:
     fn = _PROVIDERS.get(AI_DETECTOR_PROVIDER)
     if not fn:
         raise RuntimeError(f"unknown AI_DETECTOR_PROVIDER: {AI_DETECTOR_PROVIDER!r}")
-    if not AI_DETECTOR_API_KEY:
+    if not AI_DETECTOR_API_KEY and AI_DETECTOR_PROVIDER not in _KEYLESS:
         raise RuntimeError("AI_DETECTOR_API_KEY not set")
 
     sections = split_sections(text)

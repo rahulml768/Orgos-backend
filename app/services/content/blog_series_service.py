@@ -51,7 +51,8 @@ def _write_one(company_id: str, node: dict, session_id: str | None, item: dict,
             # knows its siblings and does not write the same piece five times.
             writer._task = (f"{base_task}\n\nTHIS ARTICLE ({index} of {total}): {topic}"
                             if base_task else topic)
-            args = {"topic": topic, **{k: v for k, v in shared.items() if v}}
+            # `is False` kept: "no research" is a setting, not an empty value.
+            args = {"topic": topic, **{k: v for k, v in shared.items() if v or v is False}}
             if item.get("target_keyword"):
                 args["target_keyword"] = item["target_keyword"]
             if item.get("audience"):
@@ -100,7 +101,7 @@ def start(company_id: str, node: dict, session_id: str | None, items: list[dict]
     if not items:
         return {"success": False, "error": "no article topics given"}
     shared = {k: v for k, v in (shared or {}).items()
-              if k in ("word_count", "tone", "destination")}
+              if k in ("word_count", "tone", "destination", "external_research")}
     gate = threading.Semaphore(_CONCURRENCY)
     total = len(items)
     for n, item in enumerate(items, start=1):

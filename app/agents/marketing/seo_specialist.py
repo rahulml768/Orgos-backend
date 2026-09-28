@@ -3127,10 +3127,11 @@ class SeoSpecialist(ContentBaseAgent):
         from app.services.content.content_quality import craft_signals
         q = self._quality
         grammar = q.grammar_check(text)
-        gram_issues = grammar.get("issues", 0)
+        # A check that did not run (or ran on part of the page) is "not checked", not 0.
+        gram_issues = grammar.get("issues") if grammar.get("status") == "verified" else None
         craft = craft_signals(text)
-        ai_score = q.ai_score(text)               # higher = more AI-like
-        verified = q._score_verified
+        scored = q.score(text)                    # higher = more AI-like
+        ai_score, verified = scored.score, scored.verified
         flesch = self._flesch(text)
 
         # E-E-A-T from real page signals when we fetched a URL.
@@ -3149,7 +3150,7 @@ class SeoSpecialist(ContentBaseAgent):
 
         # Turn the measurements into prioritised fixes - the report's whole point.
         recs = []
-        if gram_issues > 0:
+        if gram_issues:
             recs.append({"priority": "high" if gram_issues > 8 else "medium",
                          "fix": f"Correct {gram_issues} grammar/style issue(s) flagged by the checker."})
         if flesch is not None and flesch < 50:
@@ -3172,7 +3173,8 @@ class SeoSpecialist(ContentBaseAgent):
         recs.sort(key=lambda r: {"high": 0, "medium": 1, "low": 2}.get(r["priority"], 3))
 
         scores = {
-            "grammar_issues": gram_issues,
+            "grammar_issues": (gram_issues if gram_issues is not None
+                               else f"not checked ({grammar.get('status') or 'failed'})"),
             "readability_flesch": flesch,
             "originality": (f"{100 - ai_score}/100 (detector)" if verified
                             else f"~{100 - ai_score}/100 (heuristic - unverified)"),

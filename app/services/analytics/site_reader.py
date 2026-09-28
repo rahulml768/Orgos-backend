@@ -47,14 +47,14 @@ def _public_http(url: str) -> bool:
         return False
 
 
-def _get_public(url: str, limit: int):
+def _get_public(url: str, limit: int, *, timeout=15):
     """Bound downloads and validate each redirect before contacting its destination."""
     import httpx
     current = url
     for _ in range(6):
         if not _public_http(current):
             raise ValueError("not a public http(s) URL")
-        with get_client().stream("GET", current, timeout=15, follow_redirects=False,
+        with get_client().stream("GET", current, timeout=timeout, follow_redirects=False,
                                  headers={"User-Agent": "Mozilla/5.0"}) as r:
             if r.status_code in (301, 302, 303, 307, 308):
                 if not r.headers.get("location"):
@@ -69,6 +69,16 @@ def _get_public(url: str, limit: int):
             return httpx.Response(r.status_code, content=bytes(data), request=r.request,
                                   headers={"content-type": r.headers.get("content-type", "")})
     raise ValueError("too many redirects")
+
+
+def is_public_http(url: str) -> bool:
+    """Public name for the SSRF check, for callers outside this module."""
+    return _public_http(url)
+
+
+def get_public(url: str, limit: int, *, timeout=15):
+    """Public name for the bounded, redirect-checked GET."""
+    return _get_public(url, limit, timeout=timeout)
 
 
 class _Page(HTMLParser):

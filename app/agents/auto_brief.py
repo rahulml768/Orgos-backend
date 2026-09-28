@@ -9,7 +9,23 @@ import re
 from copy import deepcopy
 
 BRIEF_CHARS = 1100
-_FIELDS = ("format", "audience", "tone", "language", "length", "cta", "facts")
+_FIELDS = ("format", "audience", "tone", "language", "length", "cta", "facts", "research")
+#: The founder limiting the work to what they supplied. Read from the whole request -
+#: "don't browse" is itself a negative clause - and inherited on revisions like any field.
+_NO_RESEARCH = re.compile(
+    r"\b(?:use|using|with)\s+only\s+(?:the\s+|these\s+|this\s+|my\s+|our\s+)?"
+    r"(?:supplied\s+|provided\s+|following\s+|given\s+|below\s+|above\s+)?"
+    r"(?:facts?|information|info|data|details|material|notes|points)\b"
+    r"|\bonly\s+(?:use|using)\s+(?:the\s+|these\s+|this\s+|my\s+|our\s+)?"
+    r"(?:facts?|information|info|data|details|material|notes|points|what i (?:gave|sent|provided|wrote))\b"
+    r"|\b(?:don'?t|do not|no|without)\s+(?:browse|browsing|research|researching|web search|"
+    r"search(?:ing)? (?:the )?(?:web|internet|online)|googl\w*|look(?:ing)? (?:it |things )?up)\b"
+    r"|\b(?:no|without)\s+(?:external|outside|online|web)\s+(?:research|sources|info\w*)\b"
+    r"|\bsirf\s+(?:ye|yeh|is|isi|meri|mera|mere|hamari|humari|di gayi|diye gaye)\b[^.!?\n]{0,40}?"
+    r"\b(?:info\w*|data|facts?|details|points)\b"
+    r"|\b(?:research|search|google)\s+(?:mat|nahi|nahin)\s+(?:karo|kar|karna)\b",
+    re.I,
+)
 _LABEL = re.compile(
     r"\b(?P<label>audience|tone|language|format|cta|end(?:\s+(?:the\s+paragraph|the\s+draft))?"
     r"\s*(?:exactly|with exactly|with)?|(?:use only\s+)?(?:these\s+|supplied\s+|provided\s+)?facts)"
@@ -112,6 +128,8 @@ def _extract(request: str) -> dict:
     lengths = [m.group() for m in _LENGTH.finditer(length_text)]
     if lengths:
         fields["length"] = {"value": "; ".join(lengths)[-220:], "source": "current request"}
+    if _NO_RESEARCH.search(instructions):
+        fields["research"] = {"value": "not allowed", "source": "current request"}
     constraints = []
     for clause in re.split(r"(?<=[.!?;])\s+|\n", instructions):
         if re.search(r"\b(?:no|never|do not|don't|without|only|mat|nahi|nahin)\b", clause, re.I):
@@ -195,7 +213,8 @@ def render_brief(brief: dict, *, limit: int = BRIEF_CHARS) -> str:
     guard = ("Checks: satisfy the requested format and limits; ground claims in supplied facts "
              "and relevant verified context. Drafts are not evidence. Ask only for missing "
              "facts essential to proceed. This brief grants no sending/publishing permission.")
-    for key in ("cta", "length", "format", "subject", "audience", "tone", "language", "facts"):
+    for key in ("cta", "length", "format", "research", "subject", "audience", "tone",
+                "language", "facts"):
         item = brief.get("fields", {}).get(key)
         if key == "subject" and brief["mode"] == "revision" and brief.get("subject"):
             item = {"value": brief["subject"], "source": "earlier user request"}

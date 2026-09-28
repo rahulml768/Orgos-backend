@@ -1,6 +1,12 @@
 from types import SimpleNamespace
 
 from app.agents.marketing.content_writer import ContentWriter
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def final_review_stub(monkeypatch):
+    monkeypatch.setattr(ContentWriter, "_finalize_content", lambda self, report, **kw: report)
 
 
 def test_paragraph_revision_keeps_brief_and_exports_only_finished_copy():

@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.content.content_quality import ContentQuality
+from app.services.content.content_quality import ContentQuality, MeaningCheck, Rewrite
 from app.services.content import ai_detector
 from app.agents.marketing.content_writer import ContentWriter
 from app.agents.marketing.content_base import ContentBaseAgent
@@ -56,10 +56,10 @@ def test_rejected_rewrite_does_not_change_selected_score_provenance(monkeypatch)
         return value
 
     q = quality(detect)
-    monkeypatch.setattr(q, "grammar_check", lambda text: {"corrected": text})
+    monkeypatch.setattr(q, "grammar_check", lambda text: {"status": "verified", "corrected": text})
     rewrites = iter(["First revised draft.", "Second revised draft."])
-    monkeypatch.setattr(q, "humanize", lambda *a: next(rewrites))
-    monkeypatch.setattr(q, "meaning_preserved", lambda *a: True)
+    monkeypatch.setattr(q, "humanize", lambda *a: Rewrite(next(rewrites), "ok"))
+    monkeypatch.setattr(q, "check_meaning", lambda *a: MeaningCheck("verified", 0.95, 1))
     report = q.polish("Original draft.")
     assert report["final"] == "First revised draft."
     assert report["ai_score_after"] == 40
@@ -81,6 +81,7 @@ def test_each_finished_post_scored_separately_and_carried_through_alex():
 
 
 def test_style_edit_invalidates_earlier_passing_score(monkeypatch):
+    monkeypatch.setattr(ContentWriter, "_finalize_content", lambda self, report, **kw: report)
     writer = ContentWriter.__new__(ContentWriter)
     original = "The supplied facts explain the repair process. " * 8
     final = original + "This sentence was added by the style pass."

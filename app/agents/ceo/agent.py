@@ -148,7 +148,7 @@ def _iso_date(value) -> str | None:
 # dispatcher and both run paths have always called them by these names.
 from app.agents.ceo.delegation_result import (  # noqa: F401
     _PUBLISHABLE_FORMATS, _PUBLISH_CONNECT_PROVIDERS, _community_reply_card_from_actions,
-    _community_inbox_card_from_actions,
+    _community_inbox_card_from_actions, _article_card_from_actions,
     _best_times_card_from_actions,
     _evergreen_card_from_actions,
     _deliverable_filename,
@@ -5115,7 +5115,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             for a in actions
         )
         has_written_draft = any(
-            any(str(t).split(" - ", 1)[0] in ("write_blog_post", "write_email_sequence")
+            bool(a.get("articles")) or any(str(t).split(" - ", 1)[0] in ("write_blog_post", "write_email_sequence")
                 for t in (a.get("tools_used") or []))
             for a in delegated)
         operational_claim = re.search(
@@ -7298,6 +7298,23 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         has_delegation = any(a.get("type") == "department_delegated" for a in actions)
         has_plan = any(a.get("type") == "workflow_plan" for a in actions)
         has_clarification = any(a.get("type") == "needs_clarification" for a in actions)
+
+        # A written article — stream the writer's exact words. Phase-2 retyped one as
+        # "Action:" bullets and dropped its FAQ, bio and call to action.
+        art_card = _article_card_from_actions(actions)
+        if art_card and not has_clarification:
+            _drop_speculation()
+            reply = (f"{lead_in}\n\n{art_card}") if lead_in else art_card
+            yield {"type": "status", "message": "Writing response"}
+            await asyncio.sleep(0)
+            for part in _stream_chunks(art_card):
+                yield {"type": "token", "content": part}
+                await asyncio.sleep(0)
+            for ev in await self._stream_finalize(user_message, reply, actions):
+                yield ev
+                await asyncio.sleep(0)
+            yield {"type": "done"}
+            return
 
         # Evergreen library — stream the card. Phase-2 invented six recycled posts
         # around an empty calendar.

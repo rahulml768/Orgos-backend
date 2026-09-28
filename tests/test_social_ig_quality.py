@@ -90,5 +90,7 @@ def test_write_social_posts_detects_hindi_and_hinglish_separately():
     import inspect
     body = inspect.getsource(ContentWriter._write_social_posts)
     assert "publish_register" in body
-    assert "Hinglish" in body
-    assert "Devanagari" in body
+    # The rules themselves live in _social_language_rules - checked by what they say.
+    hinglish = ContentWriter._social_language_rules("hinglish", "", "topic")
+    hindi = ContentWriter._social_language_rules("hi", "", "topic")
+    assert "Hinglish" in hinglish and "Devanagari" in hindi and hinglish != hindi

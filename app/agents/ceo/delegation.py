@@ -33,7 +33,7 @@ from app.agents.ceo.delegation_result import (
     _harvest_assets, _harvest_connect_suggestions, _harvest_community_reply,
     _harvest_hire_pipeline_actions, _harvest_hire_terms_intake, _harvest_social_posts,
     _harvest_community_inbox, _harvest_best_times, _harvest_evergreen,
-    _has_publishable_draft,
+    _harvest_articles, _has_publishable_draft,
     _has_real_deliverable, _slack_work_update,
 )
 from app.core.logger import get_logger
@@ -562,6 +562,7 @@ class DelegationMixin:
                 "workspace_id": task_id,
                 "chat_session_id": getattr(self, "_thread_id", None),
                 "deliverable": strip_embedded_tool_markup(result.get("output") or "")[:12000],
+                "articles": _harvest_articles(result),
                 "delegations": result.get("delegations") or [],
                 "assets": generated_assets,
                 "files": artifacts,
@@ -1034,6 +1035,7 @@ class DelegationMixin:
                 "workspace_id": task_id,
                 "chat_session_id": getattr(self, "_thread_id", None),
                 "deliverable": strip_embedded_tool_markup(result.get("output") or "")[:12000],
+                "articles": _harvest_articles(result),
                 "delegations": result.get("delegations") or [],
                 "assets": generated_assets,
                 "files": artifacts,
