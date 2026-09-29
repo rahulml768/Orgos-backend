@@ -252,6 +252,8 @@ class GoogleAdsAutomation:
         # that states a figure. These lines go out by Slack, email and WhatsApp each
         # morning, and until now every one of them said dollars about rupees.
         cur = _run_async(svc.account_currency(company_id)) or ""
+        # Kept for the rules and the approval titles that are not handed `cur`.
+        self._cur = cur
 
         # Rules 8–10 + guardian findings → alerts / Tier-2
         self._anomaly_alerts(camps, short_by, long_by, alerts, cur)
@@ -387,7 +389,7 @@ class GoogleAdsAutomation:
                 "action": "pause_keywords",
                 "campaign": camp,
                 "keywords": kws,
-                "reason": (f"Keywords spent ≥${KW_PAUSE_MIN_SPEND:g} with "
+                "reason": (f"Keywords spent ≥{money(KW_PAUSE_MIN_SPEND, getattr(self, '_cur', ''), decimals=0)} with "
                            f"≥{KW_PAUSE_MIN_CLICKS:g} clicks and 0 conversions."),
                 "data": {"keywords": evidence.get(camp) or []},
             })
@@ -437,6 +439,7 @@ class GoogleAdsAutomation:
             cpa = k.get("cpa")
             if not text or not camp or not bid:
                 continue
+            cur = getattr(self, "_cur", "")
             if conv < BID_UP_MIN_CONV or clicks < BID_UP_MIN_CLICKS:
                 continue
             # Prefer winners: has CPA and conversions
@@ -456,8 +459,8 @@ class GoogleAdsAutomation:
             bucket.append({
                 "keyword": text,
                 "new_bid": new_bid,
-                "reason": (f"Winner: {conv:g} conv, CPA ${float(cpa):.2f}, "
-                           f"bid ${float(bid):.2f} → ${new_bid:.2f}"),
+                "reason": (f"Winner: {conv:g} conv, CPA {money(cpa, cur)}, "
+                           f"bid {money(bid, cur)} → {money(new_bid, cur)}"),
             })
 
         for camp, changes in by_camp.items():
@@ -572,8 +575,8 @@ class GoogleAdsAutomation:
                     and float(cpa_s) >= float(cpa_l) * CPA_SPIKE_MULT):
                 alerts.append(self._alert(
                     "cpa_spike", name,
-                    f"CPA ${float(cpa_s):.2f} ({LOOKBACK_SHORT}d) vs "
-                    f"${float(cpa_l):.2f} ({LOOKBACK_LONG}d). Investigate search terms "
+                    f"CPA {money(cpa_s, cur)} ({LOOKBACK_SHORT}d) vs "
+                    f"{money(cpa_l, cur)} ({LOOKBACK_LONG}d). Investigate search terms "
                     "before pausing or re-bidding.",
                     data={"cpa_short": cpa_s, "cpa_long": cpa_l, "conversions_short": conv_s}))
 
@@ -706,16 +709,18 @@ class GoogleAdsAutomation:
             was = act.get("was_budget")
             now = act.get("daily_budget")
             direction = "raise" if (was and now and float(now) > float(was)) else "cut"
+            cur = getattr(self, "_cur", "")
             approval = self._approvals.request_approval(
                 company_id=company_id,
                 title=(f"{'Raise' if direction == 'raise' else 'Cut'} budget on "
-                       f"'{camp}': ${was:g} → ${float(now):g}/day"),
+                       f"'{camp}': {money(was, cur, decimals=0)} → {money(now, cur, decimals=0)}/day"),
                 type="ads_budget_change",
                 payload={
                     "platform": "google_ads",
                     "campaign_name": camp,
                     "was_budget": was,
                     "daily_budget": now,
+                    "currency": cur or None,
                     "reason": act.get("reason"),
                     "data": act.get("data") or {},
                     "summary": act.get("reason"),

@@ -716,11 +716,14 @@ class GoogleAdsManager(AdsChannelAgent):
                 extra = {"keywords": words, "match_type": kwargs.get("match_type")}
             else:
                 want = kwargs.get("bid")
-                title = (f"Raise the bid on '{kwargs.get('keyword')}' in '{camp}' "
+                title = (f"Set the bid on '{kwargs.get('keyword')}' in '{camp}' "
                          f"to {want}?")
                 kind = "ads_bid_change"
-                summary = f"A higher bid means a higher price per click on this keyword."
-                extra = {"keyword": kwargs.get("keyword"), "bid": want}
+                summary = "The bid is the most this keyword will pay per click."
+                # `changes` is the shape the bid executor and the approval card read;
+                # with only keyword/bid the approved card applied nothing.
+                extra = {"keyword": kwargs.get("keyword"), "bid": want,
+                         "changes": [{"keyword": kwargs.get("keyword"), "new_bid": want}]}
             approval = ApprovalService().request_approval(
                 company_id=self.company_id,
                 title=title,
@@ -764,7 +767,6 @@ class GoogleAdsManager(AdsChannelAgent):
         if not name:
             return ({"error": "name the campaign - I will not enable one by guessing"},
                     {"type": "error", "tool": "enable_campaign", "message": "no campaign named"})
-        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
         # TIER 3, BY THIS PRODUCT'S OWN POLICY. `google_ads_automation` states it plainly:
         # "Tier 3 (never autonomous, never queued for silent spend-up): Enable / launch
         # campaign". The scheduled pass honours that; this tool did not - it called the
@@ -797,33 +799,17 @@ class GoogleAdsManager(AdsChannelAgent):
                     {"type": "approval_requested", "platform": self.PLATFORM,
                      "campaign": name})
         # The approval could not be written. Enabling anyway would be the one outcome
-        # policy forbids, so this stops and says why.
+        # policy forbids, so this stops and says why. The enable itself runs in
+        # ApprovalService._execute_ads_campaign_enable once the founder approves.
         return ({"error": "could not queue that for approval, so nothing was enabled"},
                 {"type": "error", "tool": "enable_campaign",
                  "message": "approval create failed"})
-        out = _run_async(GoogleAdsApiService().enable_campaign(self.company_id, name))
-        if not out.get("success"):
-            # Ambiguity comes back as a question to put to the founder, not an error to
-            # apologise for - two campaigns matching one name is something only they can
-            # settle, and settling it wrongly spends their money on the wrong thing.
-            if out.get("ambiguous"):
-                return ({**out, "instruction":
-                         "Do NOT enable anything. List the matches with their daily budgets "
-                         "and ask which one they meant."},
-                        {"type": "needs_clarification",
-                         "question": f"Which campaign did you mean? {len(out.get('matches') or [])} "
-                                     f"paused ones match '{name}'."})
-            return ({"error": out.get("error")},
-                    {"type": "error", "tool": "enable_campaign",
-                     "message": str(out.get("error"))[:200]})
-        return (out, {"type": "campaign_enabled", "platform": self.PLATFORM,
-                      "campaign": out.get("campaign"),
-                      "daily_budget": out.get("daily_budget")})
 
     #: What this agent has instead of a generic approval, and what each one is for.
     _OWN_APPROVAL_PATHS = (
-        "launch_ads_campaign (Search), launch_pmax_campaign (Performance Max), "
-        "launch_display_campaign (Display), request_bid_changes (bids)"
+        "launch_ads_campaign (Search, Performance Max or Display, via campaign_type), "
+        "enable_campaign (turn a paused campaign on), set_campaign_budget (budgets), "
+        "request_bid_changes (bids), manage_keywords (add keywords)"
     )
 
     #: What the merged tools' `action` means in terms of the branches below. Eight tool

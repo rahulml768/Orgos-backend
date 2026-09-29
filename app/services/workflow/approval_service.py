@@ -262,6 +262,14 @@ class ApprovalService:
             if reason:
                 lines.append(reason[:400])
             return "\n".join(lines)
+        if type_ == "ads_campaign_enable":
+            return (f"Turn ON Google Ads campaign *{payload.get('campaign_name') or '?'}* - "
+                    "it starts spending its daily budget immediately")
+        if type_ == "ads_keywords_added":
+            words = [str(w) for w in (payload.get("keywords") or [])]
+            more = f" …and {len(words) - 8} more" if len(words) > 8 else ""
+            return (f"Add {len(words)} keyword(s) ({payload.get('match_type') or 'phrase'}) to "
+                    f"*{payload.get('campaign_name') or '?'}*: {', '.join(words[:8])}{more}")
         if type_ == "ads_campaign":
             plat = payload.get("platform") or "ads"
             budget = payload.get("budget")
@@ -832,6 +840,10 @@ class ApprovalService:
                 return self._execute_ads_campaign_pause(payload)
             if type_ == "ads_budget_change":
                 return self._execute_ads_budget_change(payload)
+            if type_ == "ads_campaign_enable":
+                return self._execute_ads_campaign_enable(payload)
+            if type_ == "ads_keywords_added":
+                return self._execute_ads_keywords_added(payload)
             if type_ == "agent_review":
                 return {
                     "status": "agent_review_approved",
@@ -897,6 +909,10 @@ class ApprovalService:
         company_id = payload.get("company_id")
         campaign = payload.get("campaign_name") or ""
         changes = [c for c in (payload.get("changes") or []) if isinstance(c, dict)]
+        # A single bid queued from chat (manage_keywords action=bid) used to carry only
+        # `keyword` and `bid`, so approving it failed here with "nothing to apply".
+        if not changes and payload.get("keyword") and payload.get("bid") is not None:
+            changes = [{"keyword": payload["keyword"], "new_bid": payload["bid"]}]
         if not company_id or not changes:
             return {"status": "failed", "error": "nothing to apply"}
 
@@ -949,6 +965,54 @@ class ApprovalService:
             "problem": out.get("problem"),
             "reason": payload.get("reason"),
         }
+
+    def _execute_ads_campaign_enable(self, payload: dict) -> dict:
+        """Switch on a paused Google Ads campaign after founder approval (Tier 3).
+
+        Without this the enable card was approved and nothing happened: the campaign stayed
+        paused while the card, Slack and Alex all read "approved".
+        """
+        from app.services.analytics.ads_platform_service import _run_async
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+        company_id = payload.get("company_id")
+        campaign = (payload.get("campaign_name") or "").strip()
+        if not company_id or not campaign:
+            return {"status": "failed", "error": "campaign_name required"}
+        out = _run_async(GoogleAdsApiService().enable_campaign(company_id, campaign))
+        if not out.get("success"):
+            # Two paused campaigns matching the name: enabling either would be a guess.
+            return {"status": "failed", "error": out.get("error"), "campaign": campaign,
+                    "matches": out.get("matches")}
+        log.info(f"ads_campaign_enable '{out.get('campaign')}' daily={out.get('daily_budget')}")
+        return {
+            "status": "campaign_enabled",
+            "campaign": out.get("campaign") or campaign,
+            "daily_budget": out.get("daily_budget"),
+            "verified": out.get("verified"),
+            "message": f"'{out.get('campaign') or campaign}' is live and spending"
+                       + (f" up to {out.get('daily_budget')} a day" if out.get("daily_budget") else ""),
+        }
+
+    def _execute_ads_keywords_added(self, payload: dict) -> dict:
+        """Add the approved keywords to a live Google Ads campaign."""
+        from app.services.analytics.ads_platform_service import _run_async
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+        company_id = payload.get("company_id")
+        campaign = (payload.get("campaign_name") or "").strip()
+        words = [str(w).strip() for w in (payload.get("keywords") or []) if str(w).strip()]
+        if not company_id or not campaign or not words:
+            return {"status": "failed", "error": "campaign_name and keywords required"}
+        out = _run_async(GoogleAdsApiService().add_keywords(
+            company_id, campaign, words, match_type=payload.get("match_type") or "PHRASE"))
+        if not out.get("success"):
+            return {"status": "failed", "error": out.get("error"), "campaign": campaign}
+        log.info(f"ads_keywords_added {len(words)} on '{campaign}'")
+        return {"status": "keywords_added", "campaign": out.get("campaign") or campaign,
+                "added": out.get("added"), "keywords": out.get("keywords"),
+                "match_type": out.get("match_type"),
+                "verified": out.get("verified")}
 
     def _execute_ads_budget_change(self, payload: dict) -> dict:
         """Apply an approved daily budget change and verify the live figure."""
