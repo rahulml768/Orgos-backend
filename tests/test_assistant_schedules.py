@@ -230,10 +230,13 @@ def test_followup_correction_cancels_recent_reminder_even_with_a_new_title():
     existing = {"id": "old", "kind": "reminder", "title": "LIVEBUG5F call reminder",
                 "status": "active", "due_at": future(), "created_at": recent}
     db = DB(rows=[existing])
+    # A date relative to today: the one written here originally (20 Sep 2026) has since
+    # passed, and a past time is correctly refused before the correction is ever read.
+    day = (datetime.now(timezone.utc) + timedelta(days=20)).date()
     result = AssistantSchedules(db).manage("co", "reminder", {
         "action": "create", "title": "LIVEBUG5 call",
-        "due_at": "2026-09-20T10:00:00+05:30",
-    }, user_message="wait nahi, 20 September 2026 ko 10am kar do")
+        "due_at": f"{day.isoformat()}T10:00:00+05:30",
+    }, user_message=f"wait nahi, {day.day} {day.strftime('%B %Y')} ko 10am kar do")
     assert db.patch["status"] == "cancelled"
     assert result["item"]["id"] == "job"
     assert db.calls
