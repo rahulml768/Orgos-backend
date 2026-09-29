@@ -105,10 +105,33 @@ def _originality(text: str) -> int:
     return _percentage((res.json().get("score") or {}).get("ai"), probability=True)
 
 
+#: Which ZeroGPT API the key is for: "direct" - the Business API behind a zerogpt.com
+#: account (header ApiKey) - or "rapidapi", the reseller.
+ZEROGPT_API = (os.getenv("AI_DETECTOR_ZEROGPT_API", "direct") or "direct").strip().lower()
+
+
 @functools.lru_cache(maxsize=64)
 def _zerogpt_data(text: str) -> dict:
     """ZeroGPT's answer for one section, kept so the score and the flagged sentences come
-    from one paid request. A failure raises and is not cached."""
+    from one paid request. A failure raises and is not cached.
+
+    Both APIs are read into one shape: is_gpt_generated (0..100) and
+    gpt_generated_sentences (the lines it highlights). The Business API answers 200 with
+    success false when the account is out of API credits - that is a failure, not a 0."""
+    if ZEROGPT_API != "rapidapi":
+        res = get_client().post(
+            "https://api.zerogpt.com/api/detect/detectText",
+            headers={"ApiKey": AI_DETECTOR_API_KEY or "", "Content-Type": "application/json"},
+            json={"input_text": text[:_MAX_CHARS]},
+            timeout=30,
+        )
+        res.raise_for_status()
+        body = res.json() or {}
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        if not body.get("success") or data.get("fakePercentage") is None:
+            raise RuntimeError(f"zerogpt: {body.get('message') or 'no fakePercentage in response'}")
+        return {"is_gpt_generated": data["fakePercentage"],
+                "gpt_generated_sentences": data.get("h") or []}
     res = get_client().post(
         "https://zerogpt.p.rapidapi.com/api/v1/detectText",
         headers={
@@ -124,11 +147,12 @@ def _zerogpt_data(text: str) -> dict:
 
 
 def _zerogpt(text: str) -> int:
-    """ZeroGPT via RapidAPI - data.is_gpt_generated is already 0..100.
+    """ZeroGPT - is_gpt_generated is already 0..100.
 
     Worth having even though the others exist: it's the detector people actually paste
     their copy into to check us, and a gate is only useful if it optimises against the
-    scoreboard that will judge the work. Set AI_DETECTOR_API_KEY to your RapidAPI key.
+    scoreboard that will judge the work. Set AI_DETECTOR_API_KEY to the zerogpt.com
+    account's API key (or a RapidAPI key with AI_DETECTOR_ZEROGPT_API=rapidapi).
     """
     data = _zerogpt_data(text)
     score = data.get("is_gpt_generated")
