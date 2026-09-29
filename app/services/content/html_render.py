@@ -20,7 +20,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.core.logger import get_logger
-from app.core.page_render import CHROMIUM_ARGS
 
 log = get_logger(__name__)
 
@@ -127,10 +126,9 @@ def renderer_available() -> bool:
     global _available
     if _available is None:
         try:
-            from playwright.sync_api import sync_playwright
-            with sync_playwright() as p:
-                browser = p.chromium.launch(args=CHROMIUM_ARGS)
-                browser.close()
+            from app.core.page_render import renderer_available as can_launch
+            if not can_launch():
+                raise RuntimeError("no browser can be launched")
             _available = True
         except Exception as e:
             log.warning(f"html renderer unavailable: {e}")
@@ -155,11 +153,10 @@ def render_html(
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
-        from playwright.sync_api import sync_playwright
+        from app.core.page_render import browser
 
-        with sync_playwright() as p:
-            browser = p.chromium.launch(args=CHROMIUM_ARGS + ["--font-render-hinting=none"])
-            page = browser.new_page(
+        with browser(extra_args=("--font-render-hinting=none",)) as b:
+            page = b.new_page(
                 viewport={"width": width, "height": height},
                 device_scale_factor=scale,
             )
@@ -181,7 +178,6 @@ def render_html(
                 page.screenshot(path=str(out), type="png", animations="disabled")
             except TypeError:
                 page.screenshot(path=str(out), type="png")
-            browser.close()
     except Exception as e:
         log.error(f"html render failed: {e}")
         return {"success": False, "error": f"render failed: {e}"}

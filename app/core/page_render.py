@@ -13,6 +13,9 @@ their company has no website content.
 """
 from __future__ import annotations
 
+import threading
+from contextlib import contextmanager
+
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -26,7 +29,81 @@ DEFAULT_WAIT_MS = 9000
 #: Chromium keeps its shared memory there by default; a full-size creative exhausts it and
 #: the renderer dies mid-shot. `--disable-dev-shm-usage` moves that to /tmp, and the other
 #: two drop work a headless screenshot never needs.
-CHROMIUM_ARGS = ["--disable-dev-shm-usage", "--disable-gpu", "--no-zygote"]
+#:
+#: THE REST ARE ABOUT MEMORY, because the backend kept being killed for it. Measured on one
+#: 1080x1350 creative at 2x, Python and browser together: 541 MB with full Chrome, 414 MB
+#: with the headless shell Playwright installs, against a 512 MB instance. Every
+#: cross-site iframe on a real page is another renderer process unless site-per-process
+#: is off, and one renderer is all a screenshot needs. This browser is throwaway and
+#: logged in to nothing, so giving up site isolation costs nothing it was protecting.
+CHROMIUM_ARGS = [
+    "--disable-dev-shm-usage", "--disable-gpu", "--no-zygote",
+    "--renderer-process-limit=1",
+    "--disable-features=site-per-process,IsolateOrigins,Translate,MediaRouter",
+    "--disable-extensions", "--disable-background-networking", "--mute-audio",
+]
+
+#: ONE BROWSER AT A TIME, per process. A single render already sits near the instance's
+#: memory limit; the heartbeat's marketing pass, a crawl and a chat request each launching
+#: their own at the same moment is how the backend exceeded it and was restarted, almost
+#: daily. A second caller waits for the first rather than doubling the peak.
+_BROWSER_SLOT = threading.BoundedSemaphore(1)
+
+#: How long a caller waits for the browser before giving up. A render takes seconds to a
+#: minute; past this something is wrong, and the caller's own fallback is better than a
+#: queue that never moves.
+BROWSER_WAIT_SECONDS = 240
+
+
+class BrowserBusy(RuntimeError):
+    """The browser was in use for longer than a caller is willing to wait."""
+
+
+@contextmanager
+def browser(*, extra_args: tuple[str, ...] = ()):
+    """The only way to get a Chromium in this codebase. Waits its turn; always closes.
+
+        with browser() as b:
+            page = b.new_page(...)
+
+    Raises BrowserBusy after BROWSER_WAIT_SECONDS, and whatever Playwright raises when no
+    browser is installed - every caller already falls back on failure.
+    """
+    if not _BROWSER_SLOT.acquire(timeout=BROWSER_WAIT_SECONDS):
+        raise BrowserBusy(f"no browser free after {BROWSER_WAIT_SECONDS}s")
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            launched = p.chromium.launch(args=CHROMIUM_ARGS + list(extra_args))
+            try:
+                yield launched
+            finally:
+                # Also on the error path: an unclosed browser outlives the call that
+                # opened it, holding its memory until the driver notices.
+                try:
+                    launched.close()
+                except Exception:
+                    pass
+    finally:
+        _BROWSER_SLOT.release()
+
+
+#: What a page needs no picture of when only its words are wanted. Images, video and
+#: webfonts are most of a real page's weight and none of its text.
+_TEXT_ONLY_SKIP = frozenset({"image", "media", "font"})
+
+
+def skip_heavy_resources(page) -> None:
+    """Stop a page downloading and decoding what a text read never looks at."""
+    def route(r):
+        if r.request.resource_type in _TEXT_ONLY_SKIP:
+            return r.abort()
+        return r.continue_()
+    try:
+        page.route("**/*", route)
+    except Exception as e:
+        log.debug(f"could not skip heavy resources: {e}")
+
 
 _available: bool | None = None
 
@@ -36,10 +113,11 @@ def renderer_available() -> bool:
     global _available
     if _available is None:
         try:
-            from playwright.sync_api import sync_playwright
-            with sync_playwright() as p:
-                p.chromium.launch(args=CHROMIUM_ARGS).close()
+            with browser():
+                pass
             _available = True
+        except BrowserBusy:
+            return True             # one is running right now, so one can be launched
         except Exception as e:
             log.info(f"page renderer unavailable, HTTP-only reads: {e}")
             _available = False
@@ -81,13 +159,10 @@ def render_page(url: str, *, wait_ms: int = DEFAULT_WAIT_MS,
     if not url:
         return None
     try:
-        from playwright.sync_api import sync_playwright
-    except Exception:
-        return None
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(args=CHROMIUM_ARGS)
-            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        with browser() as b:
+            page = b.new_page(viewport={"width": 1440, "height": 1000})
+            # Words and computed colours only: nothing here looks at a picture.
+            skip_heavy_resources(page)
             # `domcontentloaded`, not `networkidle`: a page holding a socket or a wallet
             # connection never goes idle, and waiting for idle times out on a page that
             # has in fact finished drawing.
@@ -99,7 +174,6 @@ def render_page(url: str, *, wait_ms: int = DEFAULT_WAIT_MS,
                     out["surface"] = page.evaluate(_SURFACE_JS)
                 except Exception as e:
                     log.debug(f"surface read failed for {url}: {e}")
-            browser.close()
         return out
     except Exception as e:
         log.debug(f"render failed for {url}: {e}")

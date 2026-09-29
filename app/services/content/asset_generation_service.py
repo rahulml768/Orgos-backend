@@ -32,7 +32,6 @@ from app.core.config import (
     ZEROG_API_KEY, ZEROG_BASE_URL, ZEROG_VIDEO_MODEL, ZEROG_IMAGE_MODEL,
 )
 from app.core.logger import get_logger
-from app.core.page_render import CHROMIUM_ARGS
 
 log = get_logger(__name__)
 
@@ -1571,13 +1570,12 @@ class AssetGenerationService:
         fact finished drawing.
         """
         try:
-            from playwright.sync_api import sync_playwright
+            from app.core.page_render import browser
             out = Path(out_path)
             out.parent.mkdir(parents=True, exist_ok=True)
-            with sync_playwright() as p:
-                browser = p.chromium.launch(args=CHROMIUM_ARGS)
-                page = browser.new_page(viewport={"width": width, "height": height},
-                                        device_scale_factor=2)
+            with browser() as b:
+                page = b.new_page(viewport={"width": width, "height": height},
+                                  device_scale_factor=2)
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 # Long enough for the page's OWN data to arrive, not just its markup.
                 # Shot after five seconds, an app whose counters load over the network came
@@ -1596,7 +1594,6 @@ class AssetGenerationService:
                 if selector:
                     el = page.query_selector(selector)
                     if el is None:
-                        browser.close()
                         return {"success": False,
                                 "error": f"nothing on the page matches {selector}. "
                                          "Capture it without a selector first - the "
@@ -1606,7 +1603,6 @@ class AssetGenerationService:
                     target = el
                 target.screenshot(path=str(out))
                 sections = self._shootable_sections(page)
-                browser.close()
             return {"success": True, "file_path": str(out),
                     "bytes": out.stat().st_size, "selector": selector,
                     "sections": sections}
@@ -1807,6 +1803,32 @@ class AssetGenerationService:
             return None, {}, f"video generation failed: {e}"
         return video_bytes, {"model": ZEROG_VIDEO_MODEL, "usage": (meta or {}).get("usage")}, ""
 
+    #: How far into a clip the poster may be looked for. Beyond this the clip is long and
+    #: a third of the first 200 frames is still well into the shot.
+    POSTER_SCAN_FRAMES = 201
+
+    @classmethod
+    def _poster_frame(cls, file_path):
+        """The frame a third of the way into the clip, holding ONE frame at a time.
+
+        This used to collect up to 201 decoded frames in a list to index into it: at
+        720p that is ~550 MB, at 1080x1920 over a gigabyte, on an instance with 512 MB - a
+        restart every time a video was made. Counting first and decoding again to the one
+        frame wanted costs a second pass and almost no memory.
+        """
+        import imageio.v3 as _iio
+        total = 0
+        for total, _ in enumerate(_iio.imiter(str(file_path)), start=1):
+            if total >= cls.POSTER_SCAN_FRAMES:
+                break
+        if not total:
+            return None
+        wanted = total // 3
+        for i, frame in enumerate(_iio.imiter(str(file_path))):
+            if i == wanted:
+                return frame
+        return None
+
     def _store_video(self, company_id: str, video_bytes: bytes, *, prompt: str,
                      seconds: int, size: str, platform: str, agent_role: str,
                      department_id: str | None, tags: list[str] | None, model: str,
@@ -1827,16 +1849,11 @@ class AssetGenerationService:
         # in the clip, and on an image-to-video render it is just the reference still again.
         poster_path = None
         try:
-            import imageio.v3 as _iio
-            frames = []
-            for i, frame in enumerate(_iio.imiter(str(file_path))):
-                frames.append(frame)
-                if i > 200:
-                    break
-            if frames:
+            frame = self._poster_frame(file_path)
+            if frame is not None:
                 import imageio as _imageio
                 poster_path = base / f"{asset_id}-poster.png"
-                _imageio.imwrite(str(poster_path), frames[len(frames) // 3])
+                _imageio.imwrite(str(poster_path), frame)
         except Exception as e:
             log.warning(f"video poster could not be extracted: {e}")
 
