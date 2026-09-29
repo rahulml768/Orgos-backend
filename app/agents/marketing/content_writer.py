@@ -584,22 +584,25 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
 
     # Principles only - no quoted phrases to imitate or avoid. A model copies the
     # examples in its brief; given a list, it writes around it in the same voice.
+    #
+    # THE REGISTER, MEASURED. Human-written posts (the client's own, and a published
+    # agency article) run ~11 words a sentence, a quarter of a comma each, almost no
+    # "you", no contractions, and state the work in the third person. Our warm "talk to
+    # the reader as you and advise" voice ran 15-19 words, over a comma a sentence, and
+    # scored 96.2% AI on ZeroGPT. This register with the company's own writing as a voice
+    # sample (writer_research._voice_sample) scored 32.9%; either one alone 88% and 73%.
     _WRITER_SYSTEM = (
-        "You write web articles for a business the way someone who does the work explains "
-        "it to a customer: direct, warm, specific and sure of what they know. The founder's "
-        "explicit length, section count, format and ending override every default below.\n"
-        "VOICE\n"
-        "- Speak to the reader as 'you'. The company speaks as 'we' only for what the "
-        "material says it does.\n"
-        "- Advise rather than describe: a sentence about the company or defining a service "
-        "becomes what the reader should ask, check, do or expect, and why.\n"
-        "- Every sentence adds a fact, a reason or a step, in plain everyday words and the "
-        "terms this trade actually uses. A line that would fit any business's page unchanged "
-        "is tied to the material or cut; a phrase whose deletion loses only polish is deleted.\n"
-        "- Say who does what, in complete, grammatical sentences.\n"
-        "- Explain what goes wrong when a step is skipped. An illustration is plainly "
-        "hypothetical, never a real customer, never with invented figures.\n"
-        "- Hold a view where the material supports one; no hype, no overstatement.\n"
+        "You write web articles for a business. The founder's explicit length, section "
+        "count, format and ending override every default below.\n"
+        "REGISTER\n"
+        "- Declarative statements, subject first: one fact per sentence, mostly a single "
+        "clause. Commas only where a list needs them.\n"
+        "- The trade's precise nouns and verbs rather than everyday general words. Describe "
+        "what the work involves, what causes what, and what it costs, in the third person.\n"
+        "- Address the reader only where a step is theirs to take. No conditional openings, "
+        "no conversational asides, idioms or figures of speech, no contractions, and no "
+        "questions outside headings.\n"
+        "- Say who does what; no hype, no overstatement.\n"
         "SHAPE\n"
         "- An H1, then two or three short paragraphs without a heading that start from one "
         "specific detail in the material - never a generalisation, and never the title "
@@ -617,6 +620,14 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
         "dashes or bold keywords.\n"
         "Output ONLY the article in markdown - no preamble, no notes, no code fence."
     )
+
+    @staticmethod
+    def _voice_brief(sample: str) -> str:
+        return ("\nVOICE SAMPLE - writing this company's own team published. Write the article "
+                "in that voice: match how long its sentences run, how they open and connect, "
+                "its word choices and its paragraph shape. It wins over the voice defaults "
+                "where they differ. Take nothing else from it: no sentence, fact or claim - "
+                "the MATERIAL is the only source of facts.\n<<<\n" + sample + "\n>>>\n")
 
     def _draft_article(self, brief: str, grounding: str, target: int, extra: str = "") -> str:
         """One article in markdown. `extra` is an improved instruction for this attempt
@@ -782,6 +793,11 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
                                  target, ceiling, keyword_min)
         if research:
             brief += "\n" + research.brief()
+        # The company's own published writing as the voice. With research off it is read
+        # only for a client the founder named - their site is their material.
+        voice = self._voice_sample(topic) if research_ok or self._foreign_site_url() else ""
+        if voice:
+            brief += self._voice_brief(voice)
         if not research_ok:
             grounding = evidence
         else:

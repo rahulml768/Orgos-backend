@@ -122,6 +122,102 @@ class WriterResearchMixin:
                     f"Text: {linked['text'][:4500]}")
         return out
 
+    #: Characters of the company's own writing the writer matches, per piece and in all.
+    _VOICE_PIECE = 2200
+    _VOICE_CHARS = 4400
+    #: A site's list of posts, when its homepage links none directly.
+    _BLOG_INDEX = re.compile(r"^/(?:blog|news|articles?|posts|insights|resources)/?$", re.I)
+
+    def _voice_sample(self, topic: str = "") -> str:
+        """Writing the company this article is for published itself, for the writer to
+        match: two of its blog posts, never one on this topic, or its own site pages
+        when it has no blog. "" when none of its writing could be read.
+
+        Measured on ZeroGPT, one NCA Excavating article: the house voice 96.2%, a
+        register rule alone 88%, the client's posts as a sample 73% (twice), its site
+        pages 70%, the rule and a sample together 32.9%. A voice written into the prompt
+        is one voice for every client, and it is the model's own."""
+        cache = self.__dict__.setdefault("_voice_read", {})
+        if topic in cache:
+            return cache[topic]
+        cache[topic] = ""
+        client = self._foreign_site_url() if hasattr(self, "_foreign_site_url") else ""
+        site = client or (self._company_website() or "")
+        if not site:
+            return ""
+        parsed = urlparse(site if "://" in site else f"https://{site}")
+        root = f"{parsed.scheme}://{parsed.netloc}/"
+        posts = []
+        for url in self._post_links(root, topic)[:4]:
+            prose = self._page_paragraphs(url)
+            if sum(len(p.split()) for p in prose) >= 150:
+                posts.append(prose)
+            if len(posts) == 2:
+                break
+        if posts:
+            # A paragraph in both posts is the menu, the author box or the footer.
+            both = set(posts[0]) & set(posts[1]) if len(posts) == 2 else set()
+            pieces = ["\n\n".join(p for p in prose if p not in both)[:self._VOICE_PIECE]
+                      for prose in posts]
+        elif client:
+            pages = self._client_pages(topic)
+            pieces = [p["text"][:self._VOICE_PIECE] for p in
+                      [pages.get("home") or {}] + [e for _, e in pages.get("subpages") or []]
+                      if p.get("text")]
+        else:
+            pieces = ["\n\n".join(self._page_paragraphs(root))[:self._VOICE_PIECE]]
+        cache[topic] = "\n\n---\n\n".join(p for p in pieces if p.strip())[:self._VOICE_CHARS]
+        return cache[topic]
+
+    def _post_links(self, root: str, topic: str) -> list[str]:
+        """The site's own posts, newest first as its pages list them, without the one on
+        this topic - the writer would be matching its own subject. Read from the page's
+        anchors: read_site keeps 60 links and a blog's menus fill them first."""
+        from app.services.analytics.site_reader import get_public
+        from app.services.content.keyword_research import content_words
+        host = self._site_host(root)
+
+        def hrefs(url: str) -> list[str]:
+            try:
+                res = get_public(url, 3_000_000, timeout=10)
+                html = res.text if res.status_code == 200 else ""
+            except Exception as e:
+                log.info(f"voice sample: {url} not read: {e}")
+                return []
+            out: list[str] = []
+            for raw in re.findall(r"""href=["']([^"'#\s]+)""", html):
+                u = urljoin(url, raw).split("?", 1)[0].rstrip("/")
+                if self._site_host(u) == host and u not in out:
+                    out.append(u)
+            return out
+
+        links = hrefs(root)
+        posts = [u for u in links if self._POST_PATH.search(urlparse(u).path)]
+        if not posts:
+            index = next((u for u in links if self._BLOG_INDEX.match(urlparse(u).path)), "")
+            posts = [u for u in hrefs(index) if self._POST_PATH.search(urlparse(u).path)] \
+                if index else []
+        want = set(content_words(topic))
+
+        def same_topic(u: str) -> bool:
+            slug = set(content_words(urlparse(u).path.rstrip("/").rsplit("/", 1)[-1]
+                                     .replace("-", " ")))
+            return bool(slug) and len(slug & want) >= max(2, len(slug) // 2)
+
+        return [u for u in posts if not same_topic(u)]
+
+    def _page_paragraphs(self, url: str) -> list[str]:
+        """A page's prose paragraphs: long enough to be sentences, not menu labels."""
+        try:
+            from app.services.analytics.site_reader import read_site
+            page = read_site(url, max_blocks=self._SITE_BLOCKS)
+        except Exception:
+            return []
+        if not page.get("success"):
+            return []
+        return [t for t in (self._clean_site_text(str(b.get("text") if isinstance(b, dict) else b))
+                            for b in page.get("text_blocks") or []) if len(t.split()) >= 12]
+
     @staticmethod
     def _clean_site_text(text: str) -> str:
         """A site that serves Windows quotes as UTF-8 reads "household�s"."""
