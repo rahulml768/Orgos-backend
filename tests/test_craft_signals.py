@@ -68,11 +68,10 @@ def test_human_prose_reads_natural():
     assert c["contractions_reads"] == "natural"
 
 
-def test_cliches_are_named_not_just_counted():
-    """Naming them is the point - a count doesn't tell you what to delete."""
+def test_no_phrase_list_is_reported():
+    """The stock-phrase list is gone: every list missed the next stock line."""
     c = craft_signals(BOT + " Furthermore, we leverage robust and seamless solutions.")
-    assert c["cliche_hits"] >= 3
-    assert "leverage" in c["cliches"]
+    assert "cliche_hits" not in c and "cliches" not in c
 
 
 def test_burstiness_is_withheld_when_the_text_is_too_short():

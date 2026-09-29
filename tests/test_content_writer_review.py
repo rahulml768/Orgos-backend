@@ -182,6 +182,19 @@ def test_no_research_means_no_web_search(monkeypatch):
     assert evidence == w._task and serp == {}
 
 
+def test_no_research_still_reads_the_client_site_the_founder_named(monkeypatch):
+    """Research off keeps the web out, not the client: with it off, an NCA Excavating
+    article never named NCA."""
+    w = writer("Brand: NCA Excavating. Website - https://www.ncaexcavating.com/")
+    monkeypatch.setattr(w, "_search_web", refuse)
+    monkeypatch.setattr(w, "_serp_structure", refuse)
+    monkeypatch.setattr(w, "_foreign_site_url", lambda: "https://www.ncaexcavating.com/")
+    monkeypatch.setattr(w, "_client_site_brief", lambda topic="": "CLIENT - NCA Excavating")
+    evidence, serp = w._blog_evidence("Tear-downs", "demolition", w._task, "blog", False)
+    assert evidence.startswith("CLIENT - NCA Excavating") and w._task in evidence
+    assert serp == {}
+
+
 # 7 · Publishing: a saved draft is never lost behind a generic error.
 
 class Repo:

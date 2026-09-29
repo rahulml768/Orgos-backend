@@ -112,14 +112,21 @@ class QualityGateMixin:
         "Keyword counts and length are counted in code: never report them.\n"
         "4. grammar - a sentence fragment (no subject or no main verb), a run-on or comma "
         "splice, a subject-verb or tense error, or a wrong word. A short complete sentence "
-        "('Call the office first.') is not a fragment.\n"
+        "is not a fragment.\n"
         "5. fluff - a sentence that adds nothing (restates, pads, sets up the next line), or "
-        "hype and overstatement the material does not back ('the quiet deal-breaker', "
-        "'always', 'the best').\n"
-        "Do NOT flag general practical advice an experienced professional would give "
-        "(checking permits, marking utilities, planning drainage) - giving it is the copy's "
-        "job. Do not flag taste or tone beyond the five kinds above. Quote the exact words "
-        "from the copy.\n"
+        "hype and overstatement the material does not back.\n"
+        # The structural patterns of generated prose (after blader/humanizer and
+        # Wikipedia's "Signs of AI writing"), as principles: its word lists and examples
+        # are left out - every list missed the next stock line.
+        "6. staging - a sentence that performs importance instead of stating a fact: a "
+        "contrast set up only to add weight, a closing line that restates its paragraph, a "
+        "run-up before the point, a question asked only to answer it, a list of three where "
+        "the material gives fewer things, significance or expert backing the material does "
+        "not give, or a line about the article instead of its subject. One such sentence is "
+        "a finding; a plain statement of a fact never is.\n"
+        "Do NOT flag general practical advice an experienced professional in this trade "
+        "would give - giving it is the copy's job. Do not flag taste or tone beyond the "
+        "kinds listed. Quote the exact words from the copy.\n"
         "Return JSON {\"issues\": [{\"type\": str, \"quote\": str, \"why\": str}]} - an "
         "empty list when there is nothing to report."
     )
@@ -195,12 +202,36 @@ class QualityGateMixin:
         except Exception as e:
             log.debug(f"writing lesson not saved: {e}")
 
+    _AUDIT_VOICE = (
+        "7. voice - a sentence that breaks a rule of the VOICE GUIDE below. Say which "
+        "rule in 'why'.\n")
+
+    def _voice_guide(self) -> str:
+        """Our brand voice guide, for checking our own copy; "" when none is on file or
+        the piece is for a client - a client's article is written in the client's voice,
+        and our guide is not its rulebook."""
+        try:
+            if self._task_targets_foreign_site():
+                return ""
+            from app.agents.marketing.brand_voice_specialist import (
+                BRAND_VOICE_MEMORY_TYPE, VOICE_GUIDE_CHARS)
+            rows = self._memory.search_by_type(
+                self.company_id, "brand voice guidelines tone", BRAND_VOICE_MEMORY_TYPE,
+                limit=1)
+        except Exception:
+            return ""
+        return next(((r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
+                     for r in rows or [] if (r.get("content") or "").strip()), "")
+
     def _audit_copy(self, text: str, request: str, sources: str) -> tuple[str, list[str]]:
         """(status, issues) from one focused audit call. A quote that is not in the copy
-        is the auditor's own invention and is dropped."""
+        is the auditor's own invention and is dropped. The brand voice is checked in the
+        same call when the copy is ours and a guide is on file."""
+        guide = self._voice_guide()
         data = self._editorial_json(
-            self._AUDIT_COPY,
-            f"BRIEF:\n{request}\n\nMATERIAL:\n{sources[:30000]}\n\nCOPY:\n{text}",
+            self._AUDIT_COPY + (self._AUDIT_VOICE if guide else ""),
+            f"BRIEF:\n{request}\n\nMATERIAL:\n{sources[:30000]}\n\n"
+            + (f"VOICE GUIDE:\n{guide}\n\n" if guide else "") + f"COPY:\n{text}",
             max_tokens=6000)
         found = data.get("issues") if isinstance(data, dict) else None
         if not isinstance(found, list):
@@ -280,9 +311,9 @@ class QualityGateMixin:
         flagged = [s for s in flagged_sentences(text) if s in " ".join(text.split())][:10]
         if flagged:
             return (f"{score.source} reads this as {score.score}% AI{worst} (limit "
-                    f"{AI_MAXIMUM}%). Rewrite each sentence it flags - a different build, a "
-                    "specific detail from the material instead of a general statement, no "
-                    "list of three, no definition, no stock hook - without adding facts: "
+                    f"{AI_MAXIMUM}%). Rewrite each sentence it flags around a specific "
+                    "detail from the material instead of a general statement, without "
+                    "adding facts: "
                     + " | ".join(f'"{s[:160]}"' for s in flagged))
         return (f"{score.source} reads this as {score.score}% AI{worst} (limit {AI_MAXIMUM}%) - "
                 "rewrite the most generic, evenly phrased paragraphs in plainer, more "

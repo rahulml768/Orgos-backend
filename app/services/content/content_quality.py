@@ -33,15 +33,8 @@ AI_TARGET = 25           # AI-likeness at or below this meets the target
 AI_MAXIMUM = 30          # ceiling for the whole piece and for every scored section
 
 
-# Phrases that scream "an LLM wrote this".
-_AI_TELLS = [
-    "in conclusion", "in today's", "in the world of", "in the realm of",
-    "it's important to note", "it is important to note", "furthermore", "moreover",
-    "delve into", "navigating the", "a testament to", "tapestry", "leverage",
-    "seamless", "robust", "ever-evolving", "fast-paced world", "unlock the",
-    "elevate your", "when it comes to", "at the end of the day", "game-changer",
-    "cutting-edge", "in essence", "ultimately,", "that being said",
-]
+# No phrase list: every list missed the next stock line, and a writer steered by one
+# writes around it in the same voice (docs/content-quality-gate.md).
 # Genuine contractions only: "today's" and "the team's" are possessives, not voice.
 _CONTRACTION = re.compile(
     r"\b\w+['’](?:t|re|ll|ve|d|m)\b"
@@ -97,12 +90,9 @@ def ai_likeness(text: str) -> int:
     lengths = [len(re.findall(r"\b\w+\b", s)) for s in sents] or [len(words)]
     burst = statistics.pstdev(lengths) if len(lengths) > 1 else 0.0
     burst_score = max(0.0, min(100.0, (8.0 - burst) / 8.0 * 100))
-    low = text.lower()
-    hits = sum(low.count(p) for p in _AI_TELLS)
-    cliche_score = max(0.0, min(100.0, hits / (len(words) / 100.0) * 30))
     contr_per_sent = len(_CONTRACTION.findall(text)) / max(len(sents), 1)
     contr_score = max(0.0, min(100.0, (1.0 - min(contr_per_sent, 1.0)) * 55))
-    return int(round(0.45 * burst_score + 0.35 * cliche_score + 0.20 * contr_score))
+    return int(round(0.7 * burst_score + 0.3 * contr_score))
 
 
 # Craft signals: reported raw, as things to fix, never as a verdict. Thresholds come from
@@ -122,15 +112,11 @@ def craft_signals(text: str) -> dict:
         return {}
     lengths = [len(re.findall(r"\b\w+\b", s)) for s in sents]
     contr = len(_CONTRACTION.findall(text or "")) / n
-    low = (text or "").lower()
-    cliches = sorted({p for p in _AI_TELLS if p in low})
     out: dict = {
         "sentences": n,
         "contractions_per_sentence": round(contr, 2),
         "contractions_reads": ("robotic" if contr < _CONTR_ROBOTIC
                                else "natural" if contr >= _CONTR_NATURAL else "stiff"),
-        "cliche_hits": len(cliches),
-        "cliches": cliches[:8],
     }
     if n >= _BURST_MIN_SENTENCES:
         burst = statistics.pstdev(lengths)

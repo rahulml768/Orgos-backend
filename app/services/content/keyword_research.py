@@ -142,9 +142,8 @@ class Research:
         if self.secondary:
             lines.append("Secondary keywords: " + ", ".join(f"'{k}'" for k in self.secondary))
         lines.append("A keyword is written the way a sentence carries it: normal capitals, "
-                     "and a small word between its words where the sentence needs one "
-                     "('family dental care simi valley' is written 'family dental care in "
-                     "Simi Valley'). That still counts as the keyword.")
+                     "and a small linking word between its words where the sentence needs "
+                     "one. That still counts as the keyword.")
         if self.questions:
             # Never section headings: sections named after them opened with definitions,
             # and that post scored 82.4% on ZeroGPT.
@@ -189,11 +188,11 @@ _SYSTEM = (
     "answers, and keep the broad phrase as a secondary at most. When other articles are "
     "in the same request, the primary carries what THIS topic has that theirs do not "
     "(its own words, marked DISTINCT below), so no two share a primary.\n"
-    "- questions: 2 to 4 direct questions from GOOGLE SEARCHES this article answers ('what "
-    "does a family dentist do'). A direct question is never a keyword - it is answered "
-    "under a heading worded as the question. 'how to ...' phrases may be keywords.\n"
-    "Write every keyword the way it reads inside a sentence ('family dentist in Simi "
-    "Valley', not 'family dentist simi valley'), so the writer can use it word for word. "
+    "- questions: 2 to 4 direct questions from GOOGLE SEARCHES this article answers. A "
+    "direct question is never a keyword - it is answered under a heading worded as the "
+    "question. 'how to ...' phrases may be keywords.\n"
+    "Write every keyword the way it reads inside a sentence - normal capitals, with the "
+    "small linking words a sentence needs - so the writer can use it word for word. "
     "Never a competitor's name, never 'near me', 'reviews', 'photos', 'jobs', 'hours' or an "
     "address.\n"
     "Then the plan the writer follows:\n"

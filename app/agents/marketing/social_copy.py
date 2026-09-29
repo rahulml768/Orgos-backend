@@ -900,8 +900,8 @@ class SocialCopyMixin:
             resp = llm(
                 [{"role": "system", "content":
                     f"Rewrite each piece to read like {tone}. Keep the meaning, the offer and "
-                    "any real facts EXACTLY. Contractions, short sentences, no corporate voice, "
-                    "no 'I hope this email finds you well', no 'I wanted to reach out'. Do NOT "
+                    "any real facts EXACTLY. Plain words a person would actually write to "
+                    "this reader; no corporate voice and no set-piece opening line. Do NOT "
                     "invent names, numbers, companies or results.\n"
                     "Keep each piece about the same length, its line breaks, any links and "
                     "hashtags, and its language and script - a Hindi piece stays Hindi.\n"

@@ -231,7 +231,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             tool(
                 "brand_voice_report",
                 "Full brand-voice scorecard for a piece: deterministic dictionary compliance and "
-                "measured craft signals (AI-likeness, passive voice, readability, cliches) anchor "
+                "measured craft signals (AI-likeness, passive voice, readability) anchor "
                 "it, then voice dimensions (professionalism, confidence, alignment) are judged "
                 "against the stored voice guide. Ends with a 'needs improvement' list. The measured "
                 "parts are facts; the voice scores are judgement, and it says which is which.",
@@ -567,7 +567,6 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             "passive_per_sentence": round(passive / sentences, 2),
             "readability_reads": craft.get("burstiness_reads"),
             "contractions_reads": craft.get("contractions_reads"),
-            "cliche_hits": craft.get("cliche_hits"),
         }
         judged = {k: data.get(k) for k in ("professionalism", "confidence", "innovation", "brand_alignment")}
 
@@ -576,8 +575,6 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             needs.append(f"Fix '{v['found']}' -> {v.get('should_be') or v.get('use_instead')}")
         if passive / sentences > 0.4:
             needs.append(f"Too many passive sentences ({passive}) - make them active.")
-        if craft.get("cliche_hits"):
-            needs.append(f"Cut {craft['cliche_hits']} filler/cliche phrase(s): {', '.join(craft.get('cliches', [])[:4])}.")
         if data.get("generic_intro"):
             needs.append("Opening reads generic - lead with something only we would say.")
         if verified and ai_score > 60:
@@ -597,7 +594,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             {"success": True, "channel": channel, "measured": measured, "judged": judged,
              "dictionary_violations": violations, "needs_improvement": needs, "notes": data.get("notes"),
              "instruction": "Present the scorecard. Be explicit that MEASURED rows (compliance, "
-                            "AI-likeness, passive count, cliches) are counted facts, and JUDGED rows "
+                            "AI-likeness, passive count) are counted facts, and JUDGED rows "
                             "(professionalism, confidence, alignment) are voice judgement against the "
                             "guide - never blur the two. Close with the 'needs improvement' list."},
             {"type": "brand_voice_report", "channel": channel, "violations": len(violations), "agent": self.ROLE},
