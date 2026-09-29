@@ -103,7 +103,6 @@ promotional mail (an NGO appeal, a HirisTech sign-up email).
 
 - mail sent through a mailing tool (`List-Unsubscribe`, `List-Id`, `X-Campaign-Id`,
   `Precedence`);
-- mail sent to more than 5 people;
 - calendar responses and automatic replies.
 
 A promise is recorded only if all of these hold:
@@ -115,30 +114,39 @@ A promise is recorded only if all of these hold:
 
 A real promise followed by "let me know if you need anything" is still a promise.
 
-**Inbox mail (proactive work).** Surfacing and preparing are different questions. The
-judge still surfaces anything worth seeing. But before a surfaced message is queued for
-preparation, `mail_work_gate.worth_preparing` asks whether it is work:
+**Inbox mail (proactive work and reply drafts): decided from content, learned from the
+mailbox.** Headers, Gmail tabs and sender domains decide nothing on their own, because a
+platform sends a real person's message and its own blasts from the same address. On the
+founder's own mailbox, every hirist.tech mail in two months was a template, including
+"Hi Rahul, Opportunity at WITS Innovation Lab looks like a strong fit". That exact message
+arrived about ten times with different subjects. Gmail tabs were off, so there was no
+Promotions label to rely on.
 
-1. Gmail's Promotions, Social, Forums and Spam tabs are refused without a model call.
-2. For everything else, one small call returns a category. Only these are queued:
-   - `person_waiting`: someone wrote personally and is waiting;
-   - `service_alert`: the founder's own systems, security or money;
-   - `obligation`: a real deadline.
+`mail_work_gate.classify` asks one small model call, given:
 
-   Marketing, newsletters, appeals, welcome / sign-in / verification mail, receipts and
-   social notifications are recorded as `ignored`, with the reason. They are never asked
-   about again and never use the daily budget. An unreadable answer is not work. A
-   failed call leaves the message unqueued, to be asked again next tick. At most 6 new
-   messages are checked per tick.
-3. Alex's prompt carries the same rule as a second line of defence.
+- the message itself: sender, Reply-To, subject, body;
+- labels and bulk headers, passed as hints only;
+- `sender_history`, learned from this workspace's mailbox:
+  - how many messages this sender sent in the last 60 days;
+  - how many of them are near-identical to this one (the same template);
+  - whether the founder has ever written to this address.
 
-The inbox reply drafter also refuses mass mail (`mass_mail_reason`): Gmail's bulk tabs, or
-mailing-tool headers.
+It returns a category:
 
-**Relayed comments are exempt.** A message with a separate `Reply-To` is exempt from both
-the structural gate and the reply drafter's mass-mail check. It is how a project tool
-relays one person's comment: sent through bulk infrastructure, but a person is still
-waiting.
+| Category | What happens |
+| --- | --- |
+| `person_waiting`: a named person wrote directly | Work, and eligible for an email reply draft |
+| `platform_message`: a named person wrote through a job site, marketplace or tool | Work, but the prepared reply is to post on the platform, never an email (the notice address reads nothing) |
+| `service_alert`, `obligation` | Work |
+| marketing, newsletter, account notice, receipt, social, other | Not work: recorded `ignored` with the reason, never re-asked, no budget used |
+
+An unreadable answer is not work. A failed call leaves the message for the next pass.
+At most 6 new messages are checked per tick, and jobs queued before the gate are checked
+once before research.
+
+The inbox reply drafter uses the same classifier and drafts an email only for
+`person_waiting`. Forwarded mail is never second-guessed, because forwarding it was the
+founder asking for an answer.
 
 ## Guards
 

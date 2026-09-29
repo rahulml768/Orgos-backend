@@ -94,7 +94,7 @@ def env(monkeypatch):
     monkeypatch.setattr(svc, "_mailbox_enabled", lambda *_: True)
     # A person wrote and is waiting: the gate lets it through. Its refusals are tested
     # in test_mail_work_gate.py.
-    monkeypatch.setattr(svc, "_worth_preparing", lambda *_: (True, "person waiting"))
+    monkeypatch.setattr(svc, "_worth_preparing", lambda *_: (True, "person waiting", "person_waiting"))
     source = {"kind": "inbox", "key": "inbox:source", "id": "email-1",
               "title": "RLS warning", "content": "Provider reports missing RLS"}
     monkeypatch.setattr(svc, "_sources", lambda *_: [source])

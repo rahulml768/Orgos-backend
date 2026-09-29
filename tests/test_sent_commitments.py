@@ -333,7 +333,6 @@ def test_a_promise_followed_by_let_me_know_is_still_a_promise():
 
 @pytest.mark.parametrize("change,reason", [
     ({"raw": {"signals": {"bulk": ["list-unsubscribe"]}}}, "mailing tool"),
-    ({"raw": {"signals": {"to_count": 40}}}, "40 people"),
     ({"subject": "Accepted: Weekly sync @ Tue"}, "calendar"),
     ({"subject": "Automatic reply: Re: pricing"}, "automatic reply"),
 ])
@@ -349,3 +348,14 @@ def test_broadcasts_and_automatic_mail_are_never_read_for_promises(env, monkeypa
     assert reader.run("co-a")["read"] == 1
     assert db.tables["commitments"] == []
     assert promises.not_a_conversation(SENT) is None
+
+
+def test_a_group_email_is_read_and_the_model_is_told_how_many_it_went_to(env, monkeypatch):
+    reader, db = env
+    row = db.tables["inbound_emails"][0]
+    row["raw"] = {**row["raw"], "signals": {"to_count": 12}}
+    assert promises.not_a_conversation(row) is None      # a promise to a group is still one
+    prompts = []
+    answer(monkeypatch, {"promises": [], "settled": []}, prompts)
+    reader.run("co-a")
+    assert "sent to how many people: 12" in prompts[0]

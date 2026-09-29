@@ -43,7 +43,10 @@ announcements, webinar invitations from organisations, fundraising or NGO appeal
 sales pitches, welcome / sign-up / sign-in / verification / password mail, receipts and
 social notifications. Return no_work for all of them. Never draft a reply to mass mail or
 to an automated or no-reply sender. A reply draft is useful ONLY when a specific person
-wrote to the founder personally and is waiting on their answer.
+wrote to the founder personally and is waiting on their answer. When source.mail_category
+is platform_message, that person wrote through a platform (a job site, a marketplace): the
+sender address is the platform's notice address and reads nothing, so prepare the reply for
+the founder to post on the platform, naming the platform and the person - never an email.
 
 Examples of useful work: a service/security alert -> a remediation proposal with
 verification and rollback steps; a deployment error -> a diagnosis and proposed patch;
@@ -117,10 +120,11 @@ class ProactiveWorkService:
                 if (job["source_kind"] == "inbox" and job["status"] != "delivering"
                         and not (job.get("source") or {}).get("gated")):
                     # Queued before the gate existed: asked now, once, before any research.
-                    worth, why = self._worth_preparing(job["source"])
+                    worth, why, category = self._worth_preparing(job["source"], company_id)
                     if not worth:
                         self._finish(job, {"status": "ignored", "reason": f"Not work: {why}"[:1000]})
                         break
+                    job = {**job, "source": {**job["source"], "mail_category": category}}
                 if job["source_kind"] == "commitment" and job["status"] != "delivering":
                     # Checked at execution, not discovery: consent can be withdrawn and a
                     # promise closed (delivered, or dropped by the founder) while queued.
@@ -189,19 +193,21 @@ class ProactiveWorkService:
                     continue
                 gated += 1
                 try:
-                    worth, why = self._worth_preparing(source)
+                    worth, why, category = self._worth_preparing(source, company_id)
                 except Exception:
                     continue            # unchecked is not queued; asked again next tick
                 if not worth:
                     row.update({"status": "ignored", "reason": f"Not work: {why}"[:1000]})
-                row["source"] = {**source, "gated": True}
+                # The category travels with the job: it decides the shape of the work
+                # (a platform message gets a reply to post there, not an email).
+                row["source"] = {**source, "gated": True, "mail_category": category}
             supabase.table("proactive_work").upsert(
                 row, on_conflict="company_id,source_key", ignore_duplicates=True).execute()
 
     @staticmethod
-    def _worth_preparing(source: dict) -> tuple[bool, str]:
+    def _worth_preparing(source: dict, company_id: str | None = None) -> tuple[bool, str, str]:
         from app.services.inbox.mail_work_gate import worth_preparing
-        return worth_preparing(source)
+        return worth_preparing(source, company_id=company_id)
 
     @staticmethod
     def _finish(job: dict, values: dict) -> bool:

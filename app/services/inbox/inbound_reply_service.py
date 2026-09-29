@@ -47,33 +47,6 @@ APPROVAL_TYPE = "inbound_reply"
 SWEEP_LIMIT = 10
 
 
-#: Headers only a mailing tool puts on mail; Gmail's own bulk tabs.
-_MASS_HEADERS = frozenset({"list-unsubscribe", "list-id", "x-campaign-id", "precedence"})
-_MASS_LABELS = frozenset({"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS", "SPAM"})
-
-
-def mass_mail_reason(row: dict) -> str | None:
-    """Why this message is a broadcast, from its own headers or Gmail's filing, or None.
-
-    Forwarded mail carries neither, so it is never refused here - a founder forwarding
-    something asked for an answer to it. Nor is mail with a separate Reply-To: that is a
-    project tool relaying one person's comment (see `recipient`), sent through the same
-    bulk infrastructure as a newsletter and still somebody waiting on an answer.
-    """
-    if (row.get("reply_to") or "").strip():
-        return None
-    raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
-    labels = {str(label).upper() for label in raw.get("labelIds") or []}
-    hit = sorted(labels & _MASS_LABELS)
-    if hit:
-        return f"Gmail filed it under {hit[0].replace('CATEGORY_', '').title()}"
-    signals = raw.get("signals") if isinstance(raw.get("signals"), dict) else {}
-    headers = sorted({str(h).lower() for h in signals.get("bulk") or []} & _MASS_HEADERS)
-    if headers:
-        return f"sent through a mailing tool ({headers[0]})"
-    return None
-
-
 def recipient(row: dict) -> str:
     """The address this reply is actually sent to.
 
@@ -214,7 +187,7 @@ class InboundReplyService:
         """
         email_id = row.get("id")
 
-        why_not = self._not_for_drafting(row)
+        why_not = self._not_for_drafting(row) or self._not_a_direct_email(row)
         if why_not:
             log.info(f"inbound reply: skipping {email_id} - {why_not}")
             return self._save(email_id, {"draft_status": "skipped", "draft_error": why_not})
@@ -355,11 +328,36 @@ class InboundReplyService:
                     "waiting on the founder")
         if not recipient(row):
             return "no address to reply to"
-        mass = mass_mail_reason(row)
-        if mass:
-            # Nobody is waiting on an answer to a broadcast, however it was worded.
-            return f"mass mail ({mass}) - there is nobody to answer"
         return None
+
+    @staticmethod
+    def _not_a_direct_email(row: dict) -> str | None:
+        """Why an email reply is wrong for this mailbox message, or None.
+
+        Decided from its content by the same classifier proactive work uses, never from
+        headers alone: a job site sends a recruiter's real message and its own blast from
+        one address. Only a person writing directly is answered by email. A person writing
+        through a platform is answered on the platform - its notice address reads nothing.
+        Forwarded mail is not asked: forwarding it WAS the founder asking for an answer.
+        A failed call raises, so the row is left for the next sweep.
+        """
+        if (row.get("source") or "") != "inbox":
+            return None
+        from app.core.email_text import body_of
+        from app.services.inbox.mail_work_gate import EMAIL_REPLY, classify, describe
+        raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+        signals = raw.get("signals") if isinstance(raw.get("signals"), dict) else {}
+        category, why = classify({
+            "sender": row.get("original_from"), "reply_to": row.get("reply_to"),
+            "title": row.get("subject"), "content": body_of(raw),
+            "labels": raw.get("labelIds") or [], "bulk": signals.get("bulk") or [],
+            "to_count": signals.get("to_count"), "id": row.get("id")},
+            company_id=row.get("company_id"))
+        if category in EMAIL_REPLY:
+            return None
+        if category == "platform_message":
+            return f"answer it on the platform, not by email ({describe(category, why)})"
+        return f"nobody is waiting on an email reply ({describe(category, why)})"
 
     # ── The one model call ─────────────────────────────────────────────────────
 
