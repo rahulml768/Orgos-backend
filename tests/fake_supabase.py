@@ -26,6 +26,10 @@ class Query:
         self.filters.append(lambda r: _field(r, key) == value)
         return self
 
+    def neq(self, key, value):
+        self.filters.append(lambda r: _field(r, key) != value)
+        return self
+
     def in_(self, key, values):
         self.filters.append(lambda r: _field(r, key) in values)
         return self

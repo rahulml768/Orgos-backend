@@ -345,6 +345,13 @@ class InboundReplyService:
             return None
         from app.core.email_text import body_of
         from app.services.inbox.mail_work_gate import EMAIL_REPLY, classify, describe
+        if row.get("mail_category"):
+            # Already decided by MailClassifier: one verdict for every reader.
+            category, why = row["mail_category"], str(row.get("mail_category_why") or "")
+            return (None if category in EMAIL_REPLY else
+                    f"answer it on the platform, not by email ({describe(category, why)})"
+                    if category == "platform_message" else
+                    f"nobody is waiting on an email reply ({describe(category, why)})")
         raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
         signals = raw.get("signals") if isinstance(raw.get("signals"), dict) else {}
         category, why = classify({

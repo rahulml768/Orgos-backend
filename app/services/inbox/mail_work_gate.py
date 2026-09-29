@@ -172,3 +172,113 @@ def worth_preparing(source: dict, *, company_id: str | None = None) -> tuple[boo
     """(is_work, why, category) for one inbox message Alex might prepare something for."""
     category, why = classify(source, company_id=company_id)
     return category in WORK, describe(category, why), category
+
+
+#: Categories that are somebody waiting on the owner - the only ones the waiting-on-a-reply
+#: list shows. A platform message is answered on the platform, but it is still a person.
+PERSON = frozenset({"person_waiting", "platform_message"})
+
+
+class MailClassifier:
+    """Decides each received message's category once, and stores it on the row.
+
+    Everything that acts on mail reads the stored verdict: the waiting-on-a-reply list, the
+    reply-address question, the reply drafter. One decision, so a job alert cannot pass the
+    looser of four checks.
+
+    Runs after the judge, over mail the judge surfaced or the ingest read as
+    correspondence, newest first, a bounded number per workspace per tick. A failed call
+    leaves the row unclassified for the next tick.
+    """
+
+    PER_TICK = 15
+    LOOKBACK_DAYS = 90
+
+    def sweep(self) -> dict:
+        from datetime import datetime, timedelta, timezone
+        from app.db.client import supabase
+        since = (datetime.now(timezone.utc) - timedelta(days=self.LOOKBACK_DAYS)).isoformat()
+        rows: dict[str, dict] = {}
+        try:
+            for column, value in (("attention", "surface"), ("is_correspondence", True)):
+                for row in (supabase.table("inbound_emails").select("*")
+                            .eq("source", "inbox").is_("mail_classified_at", "null")
+                            .eq(column, value).gte("received_at", since)
+                            .order("received_at", desc=True).limit(200).execute().data or []):
+                    rows[row["id"]] = row
+        except Exception as e:
+            # Almost always migration 123 not applied: nothing to classify into.
+            log.debug(f"mail classifier: nothing to read ({e})")
+            return {"classified": 0, "failed": 0}
+        per_company: dict[str, int] = {}
+        counts = {"classified": 0, "failed": 0, "not_people": 0}
+        for row in sorted(rows.values(), key=lambda r: str(r.get("received_at") or ""),
+                          reverse=True):
+            cid = str(row.get("company_id") or "")
+            if per_company.get(cid, 0) >= self.PER_TICK:
+                continue
+            per_company[cid] = per_company.get(cid, 0) + 1
+            try:
+                category = self.classify_row(row)
+            except Exception:
+                counts["failed"] += 1
+                continue
+            counts["classified"] += 1
+            if category not in PERSON:
+                counts["not_people"] += 1
+        if counts["classified"]:
+            log.info(f"mail classifier: {counts}")
+        return counts
+
+    def classify_row(self, row: dict) -> str:
+        """Classify one stored message, save the verdict, and undo what it no longer needs."""
+        from datetime import datetime, timezone
+        from app.core.email_text import body_of
+        from app.db.client import supabase
+        raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+        signals = raw.get("signals") if isinstance(raw.get("signals"), dict) else {}
+        category, why = classify({
+            "id": row.get("id"), "sender": row.get("original_from"),
+            "reply_to": row.get("reply_to"), "title": row.get("subject"),
+            "content": body_of(raw), "labels": raw.get("labelIds") or [],
+            "bulk": signals.get("bulk") or [], "to_count": signals.get("to_count")},
+            company_id=row.get("company_id"))
+        fields = {"mail_category": category, "mail_category_why": why[:500] or None,
+                  "mail_classified_at": datetime.now(timezone.utc).isoformat()}
+        if category != "person_waiting" and row.get("identity_status") in (None, "ask"):
+            # Nobody to email back, so no reply address to settle and no draft to write.
+            fields.update({"identity_status": "n/a",
+                           "draft_status": row.get("draft_status") or "skipped",
+                           "draft_error": row.get("draft_error") or
+                           f"not a person writing directly ({describe(category, why)})"[:500]})
+        supabase.table("inbound_emails").update(fields).eq("id", row["id"]).execute()
+        if row.get("identity_status") == "ask" and category != "person_waiting":
+            self._close_address_question(row, describe(category, why))
+        return category
+
+    @staticmethod
+    def _close_address_question(row: dict, why: str) -> None:
+        """Close "which address should I reply from?" when no one there needs a reply.
+
+        The question is about an address, not a message, so it stays open while any other
+        message to that address may still need an answer.
+        """
+        from app.db.client import supabase
+        from app.repositories.open_question_repository import OpenQuestionRepository
+        from app.services.inbox.reply_identity_service import SUBJECT_KIND, question_subject_id
+        address = (row.get("original_to") or "").strip().lower()
+        if not address:
+            return
+        others = (supabase.table("inbound_emails").select("id,mail_category")
+                  .eq("company_id", row["company_id"]).eq("identity_status", "ask")
+                  .eq("original_to", address).execute().data or [])
+        if any(o["id"] != row["id"] and o.get("mail_category") in (None, "person_waiting")
+               for o in others):
+            return
+        repo = OpenQuestionRepository()
+        for q in (supabase.table("open_questions").select("id")
+                  .eq("company_id", row["company_id"]).eq("subject_kind", SUBJECT_KIND)
+                  .eq("subject_id", question_subject_id(address))
+                  .is_("answered_at", "null").execute().data or []):
+            repo.answer(q["id"], row["company_id"],
+                        f"Closed by Alex: no one at {address} is waiting on an email ({why}).")

@@ -148,6 +148,29 @@ The inbox reply drafter uses the same classifier and drafts an email only for
 `person_waiting`. Forwarded mail is never second-guessed, because forwarding it was the
 founder asking for an answer.
 
+## One verdict per message (migration 123)
+
+The "Waiting on a reply" list showed a crowdfunding appeal, F6S and LinkedIn post notices,
+a hackathon mailer and a hirist job alert. Alex had also asked which address to reply
+from for a GitHub notification. Each reader of the mailbox asked its own question, and
+junk passed whichever check was looser.
+
+`MailClassifier` (heartbeat step "mail classifier", right after the judge) classifies each
+inbox message once. It covers mail the judge surfaced or the ingest read as
+correspondence, from the last 90 days, newest first, 15 per workspace per tick. The
+verdict is stored in `inbound_emails.mail_category` / `mail_category_why`.
+
+Every consumer reads that stored verdict:
+
+| Reader | Behaviour |
+| --- | --- |
+| Waiting on a reply | Shows mailbox mail only when it is `person_waiting` or `platform_message`. Unclassified mail waits for its verdict; forwarded mail is unaffected. |
+| Reply address question | Waits for the verdict. A non-person message is marked `n/a` and never asked about. An open question is closed with a note once no message to that address could still need a reply. |
+| Reply drafter | Uses the stored verdict, and only calls the model if there is none. |
+| Proactive work | Uses the stored verdict, and only calls the model if there is none. |
+
+Without migration 123, every reader behaves as before.
+
 ## Guards
 
 - **Quote must match.** A promise is recorded only if its quote appears verbatim, ignoring

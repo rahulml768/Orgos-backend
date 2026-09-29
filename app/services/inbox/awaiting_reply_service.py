@@ -42,15 +42,22 @@ class AwaitingReplyService:
         if not contacts:
             return []
 
-        try:
-            rows = (self._db.table("inbound_emails")
-                    .select("thread_id,from_name,subject,received_at,sent_at,reply_to,"
-                            "original_from,original_to,attention,is_correspondence,"
-                            "draft_status,draft_unknowns")
-                    .eq("company_id", company_id).neq("attention", "drop")
-                    .order("received_at", desc=True).limit(600).execute().data or [])
-        except Exception as e:
-            log.warning(f"awaiting-reply: could not read mail: {e}")
+        columns = ("thread_id,from_name,subject,received_at,sent_at,reply_to,"
+                   "original_from,original_to,attention,is_correspondence,"
+                   "draft_status,draft_unknowns")
+        rows = None
+        # With the category (migration 123) first; without it, as before, so a database
+        # that has not run it keeps its list rather than losing it.
+        for select in (columns + ",source,mail_category", columns):
+            try:
+                rows = (self._db.table("inbound_emails").select(select)
+                        .eq("company_id", company_id).neq("attention", "drop")
+                        .order("received_at", desc=True).limit(600).execute().data or [])
+                break
+            except Exception as e:
+                log.debug(f"awaiting-reply: read with [{select[-30:]}] failed: {e}")
+        if rows is None:
+            log.warning("awaiting-reply: could not read mail")
             return []
 
         now = datetime.now(timezone.utc)
@@ -76,6 +83,15 @@ class AwaitingReplyService:
             # unknown as correspondence is how an unread backlog arrives as false alarms.
             if msg.get("is_correspondence") is not True:
                 continue
+            # WHAT THE MESSAGE IS, decided once by MailClassifier. A job alert, a
+            # fundraising appeal or "new post on the SkyDeck page" can read like
+            # correspondence and come from someone with a card; only a person writing to
+            # the owner is waiting on them. Unclassified mailbox mail waits for its
+            # verdict rather than showing up as a false alarm.
+            if "mail_category" in msg and (msg.get("source") or "") == "inbox":
+                from app.services.inbox.mail_work_gate import PERSON
+                if msg.get("mail_category") not in PERSON:
+                    continue
             who = (msg.get("reply_to") or msg.get("original_from") or "").strip().lower()
             if who not in contacts:
                 continue

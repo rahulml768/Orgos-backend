@@ -93,6 +93,16 @@ class ReplyIdentityService:
         company_id = row.get("company_id")
         wanted = (row.get("original_to") or "").strip().lower()
 
+        # Mailbox mail is asked about only once MailClassifier has said a person wrote it
+        # directly. Asking "which address should I reply from?" about a GitHub or job-site
+        # notification is a question with no right answer. Left unresolved (not saved)
+        # until the verdict exists; the classifier settles the rest itself.
+        if (row.get("source") or "") == "inbox" and "mail_category" in row:
+            if row.get("mail_category") is None:
+                return {"identity_status": None, "waiting": "not classified yet"}
+            if row.get("mail_category") != "person_waiting":
+                return self._save(email_id, {"identity_status": "n/a"})
+
         # Nothing to reply to, or nowhere to reply from. Both are 'n/a' rather than a
         # question: an fyi nobody is answering needs no address, and an email that was
         # never a forward has no customer mailbox to match.

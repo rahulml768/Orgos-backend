@@ -206,7 +206,12 @@ class ProactiveWorkService:
 
     @staticmethod
     def _worth_preparing(source: dict, company_id: str | None = None) -> tuple[bool, str, str]:
-        from app.services.inbox.mail_work_gate import worth_preparing
+        from app.services.inbox.mail_work_gate import WORK, describe, worth_preparing
+        category = source.get("mail_category")
+        if category:
+            # Decided already, by the same classifier: not asked twice.
+            return (category in WORK,
+                    describe(category, str(source.get("mail_category_why") or "")), category)
         return worth_preparing(source, company_id=company_id)
 
     @staticmethod
@@ -226,8 +231,7 @@ class ProactiveWorkService:
         if self._mailbox_enabled(company_id):
             cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
             rows = (supabase.table("inbound_emails")
-                    .select("id,subject,original_from,reply_to,attention_reason,received_at,"
-                            "thread_id,raw")
+                    .select("*")
                     .eq("company_id", company_id).eq("source", "inbox")
                     .eq("attention", "surface").gte("received_at", cutoff)
                     .order("received_at", desc=True).limit(30).execute().data or [])
@@ -250,7 +254,10 @@ class ProactiveWorkService:
                                 "labels": list(raw.get("labelIds") or []),
                                 "bulk": list(signals.get("bulk") or []),
                                 "to_count": signals.get("to_count"),
-                                "reply_to": row.get("reply_to")})
+                                "reply_to": row.get("reply_to"),
+                                # MailClassifier's verdict, when it has one (migration 123).
+                                "mail_category": row.get("mail_category"),
+                                "mail_category_why": row.get("mail_category_why")})
         # The founder's own promises, read from sent mail under their own consent.
         if self._promises_enabled(company_id):
             sources.extend(self._promise_sources(company_id))

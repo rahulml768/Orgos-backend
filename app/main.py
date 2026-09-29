@@ -163,6 +163,8 @@ async def _heartbeat_loop():
                             "InboxFilter")
     inbox_judge = _service("inbox judge", "app.services.inbox.inbox_judge_service",
                            "InboxJudge")
+    mail_classifier = _service("mail classifier", "app.services.inbox.mail_work_gate",
+                               "MailClassifier")
     sent_promises = _service("sent promises", "app.services.inbox.sent_commitment_service",
                              "SentCommitmentReader")
     proactive_work = _service("proactive work", "app.services.company.proactive_work_service",
@@ -343,6 +345,13 @@ async def _heartbeat_loop():
                                  timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if any(judged.values()):
                 log.info(f"Inbox judge: {judged}")
+
+            # What each surfaced message IS - a person, a platform notice, a job alert -
+            # decided once, before anything that replies, asks or lists acts on it.
+            classified = await _step("mail classifier", mail_classifier, "sweep",
+                                     timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if classified.get("classified"):
+                log.info(f"Mail classifier: {classified}")
 
             # ── Scheduling: answers to the question WE asked ────────────────
             # Before generic inbox triage/reply, because an offered-time response already
