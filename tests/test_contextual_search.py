@@ -33,10 +33,14 @@ def test_enrich_recency_soon(acme_profile):
     assert r == "month"
 
 
-def test_enrich_recency_from_profile_window(acme_profile):
-    # no recency hint in query → falls back to profile max_age_days (30 → month)
-    _, r = cs.enrich("content strategy", acme_profile)
-    assert r == "month"
+def test_enrich_recency_only_for_time_sensitive_queries(acme_profile):
+    # A plain lookup searches the whole web: forcing the profile's freshness window on
+    # every query turned "what does <competitor> do" into last month's news and dropped
+    # the competitor's own site (see ContextualSearch.enrich).
+    assert cs.enrich("content strategy", acme_profile)[1] is None
+    # Asked for what is recent, the profile's window applies (30 days -> month).
+    assert cs.enrich("latest content strategy trends", acme_profile)[1] == "month"
+    assert cs.enrich("what launched this week", acme_profile)[1] == "week"
 
 
 # ── alignment_score ──

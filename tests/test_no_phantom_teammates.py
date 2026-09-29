@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from app.agents.ceo import agent as ceo_agent
+from app.agents.ceo import prompt as ceo_prompt
 from app.agents.ceo.agent import build_system_prompt
 
 ROSTER = frozenset({"Reese", "Blake", "Quinn", "Jordan", "Sage"})
@@ -24,7 +24,7 @@ STAFF = [{"name": "Blake", "role": "content_writer",
 
 
 def _prompt(employees):
-    with patch.object(ceo_agent, "_template_roster_names", return_value=ROSTER):
+    with patch.object(ceo_prompt, "_template_roster_names", return_value=ROSTER):
         return build_system_prompt(COMPANY, [], [], all_employees=employees)
 
 
@@ -56,5 +56,5 @@ def test_names_are_kept_for_a_company_that_actually_has_the_team():
 def test_an_unreadable_template_table_does_not_break_the_prompt():
     """The strip is a safety net, not a dependency - if templates cannot be read the
     prompt must still build."""
-    with patch.object(ceo_agent, "_template_roster_names", return_value=frozenset()):
+    with patch.object(ceo_prompt, "_template_roster_names", return_value=frozenset()):
         assert build_system_prompt(COMPANY, [], [], all_employees=[])
