@@ -38,6 +38,13 @@ or project it belongs to and whether it has already been handled. A shared mailb
 can contain unrelated companies: if relevance to THIS workspace cannot be established,
 return no_work. Do not manufacture a reason to act. Do not duplicate an existing solution.
 
+NOT WORK, whatever it says: marketing and promotions, newsletters, product or event
+announcements, webinar invitations from organisations, fundraising or NGO appeals, cold
+sales pitches, welcome / sign-up / sign-in / verification / password mail, receipts and
+social notifications. Return no_work for all of them. Never draft a reply to mass mail or
+to an automated or no-reply sender. A reply draft is useful ONLY when a specific person
+wrote to the founder personally and is waiting on their answer.
+
 Examples of useful work: a service/security alert -> a remediation proposal with
 verification and rollback steps; a deployment error -> a diagnosis and proposed patch;
 a customer request -> a substantive reply draft grounded in the thread; an upcoming
@@ -94,11 +101,7 @@ class ProactiveWorkService:
         company = company or CompanyRepository().get_by_id(company_id)
         if not company:
             return {"skipped": True}
-        for source in self._sources(company_id):
-            supabase.table("proactive_work").upsert({
-                "company_id": company_id, "source_key": source["key"],
-                "source_kind": source["kind"], "source": source,
-            }, on_conflict="company_id,source_key", ignore_duplicates=True).execute()
+        self._enqueue(company_id, self._sources(company_id))
 
         counts = {"prepared": 0, "delivered": 0, "failed": 0}
         # One research and its delivery per tick; queued work continues next tick.
@@ -151,6 +154,47 @@ class ProactiveWorkService:
                 break
         return counts
 
+    #: New inbox messages checked for work per tick. Each is one small model call; the
+    #: rest are checked on the next tick, because an unchecked source is not queued.
+    GATE_PER_TICK = 6
+
+    def _enqueue(self, company_id: str, sources: list[dict]) -> None:
+        """Queue each source once. Inbox mail is asked first whether it is work at all.
+
+        Mail that is not work is recorded as `ignored`, with the reason, rather than left
+        out: it is then never asked about again, never uses the day's research budget,
+        and the founder can see why nothing was prepared for it.
+        """
+        keys = [s["key"] for s in sources]
+        known = set()
+        if keys:
+            known = {r["source_key"] for r in (
+                supabase.table("proactive_work").select("source_key")
+                .eq("company_id", company_id).in_("source_key", keys).execute().data or [])}
+        gated = 0
+        for source in sources:
+            if source["key"] in known:
+                continue
+            row = {"company_id": company_id, "source_key": source["key"],
+                   "source_kind": source["kind"], "source": source}
+            if source["kind"] == "inbox":
+                if gated >= self.GATE_PER_TICK:
+                    continue
+                gated += 1
+                try:
+                    worth, why = self._worth_preparing(source)
+                except Exception:
+                    continue            # unchecked is not queued; asked again next tick
+                if not worth:
+                    row.update({"status": "ignored", "reason": f"Not work: {why}"[:1000]})
+            supabase.table("proactive_work").upsert(
+                row, on_conflict="company_id,source_key", ignore_duplicates=True).execute()
+
+    @staticmethod
+    def _worth_preparing(source: dict) -> tuple[bool, str]:
+        from app.services.inbox.mail_work_gate import worth_preparing
+        return worth_preparing(source)
+
     @staticmethod
     def _finish(job: dict, values: dict) -> bool:
         result = (supabase.table("proactive_work")
@@ -168,7 +212,8 @@ class ProactiveWorkService:
         if self._mailbox_enabled(company_id):
             cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
             rows = (supabase.table("inbound_emails")
-                    .select("id,subject,original_from,attention_reason,received_at,thread_id,raw")
+                    .select("id,subject,original_from,reply_to,attention_reason,received_at,"
+                            "thread_id,raw")
                     .eq("company_id", company_id).eq("source", "inbox")
                     .eq("attention", "surface").gte("received_at", cutoff)
                     .order("received_at", desc=True).limit(30).execute().data or [])
@@ -180,11 +225,18 @@ class ProactiveWorkService:
                 fingerprint = hashlib.sha256(json.dumps([
                     row.get("original_from"), row.get("subject"), body,
                 ], ensure_ascii=False).encode()).hexdigest()
+                raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+                signals = raw.get("signals") if isinstance(raw.get("signals"), dict) else {}
                 sources.append({"kind": "inbox", "key": f"inbox:{fingerprint}",
                                 "id": row["id"], "title": row.get("subject") or "Mailbox issue",
                                 "sender": row.get("original_from"), "date": row.get("received_at"),
                                 "thread_id": row.get("thread_id"),
-                                "reason": row.get("attention_reason"), "content": body})
+                                "reason": row.get("attention_reason"), "content": body,
+                                # What the gate reads before any work is queued.
+                                "labels": list(raw.get("labelIds") or []),
+                                "bulk": list(signals.get("bulk") or []),
+                                "to_count": signals.get("to_count"),
+                                "reply_to": row.get("reply_to")})
         # The founder's own promises, read from sent mail under their own consent.
         if self._promises_enabled(company_id):
             sources.extend(self._promise_sources(company_id))

@@ -57,6 +57,11 @@ _SYSTEM = (
     "me posted'), something already done in this same email ('attached is', 'here's the "
     "link'), something the RECIPIENT will do, a question, or a vague intention with no act "
     "('we should catch up sometime').\n\n"
+    "ALSO NOT A PROMISE: an offer or a conditional ('happy to share the deck', 'if you "
+    "want I can send it', 'let me know and I'll…', 'feel free to…', 'I can help with…'), "
+    "a promise with no thing in it ('will check and revert', 'will get back to you' with "
+    "nothing named), something said in a signature, disclaimer or template, and anything "
+    "in text the owner is forwarding or quoting. When in doubt it is not a promise.\n\n"
     "For each promise return:\n"
     "  what   - the act, as a short imperative the owner would put on their own list, naming "
     "the concrete thing (\"Send Rohan the Q3 pricing comparison\"). Never add detail the "
@@ -67,7 +72,9 @@ _SYSTEM = (
     "null when no time was given - never invent one.\n"
     "  kind   - 'deliverable' (a document, analysis, file, proposal, numbers), 'reply' (an "
     "answer or information to come back with), 'meeting' (set up a call/meeting), 'intro' "
-    "(introduce someone), or 'other'.\n\n"
+    "(introduce someone), or 'other'.\n"
+    "  certainty - 'definite' only when the owner plainly committed to doing it; otherwise "
+    "'maybe'. Only definite promises are kept.\n\n"
     "Also return settled: the numbers of any listed OPEN PROMISES that this email "
     "actually DELIVERS now (the thing is attached, sent, answered or booked in it). "
     "Mentioning it, apologising for a delay or repeating the promise does not settle it. "
@@ -75,8 +82,59 @@ _SYSTEM = (
     "Most sent emails contain no promise. An empty list is the right answer then; a wrong "
     "promise costs the owner time and trust.\n\n"
     'Return ONLY JSON: {"promises": [{"what": str, "quote": str, "due": str|null, '
-    '"kind": str}], "settled": [int]}'
+    '"kind": str, "certainty": str}], "settled": [int]}'
 )
+
+
+#: A sentence that offers rather than commits, or asks. The model is told the same, and
+#: this holds when it does not listen: an offer on the ledger becomes a task, a draft and
+#: a reminder for something nobody promised. "Let me know" is NOT here: it trails real
+#: promises ("I'll send it Friday, let me know if you need more") as often as it replaces
+#: them.
+_NOT_A_COMMITMENT = re.compile(
+    r"\?\s*$"
+    # "...let me know if you need anything" trails a real promise; any other "if you
+    # want/need" makes the sentence an offer.
+    r"|(?<!let me know )\bif you(?:'d| would)? (?:like|want|need|prefer)\b"
+    r"|\b(?:happy|glad) to\b|\bfeel free\b"
+    r"|\bwould you like\b|\b(?:shall|should|can|could) (?:i|we)\b"
+    r"|\bi can (?:help|share|send)\b",
+    re.I)
+
+#: Subjects of mail a person did not write as a message: calendar responses, auto-replies.
+_AUTOMATED_SUBJECT = re.compile(
+    r"^\s*(?:invitation|updated invitation|accepted|declined|tentative|canceled event|"
+    r"cancelled event|automatic reply|auto(?:matic)?[- ]?reply|out of (?:the )?office)\b",
+    re.I)
+
+#: Headers a mailing tool puts on mail it sends. Mail sent through one is a broadcast.
+_BROADCAST_HEADERS = frozenset({"list-unsubscribe", "list-id", "x-campaign-id", "precedence"})
+
+#: More recipients than this and it is an announcement, not a conversation.
+MAX_RECIPIENTS = 5
+
+
+def not_a_conversation(row: dict) -> str | None:
+    """Why this sent message cannot hold a personal promise, or None.
+
+    Decided from the message's own structure, before any model call: a newsletter sent
+    from the founder's account, a calendar reply or an out-of-office has no one waiting on
+    a promise, and reading them is how "promises" appear that nobody made.
+    """
+    raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+    signals = raw.get("signals") if isinstance(raw.get("signals"), dict) else {}
+    bulk = {str(h).lower() for h in signals.get("bulk") or []}
+    if bulk & _BROADCAST_HEADERS:
+        return "sent through a mailing tool"
+    try:
+        recipients = int(signals.get("to_count") or 0)
+    except (TypeError, ValueError):
+        recipients = 0
+    if recipients > MAX_RECIPIENTS:
+        return f"sent to {recipients} people"
+    if _AUTOMATED_SUBJECT.search(str(row.get("subject") or "")):
+        return "a calendar response or automatic reply"
+    return None
 
 
 def _norm(text: str) -> str:
@@ -175,6 +233,10 @@ class SentCommitmentReader:
             # A note to ourselves or a colleague is not a promise to a correspondent, and
             # an empty body has nothing to read. Both are finished, not failed.
             return {"promises": 0, "settled": 0}
+        why_not = not_a_conversation(row)
+        if why_not:
+            log.debug(f"sent commitments: {row.get('id')} skipped - {why_not}")
+            return {"promises": 0, "settled": 0}
 
         thread = str(row.get("thread_id") or "").strip()
         open_items = (self._commitments.open_from_email(company_id, thread_id=thread, limit=10)
@@ -213,11 +275,11 @@ class SentCommitmentReader:
 
     @staticmethod
     def valid_promises(items, text: str, sent_on: date) -> list[dict]:
-        """Only promises whose quote is really in this message's own words.
+        """Only definite promises whose quote is really in this message's own words.
 
-        This is the whole guard against invented obligations: the model's `what` is a
-        summary, but the quote has to be something the founder actually wrote, in this
-        message and not the history below it.
+        The guards against invented obligations: the quote has to be something the founder
+        actually wrote, in this message and not the history below it; the model has to call
+        it definite; and the sentence must not be an offer, a conditional or a question.
         """
         if not isinstance(items, list):
             return []
@@ -232,6 +294,11 @@ class SentCommitmentReader:
                 continue
             key = _norm(quote)
             if key not in haystack or key in seen:
+                continue
+            # Absent means the model did not say it was sure, which is not the same as sure.
+            if str(item.get("certainty") or "").strip().lower() != "definite":
+                continue
+            if _NOT_A_COMMITMENT.search(quote):
                 continue
             seen.add(key)
             kind = str(item.get("kind") or "other").strip().lower()

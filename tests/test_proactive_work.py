@@ -43,8 +43,8 @@ class Query:
         assert kwargs["on_conflict"] == "company_id,source_key"
         key = (row["company_id"], row["source_key"])
         if key not in self.db.jobs:
-            self.db.jobs[key] = {**copy.deepcopy(row), "id": str(len(self.db.jobs)),
-                                 "status": "pending", "attempts": 0, "delivery_attempts": 0}
+            self.db.jobs[key] = {"id": str(len(self.db.jobs)), "status": "pending",
+                                 "attempts": 0, "delivery_attempts": 0, **copy.deepcopy(row)}
         return self
 
     def update(self, values):
@@ -92,6 +92,9 @@ def env(monkeypatch):
                         lambda *_: {"monitoring_enabled": True})
     svc = work.ProactiveWorkService()
     monkeypatch.setattr(svc, "_mailbox_enabled", lambda *_: True)
+    # A person wrote and is waiting: the gate lets it through. Its refusals are tested
+    # in test_mail_work_gate.py.
+    monkeypatch.setattr(svc, "_worth_preparing", lambda *_: (True, "person waiting"))
     source = {"kind": "inbox", "key": "inbox:source", "id": "email-1",
               "title": "RLS warning", "content": "Provider reports missing RLS"}
     monkeypatch.setattr(svc, "_sources", lambda *_: [source])

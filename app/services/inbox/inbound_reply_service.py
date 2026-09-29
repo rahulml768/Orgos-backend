@@ -47,6 +47,33 @@ APPROVAL_TYPE = "inbound_reply"
 SWEEP_LIMIT = 10
 
 
+#: Headers only a mailing tool puts on mail; Gmail's own bulk tabs.
+_MASS_HEADERS = frozenset({"list-unsubscribe", "list-id", "x-campaign-id", "precedence"})
+_MASS_LABELS = frozenset({"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS", "SPAM"})
+
+
+def mass_mail_reason(row: dict) -> str | None:
+    """Why this message is a broadcast, from its own headers or Gmail's filing, or None.
+
+    Forwarded mail carries neither, so it is never refused here - a founder forwarding
+    something asked for an answer to it. Nor is mail with a separate Reply-To: that is a
+    project tool relaying one person's comment (see `recipient`), sent through the same
+    bulk infrastructure as a newsletter and still somebody waiting on an answer.
+    """
+    if (row.get("reply_to") or "").strip():
+        return None
+    raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+    labels = {str(label).upper() for label in raw.get("labelIds") or []}
+    hit = sorted(labels & _MASS_LABELS)
+    if hit:
+        return f"Gmail filed it under {hit[0].replace('CATEGORY_', '').title()}"
+    signals = raw.get("signals") if isinstance(raw.get("signals"), dict) else {}
+    headers = sorted({str(h).lower() for h in signals.get("bulk") or []} & _MASS_HEADERS)
+    if headers:
+        return f"sent through a mailing tool ({headers[0]})"
+    return None
+
+
 def recipient(row: dict) -> str:
     """The address this reply is actually sent to.
 
@@ -328,6 +355,10 @@ class InboundReplyService:
                     "waiting on the founder")
         if not recipient(row):
             return "no address to reply to"
+        mass = mass_mail_reason(row)
+        if mass:
+            # Nobody is waiting on an answer to a broadcast, however it was worded.
+            return f"mass mail ({mass}) - there is nobody to answer"
         return None
 
     # ── The one model call ─────────────────────────────────────────────────────

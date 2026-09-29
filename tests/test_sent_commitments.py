@@ -57,7 +57,7 @@ def test_records_a_real_promise_once_with_its_evidence(env, monkeypatch):
     answer(monkeypatch, {"promises": [{
         "what": "Send Rohan the Q3 pricing comparison",
         "quote": "I'll send you the Q3 pricing comparison by Friday.",
-        "due": "2026-09-26", "kind": "deliverable"}], "settled": []}, prompts)
+        "due": "2026-09-26", "kind": "deliverable", "certainty": "definite"}], "settled": []}, prompts)
     out = reader.run("co-a")
     assert out == {"read": 1, "promises": 1, "settled": 0, "failed": 0}
     [row] = db.tables["commitments"]
@@ -85,6 +85,8 @@ def test_invented_or_quoted_promises_are_refused():
          "quote": "I’ll send you the Q3  pricing comparison by Friday.",  # curly, spaced
          "due": "2026-09-01", "kind": "spreadsheet"},
     ]
+    for item in items:
+        item["certainty"] = "definite"      # the first two are refused for their quote
     [kept] = SentCommitmentReader.valid_promises(items, text, sent)
     assert kept["what"].startswith("Send Rohan")
     assert kept["due"] is None            # a due date before the email is not a due date
@@ -294,3 +296,56 @@ def test_promise_delivery_quotes_what_was_promised(work_env, monkeypatch):
     body = sent[0][0][2]
     assert body.startswith("*You promised Rohan* - due 2026-09-29")
     assert "Let me set up a call next week." in body
+
+
+# ── Things that are not promises ─────────────────────────────────────────────
+
+OFFERS = (
+    "Happy to share the deck if useful.",
+    "If you want I can send the pricing sheet.",
+    "Feel free to ping me for the numbers.",
+    "Should I set up a call next week?",
+    "I can help with the onboarding plan.",
+)
+
+
+def test_offers_questions_and_unsure_promises_are_not_recorded():
+    text = " ".join(OFFERS) + " I'll send you the Q3 pricing comparison by Friday."
+    items = [{"what": f"Do thing {i}", "quote": q, "kind": "other", "certainty": "definite"}
+             for i, q in enumerate(OFFERS)]
+    items += [
+        {"what": "Send the comparison", "quote": "I'll send you the Q3 pricing comparison by Friday.",
+         "kind": "deliverable"},                                   # certainty missing
+        {"what": "Send the comparison", "quote": "I'll send you the Q3 pricing comparison by Friday.",
+         "kind": "deliverable", "certainty": "maybe"},
+    ]
+    assert SentCommitmentReader.valid_promises(items, text, date(2026, 9, 24)) == []
+    real = [{"what": "Send Rohan the comparison", "kind": "deliverable", "certainty": "definite",
+             "quote": "I'll send you the Q3 pricing comparison by Friday."}]
+    assert len(SentCommitmentReader.valid_promises(real, text, date(2026, 9, 24))) == 1
+
+
+def test_a_promise_followed_by_let_me_know_is_still_a_promise():
+    quote = "I'll send the deck on Friday, let me know if you need anything else."
+    items = [{"what": "Send the deck", "quote": quote, "kind": "deliverable", "certainty": "definite"}]
+    assert len(SentCommitmentReader.valid_promises(items, quote, date(2026, 9, 24))) == 1
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"raw": {"signals": {"bulk": ["list-unsubscribe"]}}}, "mailing tool"),
+    ({"raw": {"signals": {"to_count": 40}}}, "40 people"),
+    ({"subject": "Accepted: Weekly sync @ Tue"}, "calendar"),
+    ({"subject": "Automatic reply: Re: pricing"}, "automatic reply"),
+])
+def test_broadcasts_and_automatic_mail_are_never_read_for_promises(env, monkeypatch, change, reason):
+    reader, db = env
+    row = db.tables["inbound_emails"][0]
+    if "raw" in change:
+        row["raw"] = {**row["raw"], **change["raw"]}
+    else:
+        row.update(change)
+    assert reason in promises.not_a_conversation(row)
+    answer(monkeypatch, None)                  # a model call would count as a failure
+    assert reader.run("co-a")["read"] == 1
+    assert db.tables["commitments"] == []
+    assert promises.not_a_conversation(SENT) is None

@@ -93,6 +93,53 @@ ready to approve, approved, prepared, being prepared, not prepared, or needs you
 date is reminded once (`reminded_for`), and a moved due date is reminded again. A reminder
 is marked only after a channel accepted it. It is not broadcast to Slack.
 
+## What is never treated as a promise or as work
+
+Reported from real use: drafts appeared for emails with no promise in them, and for
+promotional mail (an NGO appeal, a HirisTech sign-up email).
+
+**Sent mail (promises).** These are skipped before any model call
+(`not_a_conversation`):
+
+- mail sent through a mailing tool (`List-Unsubscribe`, `List-Id`, `X-Campaign-Id`,
+  `Precedence`);
+- mail sent to more than 5 people;
+- calendar responses and automatic replies.
+
+A promise is recorded only if all of these hold:
+
+- the model marks it `certainty: "definite"`; a missing value counts as not definite;
+- its quote is not a question;
+- its quote is not an offer or a conditional ("happy to…", "if you want I can…",
+  "feel free…", "should I…", "I can help…").
+
+A real promise followed by "let me know if you need anything" is still a promise.
+
+**Inbox mail (proactive work).** Surfacing and preparing are different questions. The
+judge still surfaces anything worth seeing. But before a surfaced message is queued for
+preparation, `mail_work_gate.worth_preparing` asks whether it is work:
+
+1. Gmail's Promotions, Social, Forums and Spam tabs are refused without a model call.
+2. For everything else, one small call returns a category. Only these are queued:
+   - `person_waiting`: someone wrote personally and is waiting;
+   - `service_alert`: the founder's own systems, security or money;
+   - `obligation`: a real deadline.
+
+   Marketing, newsletters, appeals, welcome / sign-in / verification mail, receipts and
+   social notifications are recorded as `ignored`, with the reason. They are never asked
+   about again and never use the daily budget. An unreadable answer is not work. A
+   failed call leaves the message unqueued, to be asked again next tick. At most 6 new
+   messages are checked per tick.
+3. Alex's prompt carries the same rule as a second line of defence.
+
+The inbox reply drafter also refuses mass mail (`mass_mail_reason`): Gmail's bulk tabs, or
+mailing-tool headers.
+
+**Relayed comments are exempt.** A message with a separate `Reply-To` is exempt from both
+the structural gate and the reply drafter's mass-mail check. It is how a project tool
+relays one person's comment: sent through bulk infrastructure, but a person is still
+waiting.
+
 ## Guards
 
 - **Quote must match.** A promise is recorded only if its quote appears verbatim, ignoring
