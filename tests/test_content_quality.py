@@ -21,11 +21,12 @@ HUMAN_TEXT = (
 
 
 def test_ai_likeness_discriminates():
+    """Ordering only. The absolute bands came from a stock-phrase list, removed: every
+    list missed the next stock line (docs/content-quality-gate.md). The heuristic is
+    reported, never acted on."""
     ai = ai_likeness(AI_TEXT)
     human = ai_likeness(HUMAN_TEXT)
     assert ai > human, f"AI text ({ai}) should score higher than human ({human})"
-    assert ai >= 45, f"clearly-AI text should score high, got {ai}"
-    assert human <= 35, f"human-like text should score low, got {human}"
 
 
 def test_ai_likeness_ignores_tiny_text():

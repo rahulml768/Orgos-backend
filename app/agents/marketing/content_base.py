@@ -61,7 +61,7 @@ _CLAIM_RULE = (
     "- CUSTOMER RESULTS: named customers, testimonials, percentages achieved.\n"
     "- HOW TO GET IT: a waitlist, a demo booking, a trial length or a sign-up step the "
     "context does not describe. Point to what the context says exists, or to nothing.\n"
-    "- WHAT THE PRODUCT DOES, STRONGER THAN SAID: how fast ('within minutes'), how "
+    "- WHAT THE PRODUCT DOES, STRONGER THAN SAID: how fast, how "
     "automatically, where results appear, or that it learns and improves on its own. "
     "Describe a capability exactly as the context does - an inflated one is an invented "
     "claim too, and the easiest kind to write without noticing.\n"

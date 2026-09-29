@@ -3156,15 +3156,8 @@ class SeoSpecialist(ContentBaseAgent):
         if flesch is not None and flesch < 50:
             recs.append({"priority": "high", "fix": f"Readability is hard (Flesch {flesch}). Shorten "
                          "sentences and prefer plain words; aim for 60+."})
-        if craft.get("contractions_reads") == "robotic":
-            recs.append({"priority": "medium", "fix": "Reads stiff - almost no contractions. "
-                         "Loosen the voice (we're, don't, it's)."})
-        if craft.get("burstiness_reads", "").startswith("mechanical"):
-            recs.append({"priority": "medium", "fix": "Sentence lengths are uniform (a bot tell). "
-                         "Vary rhythm - short punchy lines next to longer ones."})
-        if craft.get("cliche_hits"):
-            recs.append({"priority": "low", "fix": f"Cut {craft['cliche_hits']} filler phrase(s): "
-                         f"{', '.join(craft.get('cliches', [])[:5])}."})
+        # No contraction, rhythm or stock-phrase fixes: measured against ZeroGPT, none of
+        # them tracked the score (docs/content-quality-gate.md).
         if verified and ai_score > 60:
             recs.append({"priority": "high", "fix": f"A detector reads this as {ai_score}% AI - "
                          "rewrite the flattest sections in a real voice before publishing."})

@@ -54,7 +54,9 @@ def test_word_limit_and_keyword_minimums():
 
 def test_writer_brief_bans_template_labels_and_keeps_grounding():
     system = ContentWriter._WRITER_SYSTEM
-    assert "'Action:'" in system and "Frequently Asked Questions" in system
+    assert "same label" in system and "Frequently Asked Questions" in system
+    # Principles only: a quoted phrase in the brief is one the model copies.
+    assert "'Action:'" not in system and "In today's" not in system
     w = ContentWriter.__new__(ContentWriter)
     brief = w._blog_brief("Topic", "kw", ["a", "b"], "", "professional", "", 1500)
     assert "CLIENT block" in brief and "1500 words" in brief

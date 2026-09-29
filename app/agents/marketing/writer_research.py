@@ -291,10 +291,17 @@ class WriterResearchMixin:
     def _blog_evidence(self, topic: str, kw: str, request: str, destination: str,
                        research: bool) -> tuple[str, dict]:
         """(evidence, serp). With research allowed: the web, the client's own site and the
-        SERP study. Without it: the founder's own words and nothing else."""
+        SERP study. Without it: the founder's own words and the client's site they named.
+
+        Research off keeps the web out, not the client. A site the founder put in the
+        brief is their own material and the only source for what the client offers:
+        with research switched off by the agent (it read "using the provided keywords"
+        as "use only what was given"), an NCA Excavating article never named NCA."""
         if not research:
-            log.info(f"blog research: founder's material only for '{topic[:60]}'")
-            return request, {}
+            client = self._client_site_brief(topic) if self._foreign_site_url() else ""
+            log.info(f"blog research: founder's material only for '{topic[:60]}'"
+                     + (" (and the client's own site)" if client else ""))
+            return (f"{client}\n\n{request}".strip() if client else request), {}
         evidence = self._search_web(f"{topic} {kw}", max_results=6)
         client = self._client_site_brief(topic)
         if client:

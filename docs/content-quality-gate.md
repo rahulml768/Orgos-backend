@@ -16,8 +16,14 @@ One flow for every long-form piece - articles, case studies, proposals, paragrap
      `fabricated_proof`, `unsourced_billing`)
    - names found in no source (`invariants.unknown_names`) - an invented author,
      agency or programme
-   - one audit call for client claims, invented specifics and brief breaks only; general
-     trade advice is allowed, and a quote that is not in the copy is discarded
+   - one audit call for client claims, invented specifics, brief breaks, grammar, fluff
+     and staging; general trade advice is allowed, and a quote that is not in the copy
+     is discarded. Staging is the structural half of blader/humanizer (a contrast that
+     only adds weight, a closer that restates, a run-up, a triad the material does not
+     have, borrowed significance, lines about the article), written as principles; its
+     word lists and before/after examples are left out
+   - the same call checks our own copy against our brand voice guide when one is on
+     file; a client's article is not held to our guide (`test_audit_staging_voice.py`)
 3. **Auto-prompt, only on failure** - a coach call reads the failures and writes the
    instruction the writer should have had: an edit of this draft or a fresh draft. It
    runs, is checked again, at most twice; the best draft seen is kept. An edit that adds a
