@@ -6,12 +6,11 @@ import pytest
 # Ensure the app package is importable when running pytest from the repo root.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Tests never score with a developer's detector or run the predictability pass: with
+# Tests never score with a developer's detector: with
 # AI_DETECTOR_PROVIDER=local in .env, every real quality gate in a test would load GPT-2
 # and send each paragraph to DeepSeek. Set before app.core.config reads .env, which does
 # not override what is already in the environment.
 os.environ["AI_DETECTOR_PROVIDER"] = ""
-os.environ["PREDICTABILITY_PASS"] = "off"
 
 
 @pytest.fixture

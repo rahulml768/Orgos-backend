@@ -20,6 +20,7 @@ out to something that looks borderline, and a reader who reaches that section do
 experience an average.
 """
 
+import functools
 import math
 import os
 import re
@@ -104,13 +105,10 @@ def _originality(text: str) -> int:
     return _percentage((res.json().get("score") or {}).get("ai"), probability=True)
 
 
-def _zerogpt(text: str) -> int:
-    """ZeroGPT via RapidAPI - data.is_gpt_generated is already 0..100.
-
-    Worth having even though the others exist: it's the detector people actually paste
-    their copy into to check us, and a gate is only useful if it optimises against the
-    scoreboard that will judge the work. Set AI_DETECTOR_API_KEY to your RapidAPI key.
-    """
+@functools.lru_cache(maxsize=64)
+def _zerogpt_data(text: str) -> dict:
+    """ZeroGPT's answer for one section, kept so the score and the flagged sentences come
+    from one paid request. A failure raises and is not cached."""
     res = get_client().post(
         "https://zerogpt.p.rapidapi.com/api/v1/detectText",
         headers={
@@ -122,7 +120,17 @@ def _zerogpt(text: str) -> int:
         timeout=30,
     )
     res.raise_for_status()
-    data = (res.json() or {}).get("data") or {}
+    return (res.json() or {}).get("data") or {}
+
+
+def _zerogpt(text: str) -> int:
+    """ZeroGPT via RapidAPI - data.is_gpt_generated is already 0..100.
+
+    Worth having even though the others exist: it's the detector people actually paste
+    their copy into to check us, and a gate is only useful if it optimises against the
+    scoreboard that will judge the work. Set AI_DETECTOR_API_KEY to your RapidAPI key.
+    """
+    data = _zerogpt_data(text)
     score = data.get("is_gpt_generated")
     if score is None:
         # Some responses only carry the human side; derive rather than assume 0 (a
@@ -134,11 +142,26 @@ def _zerogpt(text: str) -> int:
     return _percentage(score)
 
 
-def _local(text: str) -> int:
-    """No API, no key: GPT-2 perplexity on this machine (see predictability). A proxy
-    calibrated against ZeroGPT on a few pieces - reported as a local estimate."""
-    from app.services.content.predictability import estimate
-    return estimate(text)
+def flagged_sentences(text: str) -> list[str]:
+    """The sentences the detector highlights, for detectors that say which (ZeroGPT);
+    [] for the others or on any failure. Read from the same cached answers the score
+    came from, section by section, so it costs no second request.
+
+    Why: told only "62% AI - rewrite the generic paragraphs", a writer guesses. ZeroGPT
+    highlights the exact lines - stock hooks, lists of three, definitions - and those are
+    the ones a fix round should rewrite."""
+    if AI_DETECTOR_PROVIDER != "zerogpt" or not AI_DETECTOR_API_KEY:
+        return []
+    out: list[str] = []
+    try:
+        for section in split_sections(text)[:MAX_SECTIONS]:
+            data = _zerogpt_data(section)
+            found = data.get("gpt_generated_sentences") or data.get("h") or []
+            out += [" ".join(str(s).split()) for s in found if str(s).strip()]
+    except Exception as e:
+        log.info(f"flagged sentences unavailable: {e}")
+        return []
+    return list(dict.fromkeys(out))
 
 
 _PROVIDERS = {
@@ -146,16 +169,12 @@ _PROVIDERS = {
     "sapling": _sapling,
     "originality": _originality,
     "zerogpt": _zerogpt,
-    "local": _local,
 }
-
-#: Providers that run here and need no key.
-_KEYLESS = {"local"}
 
 
 def detector_enabled() -> bool:
     return bool(AI_DETECTOR_PROVIDER in _PROVIDERS
-                and (AI_DETECTOR_API_KEY or AI_DETECTOR_PROVIDER in _KEYLESS))
+                and AI_DETECTOR_API_KEY)
 
 
 # ── Sections ─────────────────────────────────────────────────────────────────
@@ -245,7 +264,7 @@ def detect_ai_breakdown(text: str) -> dict:
     fn = _PROVIDERS.get(AI_DETECTOR_PROVIDER)
     if not fn:
         raise RuntimeError(f"unknown AI_DETECTOR_PROVIDER: {AI_DETECTOR_PROVIDER!r}")
-    if not AI_DETECTOR_API_KEY and AI_DETECTOR_PROVIDER not in _KEYLESS:
+    if not AI_DETECTOR_API_KEY:
         raise RuntimeError("AI_DETECTOR_API_KEY not set")
 
     sections = split_sections(text)

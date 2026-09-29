@@ -9,9 +9,11 @@
 | `services/content/content_quality.py` | Grammar, bounded rewrites, meaning checks and quality reporting |
 | `services/content/invariants.py` | Deterministic checks for changed figures, links, emails and some names |
 | `services/content/prose_model.py` | Prose provider selection and fallback |
-| `services/content/humanizer.py` | Optional external rewrite adapter |
-| `services/content/ai_detector.py` | Detector adapters and section scoring |
-| `services/content/predictability.py` | Optional local predictability estimate |
+| `services/content/ai_detector.py` | Detector adapters, section scoring and ZeroGPT's flagged sentences |
+| `services/content/keyword_research.py` | Keywords from real searches when the founder names none |
+
+`humanizer.py` and the local GPT-2 `predictability.py` estimate were removed: on
+zerogpt.com checks the local estimate did not track ZeroGPT (see content-quality-gate.md).
 
 `ai_notice_service.py` handles hiring notices; it is not part of the rewrite pipeline.
 

@@ -654,6 +654,8 @@ def _llm_call(
     # site, so a caller can request it once and every fallback path stays valid -
     # Groq and Gemini reject an unknown field outright.
     _effort = kwargs.pop("reasoning_effort", None)
+    # DeepSeek-only: thinking=False for long prose (see deepseek_client._build).
+    _thinking = kwargs.pop("thinking", None)
     if use_primary:
         # "use_primary" really means "use the configured primary (non-Groq) provider".
         provider = provider_override or LLM_PROVIDER
@@ -669,6 +671,8 @@ def _llm_call(
             # V4 thinking mode spends the budget deliberating before it writes a word -
             # see _reasoning_floor for what a 60-token classifier gets back without this.
             _reasoning_floor(kwargs)
+            if _thinking is False:
+                kwargs["thinking"] = False
             resp = get_deepseek().chat.completions.create(**kwargs)
         elif provider == "cerebras":
             kwargs["model"] = CEREBRAS_MODEL
@@ -4889,7 +4893,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # Same lesson as specialists: a prompt rule is a suggestion; a code check is a
         # guarantee. Money / % / credential claims must appear in sources Alex actually has.
         # Lazy import — content_base → marketing → base → ceo_agent is circular at module load.
-        from app.agents.marketing.content_base import unsourced_claims
+        from app.services.content.claim_checks import unsourced_claims
         sources = self._fabrication_sources_for_write()
         flagged = unsourced_claims(markdown, sources)
         if flagged:

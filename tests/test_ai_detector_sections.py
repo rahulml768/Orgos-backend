@@ -6,7 +6,7 @@ from app.services.content import ai_detector
 from app.services.content.ai_detector import (
     MAX_SECTIONS, MIN_SECTION_CHARS, SECTION_CHARS, split_sections,
 )
-from app.services.content.content_quality import AI_MAXIMUM, ContentQuality, MeaningCheck, Rewrite
+from app.services.content.content_quality import ContentQuality
 
 
 def _paragraph(n: int, words: int = 120) -> str:
@@ -159,46 +159,6 @@ def test_clean_long_copy_passes_and_says_how_it_was_scored(provider):
     assert report["ai_target_met"] is True
     assert report["ai_sections"] > 1
     assert report["ai_worst_section"] == 10
-
-
-def test_polish_keeps_rewriting_while_a_section_is_over_the_ceiling(provider, monkeypatch):
-    """Round one improves the bad section but leaves it over the ceiling - the average
-    may already look fine, and the gate must still go round again."""
-    _, scores = provider
-    original = _article(40)
-    scores["word39_"] = 85                    # the original's machine-sounding section
-    scores["mid39_"] = 60                     # better, still over the 30% ceiling
-    better = original.replace("word39_", "mid39_")
-    fixed = original.replace("word39_", "clean39_")
-
-    q = _quality(ai_detector.detect_ai_score)
-    monkeypatch.setattr(q, "grammar_check", lambda text: {"status": "verified", "corrected": text})
-    monkeypatch.setattr(q, "check_meaning", lambda *a: MeaningCheck("verified", 0.95, 1))
-    drafts = iter([better, fixed])
-    monkeypatch.setattr(q, "humanize", lambda *a: Rewrite(next(drafts), "ok"))
-
-    report = q.polish(original)
-    assert report["humanise_rounds"] == 2
-    assert report["final"] == fixed
-    assert report["ai_worst_section"] <= AI_MAXIMUM
-    assert report["passed"] is True
-
-
-def test_polish_never_passes_while_a_section_stays_over_the_ceiling(provider, monkeypatch):
-    _, scores = provider
-    original = _article(40)
-    scores["word39_"] = 85
-    scores["mid39_"] = 60
-    q = _quality(ai_detector.detect_ai_score)
-    monkeypatch.setattr(q, "grammar_check", lambda text: {"status": "verified", "corrected": text})
-    monkeypatch.setattr(q, "check_meaning", lambda *a: MeaningCheck("verified", 0.95, 1))
-    drafts = iter([original.replace("word39_", "mid39_"), original.replace("word39_", "mid39_ ")])
-    monkeypatch.setattr(q, "humanize", lambda *a: Rewrite(next(drafts), "ok"))
-
-    report = q.polish(original)
-    assert report["ai_score_after"] <= 25      # overall number meets the target...
-    assert report["ai_worst_section"] == 60    # ...but one section does not
-    assert report["passed"] is False
 
 
 def test_simple_detectors_behave_exactly_as_before():

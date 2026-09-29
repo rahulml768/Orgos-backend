@@ -357,7 +357,7 @@ def test_vacuous_copy_is_held_even_when_every_safety_gate_passes(monkeypatch):
 
 def test_a_checker_that_cannot_run_is_not_a_pass(monkeypatch):
     svc = _tick([], ["linkedin"], published_platforms=("linkedin",))
-    import app.agents.marketing.content_base as cb
+    import app.services.content.claim_checks as cb
     monkeypatch.setattr(cb, "unsourced_claims",
                         lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
     reason = svc._why_not_unattended("co1", {"platform": "linkedin", "body": _GOOD},

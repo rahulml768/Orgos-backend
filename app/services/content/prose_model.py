@@ -33,27 +33,46 @@ PROSE_PROVIDERS = _chain("PROSE_LLM_PROVIDERS", "gemini,deepseek,cerebras")
 # should not be the only judge of its own unsupported assumptions.
 EDITOR_PROVIDERS = _chain("EDITOR_LLM_PROVIDERS", "grok,gemini,deepseek,cerebras")
 
+#: The most a cut-off answer is retried with. DeepSeek V4 thinks inside the budget it
+#: answers from: an Alamo article asked for 16,000 tokens stopped at "...before anything
+#: is scheduled," and its coach's JSON lost its closing brace.
+_RETRY_MAX_TOKENS = 32000
+
 
 def prose_complete(messages: list, *, temperature: float = 0.7,
                    max_tokens: int = 8000, reasoning_effort: str | None = None,
-                   providers: list[str] | None = None) -> str:
+                   providers: list[str] | None = None, thinking: bool = True) -> str:
     """The text of one completion from the first prose provider that answers; "" when
-    none did. `reasoning_effort` only reaches providers that understand it."""
+    none did. An answer that stopped at the token limit is not an answer: it is asked
+    for once more with twice the budget, then the next provider is tried.
+    `reasoning_effort` only reaches providers that understand it; thinking=False (long
+    prose: an article, a whole revision) turns DeepSeek's deliberation off."""
     # Lazy: the agent runtime imports this module's callers.
     from app.agents.ceo.agent import _llm_call
     for provider in (providers or PROSE_PROVIDERS):
-        try:
-            kwargs = {"messages": messages, "temperature": temperature,
-                      "max_tokens": max_tokens}
-            if reasoning_effort and provider == "cerebras":
-                kwargs["reasoning_effort"] = reasoning_effort
-            resp = _llm_call(True, provider_override=provider, **kwargs)
-            out = (resp.choices[0].message.content or "").strip()
+        budgets = [max_tokens] + ([min(max_tokens * 2, _RETRY_MAX_TOKENS)]
+                                  if max_tokens < _RETRY_MAX_TOKENS else [])
+        for budget in budgets:
+            try:
+                kwargs = {"messages": messages, "temperature": temperature,
+                          "max_tokens": budget}
+                if reasoning_effort and provider == "cerebras":
+                    kwargs["reasoning_effort"] = reasoning_effort
+                if not thinking and provider == "deepseek":
+                    kwargs["thinking"] = False
+                resp = _llm_call(True, provider_override=provider, **kwargs)
+                choice = resp.choices[0]
+                out = (choice.message.content or "").strip()
+            except Exception as e:
+                log.info(f"prose model {provider} unavailable, trying the next: {e}")
+                break
+            if getattr(choice, "finish_reason", "stop") == "length":
+                log.info(f"prose model {provider}: cut off at {budget} tokens")
+                continue
             if out:
                 return out
             log.info(f"prose model {provider}: empty reply, trying the next")
-        except Exception as e:
-            log.info(f"prose model {provider} unavailable, trying the next: {e}")
+            break
     try:
         from app.agents.base import llm
         resp = llm(messages, None, temperature, max_tokens,

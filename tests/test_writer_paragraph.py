@@ -6,7 +6,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def final_review_stub(monkeypatch):
-    monkeypatch.setattr(ContentWriter, "_finalize_content", lambda self, report, **kw: report)
+    monkeypatch.setattr(ContentWriter, "_quality_gate", lambda self, draft="", **kw: (draft, {"editorial_status": "reviewed", "editorial_issues": []}))
 
 
 def test_paragraph_revision_keeps_brief_and_exports_only_finished_copy():

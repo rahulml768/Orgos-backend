@@ -326,7 +326,7 @@ class ProactiveWorkService:
             # Preserve the same numeric/credential grounding gate as write_deliverable, on
             # what ALEX wrote. Teammates' work passed their own gates; it is evidence here,
             # because Alex's summary and email may quote their figures.
-            from app.agents.marketing.content_base import unsourced_claims
+            from app.services.content.claim_checks import unsourced_claims
             evidence = json.dumps(source, ensure_ascii=False) + "\n" + team["sections"]
             email = result.get("email_draft") or {}
             prose = "\n".join([result["summary"], result["markdown"],

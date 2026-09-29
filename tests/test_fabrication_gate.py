@@ -14,7 +14,7 @@ anti-fabrication is the same.
 
 import pytest
 
-from app.agents.marketing.content_base import unsourced_claims
+from app.services.content.claim_checks import unsourced_claims
 
 # What the NCA brief actually gave us: a topic and keywords. No client results, no
 # prices, no certifications.

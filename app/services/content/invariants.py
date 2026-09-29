@@ -17,7 +17,12 @@ _CAPITALISED = re.compile(r"[A-Z][A-Za-z0-9&'’-]*[A-Za-z0-9]")
 #: A capital after one of these opens a sentence or a clause and says nothing about names.
 _OPENS = set(".!?:;\"“(—–-")
 _NOT_NAMES = {"I'm", "I've", "I'll", "I'd", "OK", "FAQ", "FAQs", "DIY", "USA", "US", "TV",
-              "PDF", "ID", "AM", "PM"}
+              "PDF", "ID", "AM", "PM", "X-ray", "X-rays", "Dr", "Mr", "Mrs", "Ms", "Prof",
+              # A day or month is a time, not a person or a brand; a claimed opening day is
+              # the audit's to judge as a client claim.
+              "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+              "January", "February", "March", "April", "June", "July", "August",
+              "September", "October", "November", "December"}
 
 
 def _strip_markup(text: str) -> str:
@@ -49,6 +54,9 @@ contact get before after once then its it we you they most many some every each 
 check make keep use do is are can will with from by as so but and or not no why how
 what where who""".split())
 _INITIAL_BEFORE = re.compile(r"(?:^|\s)[A-Z]\.$")
+#: "Dr. Patel": the full stop is the title's, and the word after it is a name. Read as a
+#: sentence start, an invented dentist passed as nobody.
+_TITLE_BEFORE = re.compile(r"(?:^|\s)(?:Dr|Mr|Mrs|Ms|Mx|Prof|Rev|Sr|Jr|St)\.$")
 _NAME_NEXT = re.compile(r"\s+(?:[A-Z]\.|[A-Z][a-z])")
 
 
@@ -69,7 +77,8 @@ def names(text: str) -> set[str]:
             inner = bool(re.search(r"[A-Z0-9]", word[1:]))
             before = line[:m.start()].rstrip()
             # "S." is an initial, not the end of a sentence.
-            opens = not before or (before[-1] in _OPENS and not _INITIAL_BEFORE.search(before))
+            opens = not before or (before[-1] in _OPENS and not _INITIAL_BEFORE.search(before)
+                                   and not _TITLE_BEFORE.search(before))
             if opens and not inner and (word.lower() in _OPENERS
                                         or not _NAME_NEXT.match(line[m.end():])):
                 continue

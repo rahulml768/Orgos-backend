@@ -82,9 +82,10 @@ def get_public(url: str, limit: int, *, timeout=15):
 
 
 class _Page(HTMLParser):
-    def __init__(self, base: str):
+    def __init__(self, base: str, max_blocks: int = 30):
         super().__init__(convert_charrefs=True)
         self.base = base
+        self.max_blocks = max_blocks
         self.title = ""
         self.meta: dict[str, str] = {}
         self.headings: list[str] = []
@@ -142,7 +143,7 @@ class _Page(HTMLParser):
             self._body_depth -= 1
             if not self._body_depth:
                 block = " ".join("".join(self._body_text).split())
-                if block and len(self.text_blocks) < 30:
+                if block and len(self.text_blocks) < self.max_blocks:
                     self.text_blocks.append(block[:500])
         text = " ".join("".join(self._text).split())
         if tag == "title" and self._in == "title":
@@ -160,8 +161,10 @@ class _Page(HTMLParser):
 _MAX_PAGE_BYTES = 8_000_000
 
 
-def read_site(url: str) -> dict:
-    """The page's title, description, headings, same-site links and picture candidates."""
+def read_site(url: str, *, max_blocks: int = 30) -> dict:
+    """The page's title, description, headings, same-site links and picture candidates.
+    `max_blocks` paragraphs are kept: a site's menus alone can fill the default 30, so a
+    reader that needs the article itself asks for more."""
     u = (url or "").strip()
     if u and not u.startswith(("http://", "https://")):
         u = "https://" + u
@@ -176,7 +179,7 @@ def read_site(url: str) -> dict:
     if r.status_code >= 400:
         return {"success": False, "error": f"{u} returned {r.status_code}"}
     final = str(r.url)
-    page = _Page(final)
+    page = _Page(final, max_blocks)
     try:
         page.feed(r.text[:_MAX_PAGE_BYTES])
     except Exception as e:

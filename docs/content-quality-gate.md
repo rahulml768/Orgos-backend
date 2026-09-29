@@ -1,62 +1,89 @@
-# Content quality gate: decisions and the incidents behind them
+# Content quality gate
 
-`app/services/content/content_quality.py` keeps short "why" comments. The longer
-history lives here, and every guarantee below has a test in
-`tests/test_content_quality_guarantees.py` (or the file named).
+One flow for every long-form piece - articles, case studies, proposals, paragraphs:
+`ContentBaseAgent._quality_gate`, driven by `app/services/content/draft_loop.py`.
 
-## What `polish()` guarantees
+## The flow
 
-| Guarantee | Enforced by | Reported as |
-|---|---|---|
-| Grammar never shortens or reformats the document | chunked requests; corrections applied to the original by offset | `grammar_status`: verified / partial / failed |
-| A grammar check that did not run is not "0 issues" | `issues: None` unless every chunk was checked | `grammar_verified` |
-| A rewrite keeps every figure, link, email and name | `invariants.diff`, deterministic | `invariant_violations` |
-| A rewrite keeps its meaning across the whole piece | sectioned embeddings, every section ≥ 0.82 | `meaning_verified` (None if nothing was rewritten) |
-| Missing embeddings never certify a pass | `MeaningCheck("unavailable")` | `meaning_verified: False` |
-| A rewrite is never built from a cut input | chunks of ≤ 8,000 chars; more than 8 chunks → `input_too_large` | `error` |
-| A proxy score never certifies a pass | `AiScore.verified` | `detector_verified` |
-| One instance can serve concurrent requests | scores and rewrites are returned values, not attributes | – |
+1. **Write** - one LLM call (a finished draft, for case studies and proposals, is the input).
+2. **Check** - code first, then one audit call:
+   - brief constraints: length (a floor unless the founder gave a range), one paragraph,
+     section count, exact ending (`editorial.constraints`)
+   - every requested keyword present
+   - repetition: repeated phrases, near-duplicate sentences, repeated openers
+     (`editorial.review`; keywords and company names may recur)
+   - figures, proof and billing claims found in no source (`unsourced_claims`,
+     `fabricated_proof`, `unsourced_billing`)
+   - names found in no source (`invariants.unknown_names`) - an invented author,
+     agency or programme
+   - one audit call for client claims, invented specifics and brief breaks only; general
+     trade advice is allowed, and a quote that is not in the copy is discarded
+3. **Auto-prompt, only on failure** - a coach call reads the failures and writes the
+   instruction the writer should have had: an edit of this draft or a fresh draft. It
+   runs, is checked again, at most twice; the best draft seen is kept. An edit that adds a
+   fact, drops a keyword or comes back cut off is refused (`editorial.refuse_edit`).
+4. **Lesson** - after an auto-prompt round, a one-line general lesson is saved per company
+   (`writing_lessons`) and added to the next brief.
+5. **Finish** - dashes and rule lines stripped, the founder's headline set as the H1 in
+   code, grammar applied (LanguageTool, chunked, offsets mapped back to the original).
+   Spelling suggestions are reported in `spelling_flags`, never applied.
 
-`passed` needs all of: target met, no section over the 30% ceiling, at least one
-humanise round, no error, a verified detector, verified grammar and verified meaning.
+A clean draft costs two calls. `passed` needs a reviewed audit, no blocking finding,
+verified grammar, every keyword, no placeholder and the length. The AI-likeness estimate
+is reported beside it and is never part of the pass: a repetitive revision scored 4%.
 
-## Incidents
+## Guarantees in code
 
-- **Heuristic passed for a detector.** The heuristic scored a draft 8/100 that ZeroGPT
-  scored 70.5% AI: it grades burstiness, a cliché list and contractions, which is exactly
-  what the humanise prompt optimises. Hence `detector_verified` and the rule that a proxy
-  never certifies a pass.
-- **Rewrite input cut at 8,000 chars.** A 1,500-word article (~11,700 chars) lost ~570
-  words mid-sentence on every rewrite, and the word-count gate then padded it back.
-  Hence chunked rewriting and `looks_truncated`.
-- **Grammar output built from the request text.** The document was cut at 18,000 chars
-  and had its single newlines doubled, because corrections were applied to the text sent
-  to LanguageTool. Fixed by the request view (`_request_view`) with an index back into
-  the original.
-- **Offsets read from the wrong string.** Offsets returned for the prepared text were
-  sliced out of the original ("usines", "alytic"), so the proper-noun filter silenced
-  nothing. Offsets are now mapped once, then every filter reads the original.
-- **UTF-16 offsets.** LanguageTool counts UTF-16 units; one emoji shifted every later
-  offset by one ("uesday" for "Tuesday"). `_to_codepoint_offsets`.
-- **Dialect flagged as misspelling.** en-US flagged "colour"; en-GB flagged
-  "organization". Flagged words are re-checked against the other variant's dictionary.
-- **Names flagged as misspellings.** "Zavorik", "Sahibzada", "Ajit" were reported with
-  "Avoid, Favor" as fixes. Mid-sentence capitals and repeated words are the page's own
-  vocabulary.
-- **Humaniser silently a no-op.** A hard-coded Groq call raised on every request, the
-  exception was swallowed, and the gate still reported a score. `Rewrite.status` now
-  carries the failure and `polish` reports it as `error`.
-- **Meaning guard read 4,000 chars and failed open.** A rewrite that changed the second
-  half of an article was never compared, and embedding errors returned "preserved".
-- **Heuristic parsing.** Headings with no full stop merged into the next paragraph and
-  faked sentence-length variation; bullets were counted as prose; "e.g." ended a
-  sentence; curly apostrophes were not counted as contractions.
+| Guarantee | Where |
+|---|---|
+| Grammar never shortens or reformats the text | `ContentQuality.grammar_check` |
+| A grammar check that did not run is `failed`, not "0 issues" | same |
+| A score says where it came from; the heuristic never certifies | `ContentQuality.score` |
+| One `ContentQuality` serves concurrent requests | results are returned, not stored |
+| An edit cannot add a figure, link, email or name | `invariants.diff` via `refuse_edit` |
+| A reply cut off at the token limit is never used | `prose_model.prose_complete` |
+| A dictionary guess never replaces a word | `ContentQuality.grammar_check` |
 
-## Known limits
+## History
 
-- Invariants compare capitalised words, so a rewrite that adds a new mid-sentence name
-  (even a harmless one) is refused. That is deliberate: the cheaper mistake.
-- The heuristic and its craft thresholds come from a handful of measured drafts. They
-  are indicative and are never reported as a percentage.
-- Meaning similarity is a threshold on embeddings; it catches drift, not every subtle
-  reversal. The predictability pass adds an LLM same-meaning read for that reason.
+- A pipeline of eight LLM passes (humanise, fabrication rewrite, keyword rewrite, editor,
+  style, paragraph rewrites, meaning check, auditor rewrite) took 5-10 minutes and ~180
+  calls an article, and the passes undid each other: the last rewrite raised the AI
+  estimate from 28 to 69. It was replaced by the flow above (2-8 calls, ~2.5 minutes).
+- The heuristic scored a draft 8/100 that ZeroGPT scored 70.5% AI - hence `verified`.
+- LanguageTool offsets: UTF-16 units vs code points (one emoji shifted every later
+  offset); dialect spellings ("colour" under en-US) re-checked against the other variant;
+  mid-sentence capitals treated as the page's own names.
+- DeepSeek V4 thinks inside the budget it answers from (1,087 reasoning tokens for a
+  140-token paragraph). An Alamo article asked for 16,000 tokens stopped mid-sentence and
+  was accepted whole; its audit spent 12,000 tokens thinking and returned nothing, and
+  the coach's JSON was cut, so no fix round ran. Drafts, revisions and the JSON calls
+  now run with thinking off, and a `finish_reason="length"` reply is retried once at
+  twice the budget and otherwise skipped.
+- **No local measure tracks ZeroGPT; do not tune against one.** Four Alamo posts checked
+  on zerogpt.com against the local GPT-2 estimate: 62 -> 52.1%, 32 -> 59%, 46 -> 82.4%,
+  73 -> 65%. A best-of-three-drafts pick and a paragraph rewrite, both chosen by the local
+  estimate, were built, measured and removed: the rewrite also brought errors
+  LanguageTool missed ("So does teach brushing"). Two open detectors were tried as
+  stand-ins: tmr-ai-text-detector called everything ~98% AI; chatgpt-detector-roberta
+  ranked whole posts roughly like ZeroGPT but flagged different sentences (0.1 on one
+  ZeroGPT highlighted). Only the real detector (`AI_DETECTOR_PROVIDER=zerogpt` with a key)
+  can steer the loop; `_real_detector_issue` already sends a score over 30 back.
+- **No phrase lists and no style metrics in the checks.** Published comparisons of human
+  and LLM text (Reinhart et al., PNAS 2025; PMC12969083; GPTZero on burstiness) point at
+  sentence rhythm, -ing clauses and a known vocabulary. A stock-phrase list, a detector-word
+  list, an -ing check and a sentence-rhythm check with a re-split step were built and
+  measured on eleven ZeroGPT results, and removed: a post re-split to far more human
+  rhythm scored the same (49%), every list missed the next stock line ("That works until
+  it doesn't."), and across all eleven no single measure ranked the scores (addressing
+  the reader came closest, -0.45).
+- **What did move the score was what the sentences do.** The post made of advice to the
+  reader scored 27.8%; the same writer's posts describing the company ("At Alamo Family
+  Dentistry, patients of all ages are welcome") or defining services ("A crown covers a
+  tooth") scored 45.6% and 63.3%, and the "how to choose" topic was the lowest in every
+  version. Unhighlighted lines were concrete instructions tied to the business ("Ask
+  which insurance plans the office accepts and whether they file claims for you") and
+  plain concessions. The writer is briefed to turn descriptions into advice; FAQ answers
+  (58% with an FAQ of definitions, 49% without) are written as advice too.
+- LanguageTool's first spelling suggestion was applied to every word it did not know:
+  "gumline" became "gumlike". The writer is a model; models use trade words, not typos.

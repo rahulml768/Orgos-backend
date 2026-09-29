@@ -143,11 +143,6 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "grok").strip().lower()
 AI_DETECTOR_PROVIDER = os.getenv("AI_DETECTOR_PROVIDER", "").strip().lower()
 AI_DETECTOR_API_KEY = os.getenv("AI_DETECTOR_API_KEY")
 
-# Purpose-built AI humanizer (replaces the prompt-based rewrite when set).
-# provider: "stealthgpt". Falls back to the LLM rewrite if unset.
-# The service NEVER scores its own output - AI_DETECTOR_PROVIDER above does that.
-HUMANIZER_PROVIDER = os.getenv("HUMANIZER_PROVIDER", "").strip().lower()
-HUMANIZER_API_KEY = os.getenv("HUMANIZER_API_KEY")
 
 JWT_SECRET = os.getenv("JWT_SECRET", "change-me-in-production-use-long-random-string")
 JWT_ALGORITHM = "HS256"

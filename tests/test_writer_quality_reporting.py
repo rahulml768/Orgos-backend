@@ -2,10 +2,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.content.content_quality import ContentQuality, MeaningCheck, Rewrite
+from app.services.content.content_quality import ContentQuality
 from app.services.content import ai_detector
 from app.agents.marketing.content_writer import ContentWriter
-from app.agents.marketing.content_base import ContentBaseAgent
 from app.agents.ceo.delegation import _carry_content_quality
 
 
@@ -46,27 +45,6 @@ def test_missing_detector_field_is_not_zero(monkeypatch, provider):
         getattr(ai_detector, provider)("Some copy.")
 
 
-def test_rejected_rewrite_does_not_change_selected_score_provenance(monkeypatch):
-    calls = iter([65, 40, RuntimeError("detector offline")])
-
-    def detect(_):
-        value = next(calls)
-        if isinstance(value, Exception):
-            raise value
-        return value
-
-    q = quality(detect)
-    monkeypatch.setattr(q, "grammar_check", lambda text: {"status": "verified", "corrected": text})
-    rewrites = iter(["First revised draft.", "Second revised draft."])
-    monkeypatch.setattr(q, "humanize", lambda *a: Rewrite(next(rewrites), "ok"))
-    monkeypatch.setattr(q, "check_meaning", lambda *a: MeaningCheck("verified", 0.95, 1))
-    report = q.polish("Original draft.")
-    assert report["final"] == "First revised draft."
-    assert report["ai_score_after"] == 40
-    assert report["ai_score_verified"] is True
-    assert report["passed"] is False
-
-
 def test_each_finished_post_scored_separately_and_carried_through_alex():
     seen = []
     writer = ContentWriter.__new__(ContentWriter)
@@ -78,24 +56,6 @@ def test_each_finished_post_scored_separately_and_carried_through_alex():
     _carry_content_quality({"delegations": [{"result": result}]}, target)
     assert len(target["content_quality"]) == 2
     assert "verbatim" in target["instruction"]
-
-
-def test_style_edit_invalidates_earlier_passing_score(monkeypatch):
-    monkeypatch.setattr(ContentWriter, "_finalize_content", lambda self, report, **kw: report)
-    writer = ContentWriter.__new__(ContentWriter)
-    original = "The supplied facts explain the repair process. " * 8
-    final = original + "This sentence was added by the style pass."
-    writer._quality = quality(lambda text: 78 if text == final else 10)
-    monkeypatch.setattr(writer._quality, "polish", lambda *a: {
-        "final": original, "passed": True, "humanise_rounds": 1,
-        "ai_score_after": 10, "ai_score_verified": True})
-    writer._last_sources = original
-    monkeypatch.setattr(writer, "_strip_unsourced_claims", lambda text, sources: (text, []))
-    monkeypatch.setattr(writer, "_style_pass", lambda *a: final)
-    report = ContentBaseAgent._humanize_text(writer, original)
-    assert report["final"] == final
-    assert report["ai_score_after"] == 78
-    assert report["passed"] is False
 
 
 def test_short_article_revision_keeps_paragraph_editor(monkeypatch):

@@ -250,7 +250,7 @@ def test_campaign_approved_due_item_is_not_skipped_for_approval_id():
 
 
 def test_campaign_approved_bypasses_auto_publish_off(monkeypatch):
-    import app.agents.marketing.content_base as cb
+    import app.services.content.claim_checks as cb
     import app.services.content.content_critic as cc
 
     monkeypatch.setattr(cb, "unsourced_claims", lambda *a, **kw: [])

@@ -211,8 +211,9 @@ def test_the_loop_has_a_caller_at_all():
     """The regression that started this: `refine` existed, passed its tests, and was
     called from nowhere. If this ever fails again, the critic is decorative."""
     import inspect
+    from app.agents.marketing.copy_critique import CopyCritiqueMixin
 
-    src = inspect.getsource(ContentBaseAgent)
+    src = inspect.getsource(ContentBaseAgent) + inspect.getsource(CopyCritiqueMixin)
     assert "self.refine(" in src
     assert "_improve_copy_fields(" in inspect.getsource(ContentBaseAgent._llm_json_ctx)
 
@@ -226,7 +227,7 @@ def test_the_loop_has_a_caller_at_all():
 # It scored 10/10, because the scorer asks whether copy is SPECIFIC, not whether it is
 # TRUE - so wiring the critic in without this gate made the copy worse, not better.
 
-from app.agents.marketing.content_base import invented_in_rewrite
+from app.services.content.claim_checks import invented_in_rewrite
 
 HONEST = "SMBs spend months recruiting and managing separate experts."
 

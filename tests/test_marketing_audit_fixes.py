@@ -163,29 +163,6 @@ def test_email_url_survives_export_and_handoff(field):
     assert result["emails"][0][field] == "https://example.com/signup"
 
 
-def test_blog_placeholder_warning_survives_final_instruction(monkeypatch):
-    monkeypatch.setenv("CONTENT_PIPELINE", "full")     # the multi-pass gate's own path
-    agent = writer()
-    agent._task = "Write a blog"
-    agent._search_web = Mock(return_value="")
-    agent._serp_structure = Mock(return_value={})
-    agent._guidance_block = Mock(return_value="")
-    agent._target_words = Mock(return_value=1000)
-    agent._grounded_context = Mock(return_value="")
-    agent._blog_outline = Mock(return_value={"title": "Article"})
-    agent._draft_article = Mock(return_value="Draft")
-    agent._humanize_publish = Mock(return_value={
-        "final": "A [PLACEHOLDER - needs a real figure] marker.",
-        "ai_score_before": 0, "ai_score_after": 0, "grammar_issues_fixed": 0,
-        "humanise_rounds": 0, "passed": True, "placeholders": 1,
-        "word_count": 10, "word_count_target": 1000, "word_count_met": False,
-    })
-    result, _ = agent._write_blog_post({"topic": "Article"})
-    assert "PLACEHOLDER" in result["instruction"]
-    assert "real figure must go in before publishing" in result["instruction"]
-    assert "EXACTLY 10 words" in result["instruction"]
-
-
 def test_creative_brief_is_assigned_to_copy_and_design_specialists(monkeypatch):
     agent = manager()
     agent.llm_json = Mock(return_value={"message": "Product launch", "tone": "direct"})

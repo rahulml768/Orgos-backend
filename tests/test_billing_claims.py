@@ -21,7 +21,7 @@ company whose own material talks about plans keeps its copy untouched.
 
 import pytest
 
-from app.agents.marketing.content_base import unsourced_billing
+from app.services.content.claim_checks import unsourced_billing
 
 INVENTED = ("Replace the cost of hiring multiple specialists with a predictable "
             "subscription and activate only the departments you need.")
@@ -73,5 +73,5 @@ def test_it_is_wired_into_the_gate_the_writers_already_run():
     import inspect
 
     from app.agents.marketing.content_base import ContentBaseAgent
-    src = inspect.getsource(ContentBaseAgent._strip_unsourced_claims)
+    src = inspect.getsource(ContentBaseAgent._check_copy)
     assert "unsourced_billing" in src

@@ -344,7 +344,7 @@ class MarketingTick:
         if not self._has_published_before(company_id, platform):
             return f"nothing has been published to {platform} from here yet"
         try:
-            from app.agents.marketing.content_base import fabricated_proof, unsourced_claims
+            from app.services.content.claim_checks import fabricated_proof, unsourced_claims
             flags = list(unsourced_claims(body, sources)) + list(fabricated_proof(body, sources))
             if flags:
                 return "unsourced claim: " + "; ".join(flags[:3])

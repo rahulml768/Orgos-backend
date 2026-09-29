@@ -169,8 +169,6 @@ def _source_label(verified: bool) -> str:
     if not verified:
         return "heuristic"
     from app.core.config import AI_DETECTOR_PROVIDER
-    if AI_DETECTOR_PROVIDER == "local":
-        return "local estimate from GPT-2 perplexity, not a ZeroGPT scan"
     return AI_DETECTOR_PROVIDER or "detector"
 
 
@@ -268,6 +266,10 @@ class ContentQuality:
                    for m in self._drop_other_variant_spellings(text, group, language)]
         matches = [m for m in matches if not self._is_own_vocabulary(m, text)]
         matches.sort(key=lambda m: m["offset"])
+        # A dictionary's first guess replaces any word it does not know: "gumline" became
+        # "gumlike" in a dental article. The writer is a model, and models do not mistype;
+        # they use trade words. Spelling flags are reported, never applied.
+        fixes = [m for m in matches if not self._is_spelling_flag(m)]
         samples = []
         for m in matches[:10]:
             reps = [r.get("value", "") for r in (m.get("replacements") or [])[:3]]
@@ -279,7 +281,9 @@ class ContentQuality:
                 "rule": ((m.get("rule") or {}).get("category") or {}).get("name", "")[:40],
             })
         out = {"status": "partial" if failed else "verified", "issues": len(matches),
-               "corrected": self._apply(text, matches), "samples": samples,
+               "fixed": len(fixes), "corrected": self._apply(text, fixes), "samples": samples,
+               "spelling_flags": [text[m["offset"]:m["offset"] + m["length"]]
+                                  for m in matches if m not in fixes][:20],
                "chunks": len(spans)}
         if failed:
             out.update(chunks_failed=failed, error=error)

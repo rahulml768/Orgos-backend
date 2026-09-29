@@ -1431,7 +1431,7 @@ class SocialMediaManager(ContentBaseAgent):
         claims are checked against what is actually on file, which is a call and the only
         one of the three a founder cannot catch by eye.
         """
-        from app.agents.marketing.content_base import placeholders_left
+        from app.services.content.claim_checks import placeholders_left
 
         posts = []
         for row in (queue or []):

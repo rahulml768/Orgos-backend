@@ -42,13 +42,18 @@ def prepare_deepseek_messages(messages: list | None) -> list:
     return out
 
 
-def _build(model, messages, temperature, max_tokens, tools, tool_choice) -> dict:
+def _build(model, messages, temperature, max_tokens, tools, tool_choice,
+           thinking: bool | None = None) -> dict:
     p: dict = {
         "model": model,
         "messages": prepare_deepseek_messages(messages),
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if thinking is False:
+        # V4 thinks before it writes by default: 1,087 reasoning tokens for a 140-token
+        # paragraph. Long prose asks it not to, or the article is cut off mid-sentence.
+        p["thinking"] = {"type": "disabled"}
     if tools:
         p["tools"] = tools
         # V4 thinking mode rejects tool_choice="required" and function-specific choices.
@@ -75,9 +80,11 @@ class _CompletionsSync:
         max_tokens=500,
         tools=None,
         tool_choice=None,
+        thinking=None,
         **_,
     ) -> _Completion:
-        payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
+        payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice,
+                         thinking)
         with httpx.Client(timeout=90) as c:
             res = c.post(_DEEPSEEK_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:

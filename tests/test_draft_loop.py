@@ -124,7 +124,7 @@ def _writer(monkeypatch, drafts, audits, coach, revision):
     monkeypatch.setattr(w, "_editorial_json",
                         lambda *a, **k: calls.append(("audit",)) or next(audits))
     monkeypatch.setattr(w, "_prose_json", lambda *a, **k: calls.append(("coach",)) or coach)
-    monkeypatch.setattr(w, "_revise_article",
+    monkeypatch.setattr(w, "_revise_copy",
                         lambda prompt, *a: calls.append(("revise", prompt)) or revision)
     return w, saved, calls
 
@@ -155,6 +155,17 @@ def test_simple_pipeline_fixes_a_failing_draft_and_saves_the_lesson(monkeypatch)
     assert "Name the service area once." in calls[0][2]      # an earlier lesson, applied
 
 
+def test_passive_voice_and_thin_keyword_use_are_sent_back(monkeypatch):
+    passive = ("The permit is pulled by the owner. The lines are marked by the locator. "
+               "The debris is hauled by the crew. The slab is broken by the excavator. "
+               "The ground is graded by the operator. Site cleanup matters to every owner.")
+    w, _, _ = _writer(monkeypatch, [], [{"issues": []}], {}, "")
+    check = w._check_copy(passive, request="Write the blog.", sources="", keywords=[],
+                          floor=None, keyword_min={"site cleanup": 3})
+    assert any(b.startswith("Passive voice in 5 of 6") for b in check.blocking)
+    assert any('"site cleanup" is used 1 time' in b for b in check.blocking)
+
+
 def test_simple_pipeline_good_draft_costs_two_calls(monkeypatch):
     good = "# Tear-downs\n\n" + BODY
     w, saved, calls = _writer(monkeypatch, [good], [{"issues": []}], {}, "")
@@ -171,7 +182,7 @@ def test_the_founders_headline_is_set_in_code_whatever_the_writer_wrote():
     request = f"6. Topic - {topic}"
     assert ContentWriter._headline_locked(topic, request)
     rewritten = "# What Do Homeowners Overlook Before Hiring Demolition Services?\n\nBody."
-    body, title = w._normalize_draft(rewritten, topic, {}, locked=True)
+    body, title = w._normalize_draft(rewritten, topic, locked=True)
     assert body.startswith(f"# {topic}\n") and title == topic
     assert not ContentWriter._headline_locked("Tear-downs", "Write about tear-downs")
 
@@ -181,5 +192,5 @@ def test_an_audit_quote_not_in_the_article_is_discarded(monkeypatch):
     w, _, _ = _writer(monkeypatch, [good], [{"issues": [
         {"type": "client_claim", "quote": "offers 24-hour service", "why": "not on site"}]}],
         {}, "")
-    status, issues = w._audit_article(good, "Write the blog.", "MATERIAL")
+    status, issues = w._audit_copy(good, "Write the blog.", "MATERIAL")
     assert status == "reviewed" and issues == []

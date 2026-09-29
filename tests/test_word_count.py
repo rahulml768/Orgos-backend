@@ -9,8 +9,7 @@ A number nobody counted is a number nobody should state.
 
 import pytest
 
-from app.agents.marketing.content_base import (
-    WORD_COUNT_TOLERANCE,
+from app.services.content.word_count import (
     count_words,
     parse_target_words,
     words_from_task,
@@ -71,9 +70,3 @@ def test_words_from_task(task, expected):
     assert words_from_task(task) == expected
 
 
-def test_tolerance_band_is_tight_enough_to_catch_the_real_bug():
-    """The shipped draft was 624 words against a 1000 target - that must read as
-    'short' and trigger expansion, not pass as 'spot on'."""
-    floor = int(1000 * WORD_COUNT_TOLERANCE)
-    assert 624 < floor, "624 words must NOT satisfy a 1000-word target"
-    assert 980 >= floor, "within ~5% of target should be accepted"

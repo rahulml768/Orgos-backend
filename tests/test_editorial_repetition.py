@@ -1,10 +1,10 @@
-"""A low AI estimate is not an editorial pass: repetition is counted in code, the
-editor's rewrite is guarded, and long drafts are audited reliably."""
+"""A low AI estimate is not an editorial pass: repetition is counted in code and an
+edit is guarded against adding facts or losing keywords."""
 
 from types import SimpleNamespace
 
 from app.services.content import editorial
-from app.services.content.editorial_review import EditorialResult, constraints, review_copy
+from app.services.content.editorial import constraints, refuse_edit
 
 REPETITIVE = (
     "Send a photo of the chair so we can give you a written estimate before any repair "
@@ -24,31 +24,7 @@ def varied(i: int) -> str:
     return f"Plan{i} carefully{i} around{i} hazard{i} before{i} crews{i} arrive{i}."
 
 
-def clean_audit(n=1):
-    return {"blocks": [{"n": i, "supported": True, "issues": []} for i in range(1, n + 1)],
-            "brief_issues": []}
-
-
-def run(responses, text, **kwargs):
-    answers, calls = iter(responses), []
-
-    def complete(system, user, **options):
-        calls.append(user)
-        return next(answers)
-
-    return review_copy(text, request="Draft only.", sources="The shop checks chairs.",
-                       complete=complete, **kwargs), calls
-
-
-# The reported case: the model's audit finds nothing, the copy still repeats itself.
-
-def test_repetition_blocks_a_clean_audit():
-    result, _ = run([clean_audit(), {"content": VARIED}, clean_audit()], REPETITIVE)
-    assert result.status == "reviewed" and result.text == VARIED
-    stuck, _ = run([clean_audit()], REPETITIVE, max_edits=0)
-    assert stuck.status == "needs_revision"
-    assert any(i.startswith("Repetition:") for i in stuck.issues)
-
+# The reported case: a short revision that repeats itself.
 
 def test_short_piece_repeating_a_phrase_twice_fails_and_varied_copy_passes():
     assert not editorial.review(REPETITIVE).passed
@@ -89,76 +65,53 @@ def test_writer_floor_is_not_a_ceiling():
     assert explicit and "required 1200" in explicit[0]
 
 
-# The editor's rewrite is guarded.
+# The editor's suggestions: active voice, keyword use, a word limit.
 
-BAD = {"blocks": [{"n": 1, "supported": False, "issues": ["Overnight repair is unsupported."]}],
-       "brief_issues": []}
+def test_passive_sentences_are_found_and_active_ones_are_not():
+    text = ("The debris is hauled away by the crew. The crew hauls the debris away. "
+            "Permits were pulled before the job. The owner pulls the permit.")
+    assert editorial.passive_sentences(text) == ["The debris is hauled away by the crew.",
+                                                 "Permits were pulled before the job."]
 
+
+def test_keywords_are_counted_whatever_the_case_or_hyphen():
+    text = "Residential tear-down services matter. Ask about residential tear‑down services."
+    assert editorial.keyword_counts(text, ["residential tear-down services"]) == {
+        "residential tear-down services": 2}
+
+
+def test_a_word_ceiling_sends_long_copy_back():
+    issue = constraints("word " * 1500, "Write the article.", target=1200, ceiling=1380)
+    assert issue and issue[0].startswith("Length is 1500 words; at most 1380")
+    assert constraints("word " * 1300, "Write the article.", target=1200, ceiling=1380) == []
+
+
+# An edit is guarded.
 
 def test_an_edit_that_adds_a_fact_is_refused():
-    result, _ = run([BAD, {"content": "The shop repairs chairs in 3 days."}],
-                    "The shop repairs chairs overnight.")
-    assert result.status == "needs_revision"
-    assert result.text == "The shop repairs chairs overnight."
-    assert any("refused" in i and "figure added: 3" in i for i in result.issues)
+    reason = refuse_edit("The shop repairs chairs overnight.",
+                         "The shop repairs chairs in 3 days.", [])
+    assert "figure added: 3" in reason
 
 
 def test_an_edit_that_drops_a_keyword_is_refused():
-    result, _ = run([BAD, {"content": "Chairs get checked by the shop before any repair is agreed."}],
-                    "Chair repair services: the shop repairs chairs overnight.",
-                    keywords=["chair repair services"])
-    assert any("dropped required keywords" in i for i in result.issues)
+    reason = refuse_edit("Chair repair services: the shop repairs chairs overnight.",
+                         "Chairs get checked by the shop before any repair is agreed.",
+                         ["chair repair services"])
+    assert "dropped required keywords" in reason
 
 
 def test_an_edit_cut_off_mid_sentence_is_refused():
-    result, _ = run([BAD, {"content": "The shop checks chairs and then"}],
-                    "The shop repairs chairs overnight.")
-    assert any("stops mid-sentence" in i for i in result.issues)
+    assert "mid-sentence" in refuse_edit("The shop repairs chairs overnight.",
+                                         "The shop checks chairs and then", [])
 
 
-# A long draft is audited in groups, headings skipped.
-
-def test_long_drafts_are_audited_in_groups_without_headings():
-    paras = [f"## Section {i}\n\n{varied(i)}" for i in range(30)]
-    text = "\n\n".join(paras)
-    result, calls = run([clean_audit(12), clean_audit(12), clean_audit(6)], text)
-    assert len(calls) == 3 and result.status == "reviewed"
-    assert all("[1] Plan" in c for c in calls)                        # headings not audited
-    assert "return brief_issues: []" in calls[1] and "list brief_issues" in calls[0]
-
-
-def test_one_incomplete_group_makes_the_review_unavailable():
-    paras = [varied(i) for i in range(30)]
-    result, _ = run([clean_audit(12), {}, clean_audit(6)], "\n\n".join(paras))
-    assert result.status == "unavailable"
+def test_a_clean_edit_is_accepted():
+    assert refuse_edit("The shop repairs chairs overnight.",
+                       "The shop checks each chair before a repair.", []) == ""
 
 
 # Reporting.
-
-def _writer(review_result):
-    from app.agents.marketing.content_writer import ContentWriter
-    w = ContentWriter.__new__(ContentWriter)
-    w._job = SimpleNamespace(request="Write the article.", earlier_requests=[])
-    w._quality = SimpleNamespace(measure_final=lambda text: {"ai_score_after": 4})
-    w._review = review_result
-    return w
-
-
-def test_an_audit_that_did_not_run_leaves_the_fabrication_gate_result(monkeypatch):
-    monkeypatch.setattr("app.services.content.editorial_review.review_copy",
-                        lambda text, **kw: EditorialResult(text, "unavailable", ("x",), 0))
-    report = _writer(None)._finalize_content({"final": "Copy.", "fabrication_clean": True},
-                                             sources="Facts.")
-    assert report["fabrication_clean"] is True and report["passed"] is False
-
-
-def test_unsupported_blocks_mark_fabrication(monkeypatch):
-    monkeypatch.setattr("app.services.content.editorial_review.review_copy",
-                        lambda text, **kw: EditorialResult(text, "needs_revision", ("x",), 2, 2))
-    report = _writer(None)._finalize_content({"final": "Copy.", "fabrication_clean": True},
-                                             sources="Facts.")
-    assert report["fabrication_clean"] is False
-
 
 def test_low_ai_estimate_is_not_reported_as_a_quality_pass():
     from app.agents.marketing.content_writer import ContentWriter

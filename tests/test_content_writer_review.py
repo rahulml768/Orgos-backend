@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import app.agents.marketing.content_writer as cw
+import app.agents.marketing.writer_research as research
 from app.agents.auto_brief import compile_brief
 from app.agents.job_file import JobFile
 from app.agents.marketing.content_base import ContentBaseAgent
@@ -67,14 +67,14 @@ def test_case_study_content_is_returned_when_the_gate_does_not_run(monkeypatch):
         "headline": "Acme ships faster",
         "sections": [{"section": "challenge", "heading": "The challenge",
                       "content": "Orders took a week to leave the warehouse."}]})
-    monkeypatch.setattr(w, "_humanize_publish", lambda *a, **k: None)
+    monkeypatch.setattr(w, "_check_and_publish", lambda *a, **k: None)
     monkeypatch.setattr(w, "_target_words", lambda *a: None)
     result, _ = w._write_case_study({"client_name": "Acme", "problem": "Slow orders",
                                      "solution": "Reworked picking"})
     assert result["success"] is True
     assert "Orders took a week" in result["content"]
     assert result["content"].startswith("# Acme ships faster")
-    assert result["quality"]["human_touch_error"] == "quality_gate_not_run"
+    assert result["quality"]["error"] == "quality_gate_not_run"
     assert stored and "Orders took a week" in stored[0]["markdown"]
 
 
@@ -136,7 +136,7 @@ def test_serp_reads_structured_urls_in_parallel_under_a_deadline(monkeypatch):
                                headers={"content-type": "text/html"})
 
     monkeypatch.setattr(sr, "get_public", get_public)
-    monkeypatch.setattr(cw, "_SERP_DEADLINE", 0.5)
+    monkeypatch.setattr(research, "_SERP_DEADLINE", 0.5)
     started = time.time()
     serp = w._serp_structure("demolition")
     assert time.time() - started < 2

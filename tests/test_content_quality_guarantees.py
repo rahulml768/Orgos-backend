@@ -8,7 +8,7 @@ import pytest
 import app.services.content.content_quality as cq
 from app.services.content import invariants
 from app.services.content.content_quality import (
-    REWRITE_CHUNK_CHARS, ContentQuality, MeaningCheck, Rewrite, _prose_sentences,
+    ContentQuality, _prose_sentences,
     _split_sentences, craft_signals)
 
 
@@ -94,31 +94,6 @@ def test_an_edit_that_would_touch_markup_or_a_line_break_is_not_applied():
 
 # 3 · Meaning is checked across the whole document, and unavailable is not verified.
 
-def _vectors_by_marker(texts):
-    return [[1.0, 0.0] if "CHANGED" not in t else [0.0, 1.0] for t in texts]
-
-
-def test_a_change_late_in_a_long_piece_fails_the_meaning_check(monkeypatch):
-    import app.core.embedding_client as ec
-    monkeypatch.setattr(ec, "embed_texts", _vectors_by_marker)
-    sections = [f"## Part {i}\n\n" + "Plain sentence about the work. " * 60 for i in range(8)]
-    original = "\n\n".join(sections)
-    rewrite = "\n\n".join(sections[:-1] + [sections[-1] + " CHANGED"])
-    result = ContentQuality.check_meaning(original, rewrite)
-    assert result.sections > 1
-    assert result.status == "failed"
-
-
-def test_polish_does_not_pass_when_meaning_could_not_be_checked(monkeypatch):
-    q = gate()
-    monkeypatch.setattr(q, "grammar_check", lambda t: {"status": "verified", "corrected": t})
-    monkeypatch.setattr(q, "humanize", lambda *a: Rewrite("A plain rewrite of it.", "ok"))
-    monkeypatch.setattr(q, "check_meaning", lambda *a: MeaningCheck("unavailable"))
-    report = q.polish("An original draft of it.")
-    assert report["final"] == "A plain rewrite of it."
-    assert report["meaning_verified"] is False
-    assert report["passed"] is False
-
 
 # 4 · Names and figures are compared by code.
 
@@ -136,16 +111,6 @@ def test_rewording_alone_is_not_a_violation():
     before = "NCA Excavating grades 1,500 square feet in Winchester, VA before the pour."
     after = "Before the pour, NCA Excavating grades 1500 square feet in Winchester, VA."
     assert invariants.diff(before, after) == []
-
-
-def test_polish_refuses_a_rewrite_that_changes_a_name(monkeypatch):
-    q = gate()
-    monkeypatch.setattr(q, "grammar_check", lambda t: {"status": "verified", "corrected": t})
-    monkeypatch.setattr(q, "humanize", lambda *a: Rewrite("Call the team at Zavoric now.", "ok"))
-    monkeypatch.setattr(q, "check_meaning", lambda *a: MeaningCheck("verified", 0.99, 1))
-    report = q.polish("Call the team at Zavorik now.")
-    assert report["final"] == "Call the team at Zavorik now."
-    assert report["invariant_violations"] and report["passed"] is False
 
 
 # 5 · Scoring keeps no state between calls.
@@ -177,6 +142,48 @@ def test_a_failed_detector_is_reported_on_that_result_only():
 
 # 6 · A check that did not run is never reported as clean.
 
+def test_a_spelling_guess_is_reported_never_applied(monkeypatch):
+    """"gumline" became "gumlike" in a dental article: the dictionary's first guess."""
+    text = "Plaque builds up along the gumline and teh gums swell."
+
+    class Spell(Checker):
+        def post(self, url, data=None, timeout=None):
+            body, found = data["text"], []
+            for word, fix, rule in (("gumline", "gumlike", {"id": "MORFOLOGIK_RULE_EN_US",
+                                                          "issueType": "misspelling"}),
+                                    ("teh", "the", {"id": "EN_TEH"})):
+                if word in body:
+                    found.append({"offset": body.find(word), "length": len(word),
+                                  "replacements": [{"value": fix}], "rule": rule})
+            return type("R", (), {"status_code": 200, "json": staticmethod(
+                lambda: {"matches": found, "language": {"code": "en-US"}})})()
+    monkeypatch.setattr(cq, "get_client", lambda: Spell())
+    out = gate().grammar_check(text)
+    assert out["corrected"] == text.replace("teh", "the")
+    assert out["spelling_flags"] == ["gumline"] and out["issues"] == 2 and out["fixed"] == 1
+
+
+def test_an_answer_cut_off_at_the_token_limit_is_never_returned(monkeypatch):
+    """DeepSeek thinks inside its budget: an article stopped at "...before anything is
+    scheduled," and was accepted whole."""
+    from types import SimpleNamespace
+    import app.agents.ceo.agent as agent
+    from app.services.content import prose_model
+    calls = []
+
+    def llm_call(_sync, provider_override=None, **kw):
+        calls.append((provider_override, kw["max_tokens"]))
+        cut = provider_override == "deepseek"
+        return SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content="Half an arti" if cut else "Whole article."),
+            finish_reason="length" if cut else "stop")])
+    monkeypatch.setattr(agent, "_llm_call", llm_call)
+    out = prose_model.prose_complete([{"role": "user", "content": "Write."}],
+                                     max_tokens=16000, providers=["deepseek", "cerebras"])
+    assert out == "Whole article."
+    assert calls == [("deepseek", 16000), ("deepseek", 32000), ("cerebras", 16000)]
+
+
 def test_grammar_failure_is_failed_not_zero_issues(monkeypatch):
     monkeypatch.setattr(cq, "get_client", lambda: Checker(fail=True))
     out = gate().grammar_check("Some text with teh typo.")
@@ -184,39 +191,7 @@ def test_grammar_failure_is_failed_not_zero_issues(monkeypatch):
     assert out["corrected"] == "Some text with teh typo."
 
 
-def test_unverified_grammar_blocks_a_pass(monkeypatch):
-    q = gate()
-    monkeypatch.setattr(q, "grammar_check", lambda t: {"status": "failed", "issues": None,
-                                                       "corrected": t})
-    monkeypatch.setattr(q, "humanize", lambda *a: Rewrite("A plain rewrite of it.", "ok"))
-    monkeypatch.setattr(q, "check_meaning", lambda *a: MeaningCheck("verified", 0.99, 1))
-    report = q.polish("An original draft of it.")
-    assert report["grammar_verified"] is False
-    assert report["detector_verified"] is True and report["meaning_verified"] is True
-    assert report["passed"] is False
-
-
 # 7 · Long input is rewritten in chunks; too long is said plainly.
-
-def test_long_input_is_rewritten_in_chunks_and_rejoined(monkeypatch):
-    q, seen = gate(), []
-    monkeypatch.setattr(q, "_rewrite_chunk",
-                        lambda chunk, ct: seen.append(chunk) or Rewrite(chunk.upper(), "ok"))
-    text = "\n\n".join(f"## Part {i}\n\n" + "A plain sentence. " * 150 for i in range(6))
-    out = q.humanize(text)
-    assert out.status == "ok" and len(seen) > 1
-    assert all(len(c) <= REWRITE_CHUNK_CHARS for c in seen)
-    assert all(c.startswith("## Part") for c in seen)       # cut before a heading
-    assert out.text.count("## PART") == 6
-
-
-def test_too_long_input_reports_input_too_large(monkeypatch):
-    q = gate()
-    monkeypatch.setattr(cq, "MAX_REWRITE_CHUNKS", 1)
-    monkeypatch.setattr(q, "grammar_check", lambda t: {"status": "verified", "corrected": t})
-    report = q.polish("A plain sentence. " * 1000)
-    assert report["error"] == "input_too_large"
-    assert report["passed"] is False
 
 
 # 8 · Heuristic parsing.

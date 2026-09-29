@@ -276,8 +276,8 @@ class AccountExecutive(ContentBaseAgent):
         if data.get("assumptions"):
             body += "\n\n## Assumptions\n" + "\n".join(f"- {a}" for a in data.get("assumptions"))
 
-        report = self._humanize_publish(f"Proposal - {client}", body, destination="website",
-                                        target_words=self._target_words(args.get("word_count")))
+        report = self._check_and_publish(f"Proposal - {client}", body,
+                                         target_words=self._target_words(args.get("word_count")))
         final_md = report["final"] if report else body
         self._primary_deliverable = f"# Proposal - {client}\n\n{final_md}"
         self._auto_save(f"Proposal for '{client}': {len(sections)} sections, "
@@ -296,18 +296,13 @@ class AccountExecutive(ContentBaseAgent):
                 " A deal was opened for this proposal and the lead moved to the proposal "
                 "stage. Its value is deliberately unset until somebody states one."
             )
+        result["quality"] = self._quality_summary(report)
         if report:
-            result["quality"] = {"ai_score_before": report["ai_score_before"],
-                                 "ai_score_after": report["ai_score_after"],
-                                 "human_touch_passed": report["passed"],
-                                 "human_touch_error": report.get("error"),
-                                 "fabrication_clean": report.get("fabrication_clean"),
-                                 "placeholders": report.get("placeholders")}
             # What the fabrication gate found, said out loud.
             #
-            # The gate already ran on this proposal - _humanize_publish strips any hard
-            # number the sources do not support and leaves "[PLACEHOLDER - needs a real
-            # figure]" in its place. Nothing surfaced the result, and the hand-off asked the
+            # The gate already ran on this proposal - a hard number the sources do not
+            # support is flagged, and "[PLACEHOLDER - needs a real figure]" marks where
+            # one is missing. Nothing surfaced the result, and the hand-off asked the
             # agent to "flag any [TO CONFIRM] pricing" - a different marker, written by the
             # model when it knows it has no price, not by the gate when it catches one being
             # invented. So a proposal could reach a client with a stripped price in the
@@ -335,11 +330,6 @@ class AccountExecutive(ContentBaseAgent):
                 result["instruction"] += (
                     f" It is SHORT of the {report['word_count_target']}-word target - say so plainly "
                     "and offer to expand it, rather than claiming the target was hit."
-                )
-            if report.get("error"):
-                result["instruction"] += (
-                    " The human-touch gate could NOT run, so this copy is un-humanised - "
-                    "tell the user that honestly."
                 )
         return (result, {"type": "proposal_written", "client": client, "agent": self.ROLE})
 

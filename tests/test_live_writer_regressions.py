@@ -17,7 +17,7 @@ def test_nested_article_is_evidence_of_a_draft_without_flat_tool_names(monkeypat
 
 
 def test_paragraph_has_a_verbatim_article_action(monkeypatch):
-    monkeypatch.setattr(ContentWriter, "_finalize_content", lambda self, report, **kw: report)
+    monkeypatch.setattr(ContentWriter, "_quality_gate", lambda self, draft="", **kw: (draft, {"editorial_status": "reviewed", "editorial_issues": []}))
     writer = ContentWriter.__new__(ContentWriter)
     writer.company_id = "qa"
     writer.node = {"name": "Blake", "role": "content_writer", "department_id": None}
@@ -29,20 +29,3 @@ def test_paragraph_has_a_verbatim_article_action(monkeypatch):
     writer._keep = lambda *a: None
     result, action = writer._write_paragraph("Chair repair", "Write one paragraph. Use only these facts.")
     assert action["article"]["markdown"] == result["content"] == paragraph
-
-
-def test_repeated_sentence_scores_reuse_inference(monkeypatch):
-    import numpy as np
-    from app.services.content import predictability as pr
-
-    calls = []
-    session = SimpleNamespace(run=lambda *a: calls.append(a) or [np.zeros((1, 3, 3))])
-    tokenizer = SimpleNamespace(encode=lambda text: SimpleNamespace(ids=[0, 1, 2]))
-    monkeypatch.setattr(pr, "_load", lambda: (session, tokenizer, {"input_ids"}))
-    pr._perplexity.cache_clear()
-    try:
-        first = pr._perplexity("The same sentence is checked twice.")
-        assert pr._perplexity("The same sentence is checked twice.") == first
-        assert len(calls) == 1
-    finally:
-        pr._perplexity.cache_clear()

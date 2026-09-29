@@ -194,8 +194,54 @@ def issues(report: EditorialReport) -> tuple[list[str], list[str]]:
             [say(f) for f in report.findings if not f.blocking])
 
 
-def constraints(text: str, request: str, target: int | None = None) -> list[str]:
-    """Observable brief requirements, checked without asking a model to count."""
+#: A form of "to be" followed by a past participle: "is required", "was torn down",
+#: "are being hauled". Adjectives that look like participles ("is interested") slip in
+#: now and then; the limit below allows for that.
+_PASSIVE = re.compile(
+    r"\b(?:is|are|was|were|be|been|being|gets?|got)\s+(?:\w+ly\s+)?"
+    r"(?:\w+ed|built|done|made|taken|given|found|seen|known|left|kept|held|sold|paid|"
+    r"brought|thought|told|shown|torn|broken|thrown|driven|written|chosen|put|set|cut|"
+    r"laid|dug|hit|run|spent|lost)\b",
+    re.I)
+#: Share of prose sentences that may be passive. The client's own published posts ran at
+#: 1-4%; our drafts at 9-13% read indirect to their editor.
+PASSIVE_LIMIT = 0.08
+
+
+def passive_sentences(text: str) -> list[str]:
+    return [s for u in prose_units(text) for s in _sentences(u) if _PASSIVE.search(s)]
+
+
+#: Words a search engine reads past. People type "family dental care simi valley"; a
+#: sentence carries it as "family dental care in Simi Valley, CA". Either one counts.
+_GLUE = r"(?:in|at|near|for|of|the|a|an|and|to|your|our|with)"
+
+
+def _keyword_re(keyword: str) -> re.Pattern | None:
+    words = re.findall(r"[a-z0-9]+(?:[-'’][a-z0-9]+)*",
+                       re.sub(r"[‑‐–]", "-", (keyword or "").lower()))
+    if not words:
+        return None
+    gap = rf"[\s,]+(?:{_GLUE}[\s,]+)?"
+    return re.compile(r"(?<![a-z0-9])" + gap.join(re.escape(w) for w in words)
+                      + r"(?![a-z0-9])")
+
+
+def keyword_counts(text: str, keywords) -> dict[str, int]:
+    """How often each keyword appears: case- and hyphen-insensitive, and a small word
+    ("in", "for", "the") between its words or a comma before a state is read past."""
+    low = re.sub(r"[‑‐–]", "-", (text or "").lower())
+    out = {}
+    for k in keywords or []:
+        pattern = _keyword_re(str(k))
+        out[k] = len(pattern.findall(low)) if pattern else 0
+    return out
+
+
+def constraints(text: str, request: str, target: int | None = None,
+                ceiling: int | None = None) -> list[str]:
+    """Observable brief requirements, checked without asking a model to count. Without a
+    length in the request, `target` is the writer's floor and `ceiling` its limit."""
     from app.agents.reply_constraints import reply_word_range
     issues = []
     span = reply_word_range(request)
@@ -203,8 +249,10 @@ def constraints(text: str, request: str, target: int | None = None) -> list[str]
     if span and not span[0] <= words <= span[1]:
         issues.append(f"Length is {words} words; required {span[0]}–{span[1]}.")
     elif span is None and target and words < int(target * .9):
-        # Without a length in the request, `target` is the writer's floor, not a ceiling.
         issues.append(f"Length is {words} words; at least {int(target * .9)} required.")
+    elif span is None and ceiling and words > ceiling:
+        issues.append(f"Length is {words} words; at most {ceiling} allowed - cut filler "
+                      "and repeated points, not the facts.")
     if re.search(r"\b(?:one|single|1)\s+(?:connected\s+)?paragraph\b", request, re.I):
         if "\n" in text.strip() or text.lstrip().startswith("#"):
             issues.append("Return one paragraph without headings.")
@@ -240,8 +288,8 @@ def refuse_edit(current: str, candidate: str, keywords) -> str:
     added = [d for d in invariants.diff(current, candidate) if " added: " in d]
     if added:
         return "it added facts not in the draft: " + "; ".join(added[:4])
-    lost = [k for k in keywords or []
-            if k.lower() in current.lower() and k.lower() not in candidate.lower()]
+    before, after = keyword_counts(current, keywords), keyword_counts(candidate, keywords)
+    lost = [k for k in keywords or [] if before[k] and not after[k]]
     if lost:
         return "it dropped required keywords: " + ", ".join(lost[:4])
     return ""

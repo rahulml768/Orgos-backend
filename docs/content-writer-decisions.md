@@ -5,21 +5,20 @@ here. Tests named in brackets pin each behaviour.
 
 ## Long-form articles
 
-- **Draft on the prose model, as markdown, from a plan.** The article used to be one
-  gpt-oss call returning the whole piece as a JSON string under ~40 rules ("most
-  sentences under 15 words", "lists of 'Label: one plain sentence'", "paragraphs of two
-  or three sentences"). Together they produced a checklist: every section a heading, a
-  line and five "Action:" bullets, every sentence the same length. An NCA Excavating
-  article came out as 850 words of such bullets and scored 50% AI on ZeroGPT. Now:
-  outline (grounded in research) → markdown draft on `PROSE_LLM_PROVIDERS`.
+- **One markdown draft on the prose model, then the shared quality gate.** The article
+  used to be one gpt-oss call returning the whole piece as a JSON string under ~40 rules
+  ("most sentences under 15 words", "lists of 'Label: one plain sentence'"). Together
+  they produced a checklist: every section a heading, a line and five "Action:" bullets.
+  An NCA Excavating article came out as 850 words of such bullets and scored 50% AI on
+  ZeroGPT. Now: one draft on `PROSE_LLM_PROVIDERS`, checked and - only on failure -
+  fixed through an auto-prompted round (docs/content-quality-gate.md).
 - **Length.** A founder's number is enforced exactly. Without one, the article is sized
   to the ranking median (1,200–2,200 words for a blog) and only a draft well short of it
-  is topped up; padding a good draft to an exact count (commit c93b020) made it worse.
-- **The outline budget.** A reasoning model spends part of `max_tokens` before it answers;
-  at 8,000 the plan was cut off mid-JSON, so the budget is 16,000.
-- **The founder's headline is the H1.** Told to put the keyword in the H1, the writer
-  shipped "…Tear-Down Project? | Demolition and Excavation Services". A rewrite pass once
-  dropped the "# " and left the headline as body text; `_finish_article` restores it.
+  (under 80% of that) is sent back; padding a good draft to an exact count (commit
+  c93b020) made it worse.
+- **The founder's headline is the H1, set in code.** The writer extended it ("…Tear-Down
+  Project? | Demolition and Excavation Services") and once rewrote it outright. When the
+  topic appears word for word in the request, `_normalize_draft` puts it back exactly.
 - **The article reaches the chat verbatim.** Handed to Alex to "show verbatim", it was
   retyped by his model with licence to fix it; the FAQ, author bio and call to action
   disappeared. The article now travels on the tool action and is streamed as-is
@@ -38,10 +37,65 @@ here. Tests named in brackets pin each behaviour.
 - **"We" speaks only for what the client's site says.** An FAQ that never named the
   company said "we map out the critical root zones"; the claims check now also reads
   sections that speak as "we".
+- **The site is read whole, without its menus.** Alamo Family Dentistry's menus filled
+  the first 18 of `read_site`'s 30 paragraphs, so a linked post lost its second half and
+  the "client" text was mostly navigation. The writer reads 150 paragraphs per page
+  (`read_site(max_blocks=)`) and drops any paragraph found on two pages it read (menu,
+  footer). Short site-wide lines (address, phone) and the menu labels (its services) are
+  kept once. The homepage is always the client base, even when the founder linked a post.
+- **A linked post is read as the client's existing post.** With three post links in one
+  message, each article takes the link whose address shares its topic's words, reads it,
+  and is told to cover what it misses without reusing its sentences. Text typed straight
+  after a link (".../simi-valley/in3 ke bna") made it a 404; the parent path is tried.
+- **Service pages are picked by rare words.** Every Alamo address contains
+  "simi-valley", so counting shared words picked pages at random. Words are weighted by
+  how few links carry them, and blog posts are not service pages.
+- **A client's article is searched as written.** The contextual search appends our own
+  industry to the query and keeps only our trusted sources; for a client it now runs in
+  factual mode, the query exactly as the writer made it.
 - **Research can be switched off.** "Use only the information below", "don't browse",
   "sirf ye data use karo" set `research: not allowed` in the brief (inherited on
   revisions), and the tool takes `external_research: false`. Either one keeps the piece
   to the founder's material. The old exact-phrase regex missed most wordings.
+
+## Keywords when the founder names none
+
+Before, a topic-only brief reached the writer with the topic as its "keyword": nothing
+was researched and keyword use could not be checked. Now (`keyword_research.py`):
+
+- **Whose keywords.** A keyword is the founder's only when its words follow the word
+  "keyword" in what they wrote. Alex guessing one from a topic or a post's address does
+  not count: it becomes an autocomplete seed.
+- **Signals, all free.** Google autocomplete for the topic phrase the client's site also
+  uses, the titles and headings of the pages that rank, the client's site (text, menu
+  labels) and the existing post. One model call chooses a primary keyword, up to five
+  secondary keywords, the search intent, the angle, what to cover and what the existing
+  post misses.
+- **Only what was seen.** Code keeps a keyword only when all its words are in one search,
+  title, heading or label. The client's own trade and place words may be added ("Emergency
+  Dentist" on the menu grounds "emergency dentist in Simi Valley"). A word found neither
+  in the topic nor on the client's site needs two lines, which keeps a competitor's name
+  from one autocomplete entry out ("aura family dentistry simi valley").
+- **No cannibalising.** All three Alamo posts first chose "family dentist in Simi
+  Valley", the homepage's own title. A post's primary keyword is never the homepage's
+  head term while a specific phrase is on the list. In a series, the primary must carry
+  a word only this topic has ("schedule", "services"); two posts had both taken "family
+  dental care simi valley".
+- **What people type, not headlines.** Seeded with the core phrase alone, the posts
+  chose their own headlines as keywords. Seeds now include the topic's lead-in ("how to
+  choose the right family dentist" found "how to choose the right dentist for your
+  family"), trade questions ("what does a family dentist", "family dentist vs") and the
+  topic's distinct words. A keyword over six words must match a real search, and needs
+  two uses, not four.
+- **Questions are headings.** "what does a family dentist do" forced into a sentence
+  came out as "wondered what does a family dentist do". Direct questions are answered
+  under a heading worded as the question; "how to ..." stays a keyword.
+- **Search wording, sentence wording.** Keywords count with a small word between their
+  words and a comma before a state ("family dental care simi valley ca" is found in
+  "family dental care in Simi Valley, CA"), so the writer never has to write the typed
+  form. The audit no longer re-counts keywords or length; code does.
+- The research is added to the brief, reported as `keyword_research`, and noted on the
+  article card. Researched keywords get the same minimum-use checks as the founder's.
 
 ## SERP study
 

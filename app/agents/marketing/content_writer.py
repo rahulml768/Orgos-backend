@@ -9,13 +9,13 @@ Decisions and their history: docs/content-writer-decisions.md.
 
 from __future__ import annotations
 
-import json as _json
 import re
-from concurrent.futures import ThreadPoolExecutor, wait
-from urllib.parse import urljoin, urlparse
 
 from app.agents.base import tool
-from app.agents.marketing.content_base import ContentBaseAgent, count_words
+from app.agents.marketing.content_base import ContentBaseAgent
+from app.agents.marketing.writer_formats import WriterFormatsMixin
+from app.agents.marketing.writer_publishing import WriterPublishingMixin
+from app.agents.marketing.writer_research import WriterResearchMixin
 from app.core.logger import get_logger
 from app.agents.marketing.brand_voice_specialist import (
     BRAND_POSITIONING_MEMORY_TYPE,
@@ -27,70 +27,15 @@ from app.agents.marketing.brand_voice_specialist import (
 log = get_logger(__name__)
 
 _SOCIAL_FORMAT = r"\b(?:linkedin|twitter|tweets?|instagram|facebook|social|x post)\b"
-#: SERP study limits: pages read concurrently, each bounded in time and size, and the
-#: whole study bounded so a slow result page cannot hold up the article.
-_SERP_MAX_BYTES = 2_000_000
-_SERP_DEADLINE = 20.0
 
 
-class ContentWriter(ContentBaseAgent):
+class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMixin,
+                    ContentBaseAgent):
 
     ROLE = "content_writer"
     # Room for the client's own pages (~7.5k chars) and the web research after them.
     _EVIDENCE_CHARS = 18000
 
-    @staticmethod
-    def _predictability_enabled() -> bool:
-        # Detector-driven paragraph searches are opt-in for the writer. The last
-        # editor selects for supported, useful prose, not a lower proxy score.
-        import os
-        return os.getenv("PREDICTABILITY_PASS", "").strip().lower() in {"1", "true", "on"}
-
-    def _finalize_content(self, report: dict, *, sources: str,
-                          target_words: int | None = None, keywords: list | None = None) -> dict:
-        from app.services.content.editorial_review import review_copy, constraints
-        job = getattr(self, "_job", None)
-        request = getattr(job, "request", "") or getattr(self, "_task", "")
-        earlier = "\n".join(getattr(job, "earlier_requests", []) or [])
-        evidence = f"{earlier}\n{sources}".strip()
-        original = report["final"]
-        try:
-            names = [n for n in self._editor_company_names(sources) if n]
-        except Exception:
-            names = []
-        result = review_copy(original, request=request, sources=evidence,
-                             complete=self._editorial_json, target=target_words,
-                             keywords=list(keywords or []), names=names)
-        final = result.text
-        report["final"] = final
-        report["editorial_status"] = result.status
-        report["editorial_issues"] = list(result.issues)
-        report["editorial_rounds"] = result.rounds
-        report["repetition"] = result.repetition
-        # Editorial issues include readability and format, not just unsupported facts,
-        # so only the audit's unsupported blocks bear on fabrication - and an audit that
-        # did not run leaves the fabrication gate's own result standing.
-        if result.status in ("reviewed", "needs_revision"):
-            report["fabrication_clean"] = (bool(report.get("fabrication_clean", True))
-                                           and result.unsupported == 0)
-        report["keywords_missing"] = self._missing_keywords(final, keywords or [])
-        report["placeholders"] = len(re.findall(r"\[PLACEHOLDER[^\]]*\]", final))
-        report["word_count"] = len(final.split())
-        report["word_count_target"] = target_words
-        report["word_count_met"] = not any(i.startswith("Length is") for i in constraints(final, request, target_words))
-        if final != original:
-            report.update(self._quality.measure_final(final))
-            report["grammar_verified"] = False
-            report["meaning_verified"] = False
-            report["grammar_status"] = report["meaning_status"] = "needs_recheck"
-            report["passed"] = False
-        if result.status != "reviewed" or report["keywords_missing"] or report["placeholders"]:
-            report["passed"] = False
-        return report
-
-    def _editorial_json(self, system: str, user: str, *, max_tokens: int = 6000) -> dict:
-        from app.services.content.prose_model import EDITOR_PROVIDERS
-        return self._prose_json(system, user, max_tokens=max_tokens, providers=EDITOR_PROVIDERS)
 
     def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800) -> dict:
         # Nested writing calls do not inherit the employee's specialty prompt.
@@ -272,8 +217,8 @@ class ContentWriter(ContentBaseAgent):
                 "write_blog_post",
                 "Write ONE full long-form article: SEO-aware, on-brand, with headers, intro, body, CTA. "
                 "For more than one article in the same ask, use write_blog_series instead. "
-                "Exports the structure as CSV/xlsx AND a humanised .md (passes a human-touch gate: "
-                "grammar fixed, de-AI'd, reads human-written - meaning unchanged).",
+                "Saves the article as .md after the quality gate (keywords, length, claims "
+                "checked against sources, grammar fixed).",
                 {
                     "topic": {"type": "string",
                               "description": "The founder's topic or headline, exactly as "
@@ -457,14 +402,6 @@ class ContentWriter(ContentBaseAgent):
         return bool(own and self._wants_paragraph(request)
                     and not re.search(own, request, re.I))
 
-    def _external_research_allowed(self, args: dict) -> bool:
-        """Off when the tool call says so (the agent read the founder's words) or when the
-        brief recorded "use only my facts" / "don't browse" on this or an earlier turn."""
-        flag = args.get("external_research")
-        if flag is False or str(flag).strip().lower() in {"false", "no", "0"}:
-            return False
-        brief = getattr(getattr(self, "_job", None), "brief_value", lambda key: "")
-        return brief("research") != "not allowed"
 
     def _execute_extra(self, name: str, args: dict):
         request = getattr(getattr(self, "_job", None), "request", "") or getattr(self, "_task", "")
@@ -560,235 +497,6 @@ class ContentWriter(ContentBaseAgent):
 
     # ── Tool implementations ───────────────────────────────────────────────────
 
-    def _serp_structure(self, keyword: str, max_pages: int = 5) -> dict:
-        """What ranks for this keyword, measured from the live top results: length,
-        headings and question headings. {} when nothing could be read - the article
-        still writes, without the competitive shape."""
-        try:
-            import httpx
-            from app.services.analytics.site_reader import get_public
-            from app.services.seo.seo_audit_service import _H2, _NONTEXT, _text
-        except Exception:
-            return {}
-        results = self._search_results(keyword, max_results=8)
-        urls, hosts = [], set()
-        for r in results if isinstance(results, list) else []:
-            url = str(r.get("url") or r.get("link") or "").strip()
-            parsed = urlparse(url)
-            host = (parsed.hostname or "").lower()
-            if parsed.scheme in ("http", "https") and host and host not in hosts:
-                hosts.add(host)
-                urls.append(url)
-        urls = urls[:max_pages + 2]      # a couple spare for pages that fail
-        if not urls:
-            return {}
-
-        def read(url: str) -> dict | None:
-            # get_public refuses private addresses and checks every redirect hop.
-            try:
-                r = get_public(url, _SERP_MAX_BYTES, timeout=httpx.Timeout(8.0, connect=3.0))
-            except Exception:
-                return None
-            ctype = r.headers.get("content-type", "")
-            if r.status_code != 200 or (ctype and "html" not in ctype):
-                return None
-            h2s = [_text(h)[:80] for h in _H2.findall(r.text)[:14]]
-            return {"url": url, "word_count": len(_text(_NONTEXT.sub(" ", r.text)).split()),
-                    "headings": h2s}
-
-        pool = ThreadPoolExecutor(max_workers=min(5, len(urls)))
-        futures = [pool.submit(read, u) for u in urls]
-        done, _ = wait(futures, timeout=_SERP_DEADLINE)
-        # Not a `with` block: that would wait for a stalled page past the deadline.
-        pool.shutdown(wait=False, cancel_futures=True)
-        pages = [f.result() for f in futures if f in done and f.result()][:max_pages]
-        if not pages:
-            return {}
-        all_h2 = [h for p in pages for h in p["headings"]]
-        faqs = [h for h in all_h2 if h.strip().endswith("?")]
-        wcs = sorted(p["word_count"] for p in pages)
-        return {
-            "pages_measured": len(pages),
-            "median_words": wcs[len(wcs) // 2],
-            "range_words": [wcs[0], wcs[-1]],
-            "competitor_headings": all_h2[:24],
-            "questions_they_answer": list(dict.fromkeys(faqs))[:10],
-        }
-
-    def _write_paragraph(self, topic: str, request: str):
-        """A requested excerpt keeps its format through editing and export."""
-        from app.agents.reply_constraints import reply_word_range
-
-        job = getattr(self, "_job", None)
-        earlier = "\n".join(getattr(job, "earlier_requests", []) or [])
-        sources = f"Earlier founder briefs:\n{earlier}\n\nCurrent brief (overrides earlier):\n{request}"
-        span = reply_word_range(request)
-        # Founder-supplied facts only: the structured research flag, or an exercise the
-        # founder called fictional (company context would be the wrong company's facts).
-        supplied_only = (not self._external_research_allowed({})
-                         or bool(re.search(r"\bfictional\b", sources, re.I)))
-        instruction = (
-            "Write the requested finished paragraph. Return JSON with one key: paragraph. "
-            "One connected paragraph only, no title, lists, notes or operational instructions. "
-            "Use the supplied facts; an earlier generated draft is not factual evidence. "
-            "Preserve names, exact requested ending, and word range. Every sentence must add "
-            "useful explanation. Develop why the supplied steps matter to the reader without "
-            "inventing capabilities, methods, guarantees, customer experiences or results. "
-            "Do not turn a written estimate into a promise of no surprises, a fixed final "
-            "bill or guaranteed repairability. Describe what it helps the reader decide. "
-            "Use plain verbs and address the reader directly where appropriate. Avoid "
-            "ceremonial openings and abstract business language. Do not add a slogan or "
-            "force fragments, rhetorical questions or contractions. A connected paragraph "
-            "contains several complete sentences, not one sentence joined by commas and "
-            "semicolons. Split a sentence that carries several separate ideas; keep each "
-            "sentence under 40 words. Do not add intermediate service decisions or extra "
-            "inspection methods that the brief did not supply."
-            " Keep the named subject/company from the earlier brief when revising the same "
-            "piece. A photo may show visible damage; never say it confirms joint tightness, "
-            "hidden damage or replaces an in-person check. Return article text only: no "
-            "AI status, detector claims or quality notes inside the paragraph."
-        )
-        data = self._llm_json_ctx(instruction, sources, max_tokens=1600,
-                                  include_company_context=not supplied_only, critique_copy=False)
-        draft = str(data.get("paragraph") or "").strip()
-        if not draft:
-            return self._empty_llm("write_blog_post")
-        # Review against the founder's facts, not a stylistic detector score.
-        reviewed = self._llm_json_ctx(
-            instruction + " Edit the candidate below. For this review return JSON keys in "
-            "this order: unsupported_claims (quotes lacking support in the founder briefs), "
-            "style_issues (quotes that are filler, stiff or repetitive), paragraph (the full "
-            "corrected text). Do the checks BEFORE rewriting. A plausible business practice "
-            "is still unsupported if the brief never established it. Explain implications "
-            "of the supplied facts without describing extra inspection steps or services. "
-            "Replace formal noun phrases with plain verbs, keep causal explanation and "
-            "remove repetition. Count words before returning.",
-            sources + f"\n\nCandidate, NOT a factual source:\n{draft}",
-            max_tokens=1600, include_company_context=not supplied_only, critique_copy=False)
-        revised = str(reviewed.get("paragraph") or "").strip()
-        if revised:
-            draft = revised
-        if span and not span[0] <= len(draft.split()) <= span[1]:
-            fitted = self._llm_json_ctx(
-                instruction + f" The candidate has {len(draft.split())} words; revise it to "
-                f"{span[0]} to {span[1]} words. Add explanation only from the brief when "
-                "expanding. Return JSON with paragraph.",
-                sources + f"\n\nCandidate, NOT a factual source:\n{draft}",
-                max_tokens=1600, include_company_context=not supplied_only, critique_copy=False)
-            candidate = str(fitted.get("paragraph") or "").strip()
-            if candidate and span[0] <= len(candidate.split()) <= span[1]:
-                draft = candidate
-        draft = " ".join(draft.split())
-        if any(len(sentence.split()) > 45 for sentence in re.split(r"[.!?]+\s+", draft)):
-            edited = self._llm_json_ctx(
-                instruction + " The candidate contains a run-on sentence. Split it at the "
-                "idea boundaries into complete sentences, each under 40 words. Preserve "
-                "the existing meaning and final sentence. Return JSON with paragraph.",
-                sources + f"\n\nCandidate, NOT a factual source:\n{draft}",
-                max_tokens=1600, include_company_context=not supplied_only, critique_copy=False)
-            candidate = " ".join(str(edited.get("paragraph") or "").split())
-            if (candidate and (not span or span[0] <= len(candidate.split()) <= span[1])
-                    and all(len(s.split()) <= 45 for s in re.split(r"[.!?]+\s+", candidate))):
-                draft = candidate
-        final_report = self._finalize_content({"final": draft, "passed": False}, sources=sources)
-        draft = final_report["final"]
-        self._primary_deliverable = draft
-        self._keep(self._files.write_doc(
-            self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
-            title=topic, markdown=draft))
-        count = len(draft.split())
-        return (
-            {"success": True, "content": draft, "word_count": count,
-             "quality": {"editorial_status": final_report.get("editorial_status"),
-                         "editorial_issues": final_report.get("editorial_issues", [])},
-             "word_count_met": not span or span[0] <= count <= span[1],
-             "instruction": "Return this exact finished paragraph. No title, introduction, "
-                            "QA notes or word-count label. It is a draft, not a completed external action."},
-            {"type": "write_blog_post", "topic": topic, "agent": self.ROLE,
-             "article": {"markdown": draft, "title": topic,
-                         "writer": (getattr(self, "node", None) or {}).get("name") or "",
-                         "word_count": count, "notes": (
-                             [] if final_report.get("editorial_status") == "reviewed" else
-                             ["Final editorial review still needs revision; this draft is not cleared for publication."]
-                             + [f"Still open: {i}" for i in final_report.get("editorial_issues", [])[:3]])}},
-        )
-
-    def _client_site_brief(self) -> str:
-        """The client's own site - the only source for what a client offers and where.
-        "" when the job is for us or the site cannot be read."""
-        url = self._foreign_site_url() if hasattr(self, "_foreign_site_url") else ""
-        if not url:
-            return ""
-        try:
-            from app.services.analytics.site_reader import read_site
-            site = read_site(url)
-        except Exception as e:
-            log.info(f"client site not read: {e}")
-            return ""
-        if not site.get("success"):
-            return ""
-        heads = [str(h.get("text") if isinstance(h, dict) else h).strip()
-                 for h in (site.get("headings") or [])]
-        blocks = [str(b.get("text") if isinstance(b, dict) else b).strip()
-                  for b in (site.get("text_blocks") or [])]
-        body = " ".join(b for b in blocks if b)[:2600]
-        extra = "".join(f"\n{label} ({href}): {text}"
-                        for label, href, text in self._client_subpages(site, read_site))
-        return ("CLIENT - the company this article is written for, from its own site "
-                f"({site.get('url')}). This is the only source for what it offers and where:\n"
-                f"Title: {site.get('title') or ''}\n"
-                f"Description: {site.get('description') or ''}\n"
-                f"Headings: {' | '.join(h for h in heads if h)[:900]}\n"
-                f"Page text: {body}" + extra)
-
-    @staticmethod
-    def _site_host(url: str) -> str:
-        return (urlparse(url).hostname or "").lower().removeprefix("www.")
-
-    def _client_subpages(self, site: dict, read_site) -> list[tuple[str, str, str]]:
-        """The client's About page (who runs it) and the two pages closest to what was
-        asked for (what it actually does). Links are resolved against the homepage and
-        kept only when they are on the client's own host; read_site refuses private
-        addresses."""
-        home = str(site.get("url") or "").strip()
-        home_host = self._site_host(home)
-        if not home_host:
-            return []
-        job = getattr(self, "_job", None)
-        asked = f"{getattr(job, 'request', '') or ''} {getattr(self, '_task', '') or ''}"
-        want = {w for w in re.findall(r"[a-z]{4,}", asked.lower())}
-        about, scored, seen = "", [], {home.rstrip("/")}
-        for link in site.get("links") or []:
-            raw = str(link.get("url") if isinstance(link, dict) else link).strip()
-            label = str(link.get("text") if isinstance(link, dict) else "")
-            href = urljoin(home, raw).split("#", 1)[0].rstrip("/")
-            parsed = urlparse(href)
-            if (parsed.scheme not in ("http", "https") or self._site_host(href) != home_host
-                    or href in seen):
-                continue
-            seen.add(href)
-            words = set(re.findall(r"[a-z]{4,}", f"{parsed.path} {label}".lower()))
-            if not about and "about" in words:
-                about = href
-                continue
-            if words & want:
-                scored.append((len(words & want), href))
-        closest = [h for _, h in sorted(scored, key=lambda x: -x[0])[:2]]
-        out = []
-        for label, href, cap in ([("About page", about, 1600)]
-                                 + [("Service page", h, 1500) for h in closest]):
-            if not href:
-                continue
-            try:
-                page = read_site(href)
-            except Exception:
-                continue
-            if page.get("success"):
-                text = " ".join(str(b.get("text") if isinstance(b, dict) else b).strip()
-                                for b in (page.get("text_blocks") or []))[:cap]
-                if text:
-                    out.append((label, href, text))
-        return out
 
     @staticmethod
     def _drop_repeated_title(md: str, title: str) -> str:
@@ -805,12 +513,27 @@ class ContentWriter(ContentBaseAgent):
         return "\n".join(lines)
 
     # ── Long-form drafting ─────────────────────────────────────────────────────
-    # A plan grounded in the research, then the article as plain markdown, both on the
-    # prose model. Why: docs/content-writer-decisions.md.
+    # The brief and the writer's rules, then one draft on the prose model; the quality
+    # gate does the rest. Why: docs/content-writer-decisions.md.
 
     #: Length when nobody asked for one: the ranking median, held to a sensible range.
     _BLOG_WORDS = {"website": (700, 1000, 1400)}
-    _BLOG_WORDS_DEFAULT = (1200, 1500, 2200)
+    #: (min, default, max) target. The client's own published posts run ~900 words and its
+    #: editor asked for a word limit; ours ran to 1,900.
+    _BLOG_WORDS_DEFAULT = (1000, 1200, 1400)
+    #: How far past the target a piece may run before it is sent back to be cut.
+    _CEILING = 1.15
+
+    def _blog_limits(self, asked: int | None, target: int, kw: str, secondary: list):
+        """(floor, ceiling, keyword minimums). The main keyword about once per 350 words
+        (at least four), each secondary keyword at least twice - the editor asked for more
+        than the one mention each they were getting. A question-length keyword ("how to
+        choose the right dentist for your family") four times over is stuffing: twice."""
+        ceiling = int((asked or target) * (1.1 if asked else self._CEILING))
+        keyword_min = {k: 2 for k in secondary if k}
+        if kw:
+            keyword_min[kw] = max(4, round(target / 350)) if len(kw.split()) <= 6 else 2
+        return asked or target, ceiling, keyword_min
 
     _DEST_BRIEF = {
         "website": "This is for OUR OWN website page - concise, benefit-led, scannable, "
@@ -827,18 +550,22 @@ class ContentWriter(ContentBaseAgent):
         return min(max(int(median), low), high) if median else default
 
     def _blog_brief(self, topic: str, kw: str, secondary: list, audience: str, tone: str,
-                    dest_brief: str, target: int) -> str:
-        """What the article is and the rules it keeps - read by the planner and the writer."""
+                    dest_brief: str, target: int, ceiling: int | None = None,
+                    keyword_min: dict | None = None) -> str:
+        """What the article is and the rules it keeps - read by the writer and the coach."""
+        limit = f", never more than {ceiling}" if ceiling else ""
+        uses = "; ".join(f"'{k}' at least {n} times" for k, n in (keyword_min or {}).items())
         return (
             f"THE ASSIGNMENT: a full article titled or about '{topic}', target keyword "
             f"'{kw}'{self._opt_list('secondary keywords', secondary)}"
-            f"{self._opt('audience', audience)}, tone: {tone}, about {target} words.\n"
+            f"{self._opt('audience', audience)}, tone: {tone}, about {target} words{limit}.\n"
             f"{dest_brief}\n"
             "THE TITLE: when the founder gave the topic as a headline, that headline is the "
             "H1 exactly as they wrote it - nothing added to it, not even the keyword.\n"
-            "KEYWORDS: the target keyword belongs in the opening paragraph, at least one "
-            "subheading and the close, and in the H1 when the H1 is yours to write. Every "
-            "secondary keyword appears at least once, worked into a sentence where it "
+            + (f"KEYWORD USE: {uses}.\n" if uses else "")
+            + "KEYWORDS: the target keyword belongs in the opening paragraph, at least one "
+            "subheading, the body and the close, and in the H1 when the H1 is yours to write. "
+            "Spread every keyword through the piece, each use worked into a sentence where it "
             "genuinely fits - never listed, never bold, never stuffed. A keyword the founder "
             "named and the article leaves out is a brief not met.\n"
             "A CLIENT'S ARTICLE: when a CLIENT block is in the material, everything said about "
@@ -859,20 +586,6 @@ class ContentWriter(ContentBaseAgent):
             "default here."
         )
 
-    def _prose_json(self, system: str, user: str, *, max_tokens: int = 6000,
-                    providers: list[str] | None = None) -> dict:
-        """A JSON answer from the prose model; {} when none parses."""
-        from app.services.content.prose_model import prose_complete
-        raw = prose_complete([{"role": "system", "content": system},
-                              {"role": "user", "content": user}],
-                             temperature=0.4, max_tokens=max_tokens, providers=providers)
-        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw or "").strip()
-        i, j = raw.find("{"), raw.rfind("}")
-        try:
-            data = _json.loads(raw[i:j + 1]) if i >= 0 and j > i else {}
-        except ValueError:
-            return {}
-        return data if isinstance(data, dict) else {}
 
     def _founder_words(self) -> str:
         job = getattr(self, "_job", None)
@@ -882,69 +595,6 @@ class ContentWriter(ContentBaseAgent):
         except Exception:
             return ""
 
-    def _blog_evidence(self, topic: str, kw: str, request: str, destination: str,
-                       research: bool) -> tuple[str, dict]:
-        """(evidence, serp). With research allowed: the web, the client's own site and the
-        SERP study. Without it: the founder's own words and nothing else."""
-        if not research:
-            log.info(f"blog research: founder's material only for '{topic[:60]}'")
-            return request, {}
-        evidence = self._search_web(f"{topic} {kw}", max_results=6)
-        client = self._client_site_brief()
-        if client:
-            evidence = f"{client}\n\n{evidence}".strip()
-        if evidence:
-            log.info(f"blog research: {len(evidence)} chars of evidence for '{topic[:60]}'")
-        else:
-            log.warning(f"blog research returned nothing for '{topic[:60]}'")
-        # A guest post is judged by its host, not the SERP.
-        serp = self._serp_structure(kw) if destination in ("blog", "website") else {}
-        if serp:
-            log.info(f"blog SERP study: {serp['pages_measured']} ranking pages, "
-                     f"median {serp['median_words']}w")
-        return evidence, serp
-
-    @staticmethod
-    def _serp_brief(serp: dict) -> str:
-        if not serp:
-            return ""
-        return ("\n\nWHAT RANKS FOR THIS KEYWORD (measured from the live top results - shape "
-                "the outline to compete with it, do not copy it):\n"
-                + _json.dumps(serp, indent=1)[:2200]
-                + "\n\nA piece far thinner than everything that ranks will not compete. COVER "
-                  "the subtopics in competitor_headings that genuinely belong, and ANSWER the "
-                  "questions_they_answer that fit inside the sections, not by piling them into "
-                  "the FAQ. Do not add a heading only because a competitor has it.")
-
-    def _blog_outline(self, brief: str, grounding: str, target: int) -> dict:
-        """The plan: the reader, the one thing the piece argues, and sections each carrying
-        the specific material they will explain."""
-        founder = self._founder_words()
-        return self._prose_json(
-            "You plan web articles for an experienced editor. Return JSON only.",
-            (f"{founder}\n\n" if founder else "") + brief
-            + f"\n\nMATERIAL (research, the client's own site, context):\n{grounding}\n\n"
-            "Plan this article. The founder's requested section count and prose format "
-            "override defaults. For short articles use two or three body sections; only "
-            "use six to nine when the word budget supports them. Headings are what this reader "
-            "would ask or search, in their words - a mix of questions and plain statements, "
-            "not all one form. Each section lists what it will actually explain: specific "
-            "checks, decisions, costs to plan for, mistakes, the order things happen in - "
-            "drawn from the material wherever it has them. Mark a section 'list' or 'steps' "
-            "only when its content really is a set or a sequence; at most a third of them. "
-            "Give each section a word budget. Keep the introduction under 15% of the "
-            f"{target}-word total. Include a FAQ only if requested or the budget allows it; "
-            "omit it for short articles or an explicitly requested section count. "
-            "The introduction, body and close together must fit the total word budget.\n"
-            "Return JSON: {\"title\": str, \"meta_description\": str (under 155 characters), "
-            "\"reader\": str (who is searching this and what worries them - one sentence), "
-            "\"angle\": str (the one thing this article argues - one sentence), "
-            "\"sections\": [{\"heading\": str, \"covers\": [str], \"format\": "
-            "\"prose\"|\"list\"|\"steps\", \"words\": int}], \"faq\": [str] (four or five "
-            "questions the sections do not already answer)}",
-            # A reasoning model spends part of this before answering; at 8000 the plan
-            # came back cut off mid-JSON.
-            max_tokens=16000)
 
     _WRITER_SYSTEM = (
         "The founder's explicit length, section count, format and exact ending override "
@@ -958,9 +608,13 @@ class ContentWriter(ContentBaseAgent):
         "VOICE\n"
         "- Talk to the reader as 'you'. Where the article is for a company and the material "
         "supports it, the company may speak as 'we'.\n"
-        "- Vary the rhythm the way people do. Some sentences are four words. Others run to "
-        "twenty-five or thirty because they carry a reason with them. Never three in a row "
-        "of the same length or opening.\n"
+        "- Active voice: say who does what ('the crew hauls the debris', not 'the debris is "
+        "hauled'). Passive only where nobody knows or cares who acts.\n"
+        "- Every sentence complete and grammatical - no fragments ('A new build. A parking "
+        "pad.'), no comma splices.\n"
+        "- No fluff and no hype: every sentence adds a fact, a reason or a step. No setup "
+        "lines, no restating, no overstatement ('the quiet deal-breaker', 'always', 'the "
+        "best').\n"
         "- Contractions where a person would use them.\n"
         "- The words people in this trade actually use for their equipment, materials and "
         "steps, where the material supports them. Specific beats safe: generic, "
@@ -975,11 +629,24 @@ class ContentWriter(ContentBaseAgent):
         "- Hold a view where the material supports one, and say it plainly.\n"
         "- Plain, everyday words. Cut any phrase that is there to sound a certain way rather "
         "than to say something: if deleting it loses nothing but polish, delete it.\n"
+        "WHAT READS AS GENERATED - ZeroGPT highlighted it in our articles; the one made of "
+        "advice read as human (27.8%), the ones describing a company or its services did "
+        "not (45-63%):\n"
+        "- Describing instead of advising. A sentence about the company ('At X, patients of "
+        "all ages are welcome') or defining a service ('A crown covers a tooth...') becomes "
+        "what the reader should ask, check, do or expect ('Ask whether the crown is made on "
+        "site or sent to a lab'). Explain a service through the reader's situation.\n"
+        "- A line any writer could put in any article about any business, and a closing "
+        "line that sums a paragraph up. If it would fit a competitor's page unchanged, cut "
+        "it or tie it to a detail from the material.\n"
+        "- Even rhythm: vary sentence length, with short complete sentences among long ones.\n"
         "SHAPE\n"
         "- H1 title. Then an opening of two or three short paragraphs, no heading, that "
-        "starts from the reader's actual situation and what getting it wrong costs them. "
-        "Never open with a definition, 'In today's...', 'When it comes to...', or "
-        "'Whether you're...', and never restate the title.\n"
+        "starts from one specific detail: something from the material (a service, a place, "
+        "how the company works) or one particular situation with a named thing in it. "
+        "Never open with a generalisation about what people usually do, a definition, "
+        "'In today's...', 'When it comes to...', or 'Whether you're...', and never restate "
+        "the title.\n"
         "- The planned sections as ## headings, each near its word budget and built on its "
         "planned material. Never open a section by restating its heading.\n"
         "- Mostly prose. A list only where the plan marks one; its items are full sentences, "
@@ -988,38 +655,33 @@ class ContentWriter(ContentBaseAgent):
         "- For a company's article, one natural sentence mid-way inviting the reader to "
         "talk to the company about what it actually does, and a short close with one call "
         "to action. Never a labelled 'CTA', never a heading naming one.\n"
-        "- '## Frequently Asked Questions' near the end: the planned questions as ### "
-        "headings, each answered in two to four sentences.\n"
+        "- '## Frequently Asked Questions' near the end: three or four of the planned "
+        "questions as ### headings, each answered in two or three sentences of advice - what "
+        "to ask, check or do, and why - never a definition or a restatement of the question.\n"
         "- When the material says who runs the company, end with a two-sentence author bio "
         "from those facts alone; never name a person the material does not name.\n"
         "- No horizontal rules, no emoji, no em dashes, no bold keywords.\n"
         "Output ONLY the article in markdown - no preamble, no notes, no code fence."
     )
 
-    def _draft_article(self, brief: str, grounding: str, outline: dict, target: int,
-                       extra: str = "") -> str:
+    def _draft_article(self, brief: str, grounding: str, target: int, extra: str = "") -> str:
         """One article in markdown. `extra` is an improved instruction for this attempt
         (see draft_loop); it overrides the defaults where they conflict."""
         from app.services.content.prose_model import prose_complete
         founder = self._founder_words()
-        plan = _json.dumps(outline, indent=1, ensure_ascii=False) if outline else (
-            "(no plan - plan the sections yourself, then follow the founder's format and "
-            "total word budget)")
         out = prose_complete(
             [{"role": "system", "content": self._WRITER_SYSTEM},
              {"role": "user", "content":
                  (f"{founder}\n\n" if founder else "") + brief
                  + f"\n\nMATERIAL (the only source of facts):\n{grounding}"
-                 + f"\n\nTHE PLAN:\n{plan}"
+                 + "\n\nPlan the sections yourself, then follow the founder's format and "
+                   "total word budget."
                  + (f"\n\nINSTRUCTIONS FOR THIS ATTEMPT (they win where they conflict with "
                     f"the defaults above):\n{extra}" if extra else "")
                  + f"\n\nWrite the finished article now, about {target} words."}],
-            temperature=0.75, max_tokens=16000)
+            temperature=0.75, max_tokens=16000, thinking=False)
         return self._unfence(out)
 
-    @staticmethod
-    def _unfence(text: str) -> str:
-        return re.sub(r"^```(?:markdown|md)?\s*|\s*```$", "", text or "").strip()
 
     @staticmethod
     def _headline_locked(topic: str, request: str) -> bool:
@@ -1027,8 +689,7 @@ class ContentWriter(ContentBaseAgent):
         norm = lambda s: " ".join((s or "").lower().split())
         return len(topic.split()) >= 4 and norm(topic) in norm(request)
 
-    def _normalize_draft(self, body: str, topic: str, outline: dict,
-                         locked: bool = False) -> tuple[str, str]:
+    def _normalize_draft(self, body: str, topic: str, locked: bool = False) -> tuple[str, str]:
         """(body, title): rule lines out, and the founder's headline as the H1 exactly as
         they wrote it - when the writer extended it, or always when it is `locked`."""
         body = self._strip_rule_lines(body).lstrip()
@@ -1040,8 +701,7 @@ class ContentWriter(ContentBaseAgent):
         elif locked and not heading:
             first = f"# {topic}"
             body = f"{first}\n\n{body}"
-        title = (first.lstrip("#").strip() if first.startswith("# ")
-                 else str(outline.get("title") or topic).strip())
+        title = first.lstrip("#").strip() if first.startswith("# ") else topic.strip()
         return body, title
 
     def _finish_article(self, markdown: str, title: str) -> str:
@@ -1090,155 +750,10 @@ class ContentWriter(ContentBaseAgent):
                  "and say that. Do not paste any article and do not say any is finished.")},
             {"type": "blog_series_started", "count": out["queued"], "agent": self.ROLE})
 
-    # ── Simple pipeline: write, check, and let the model improve its own prompt ──
+    # ── The article pipeline: write, check, and let the model improve its own prompt ──
     # One call writes; code and one audit call check; only a failing draft costs more
-    # (see draft_loop). CONTENT_PIPELINE=full keeps the older multi-pass gate.
+    # (see draft_loop and quality_gate).
 
-    _LESSON_TYPE = "writing_lessons"
-
-    @staticmethod
-    def _pipeline() -> str:
-        import os
-        return os.getenv("CONTENT_PIPELINE", "simple").strip().lower()
-
-    _AUDIT_ARTICLE = (
-        "You check a web article before a client publishes it. Report ONLY:\n"
-        "1. client_claim - anything said about the client company (what it offers, where "
-        "it works, how its crew works, who runs it, prices, timelines, guarantees) that the "
-        "CLIENT block in the material does not support.\n"
-        "2. invented_specific - a figure, price, duration, percentage, or a named law, "
-        "agency, programme or person that appears in no source.\n"
-        "3. brief - a requirement of the brief the article breaks (title, keywords, format, "
-        "ending).\n"
-        "Do NOT flag general practical advice an experienced professional would give "
-        "(checking permits, marking utilities, planning drainage) - giving it is the "
-        "article's job. Do not flag style. Quote the exact words from the article.\n"
-        "Return JSON {\"issues\": [{\"type\": str, \"quote\": str, \"why\": str}]} - an "
-        "empty list when there is nothing to report."
-    )
-
-    _COACH = (
-        "You improve prompts. A writer produced the article below from the brief, and checks "
-        "found the listed problems. Write the instruction the writer should get for its "
-        "next attempt so that none of them recurs. Choose mode \"edit\" when the article is "
-        "mostly right and the problems are local (a claim, a keyword, a repeated phrase); "
-        "choose \"redraft\" when its structure, length or angle is wrong. Be specific: name "
-        "each problem with its quote, say exactly what to do instead, and restate the rules "
-        "that must be kept. Never ask for facts that are not in the material. Then give one "
-        "general lesson for future articles, with no client names or facts in it.\n"
-        "Return JSON {\"diagnosis\": str, \"mode\": \"edit\"|\"redraft\", \"prompt\": str, "
-        "\"lesson\": str}."
-    )
-
-    _REVISE = (
-        "You are the writer, revising your own article. Follow the INSTRUCTIONS exactly: "
-        "change what they ask and keep everything else - headings, facts, voice, length. "
-        "Never add a fact, figure, name or claim that is not in the MATERIAL. Output ONLY "
-        "the full revised article in markdown."
-    )
-
-    def _writing_lessons(self, hint: str) -> list[str]:
-        """Lessons earlier failed drafts taught, recalled for this company."""
-        try:
-            rows = self._memory.search_by_type(self.company_id, hint, self._LESSON_TYPE, limit=3)
-        except Exception:
-            return []
-        return [str(r.get("content") or "").strip()[:240] for r in rows or []
-                if str(r.get("content") or "").strip()]
-
-    def _save_writing_lesson(self, lesson: str) -> None:
-        lesson = " ".join((lesson or "").split())[:240]
-        if not lesson:
-            return
-        try:
-            self._memory.save(company_id=self.company_id, memory_type=self._LESSON_TYPE,
-                              title="Writing lesson", content=lesson,
-                              source=f"agent:{self.ROLE}", department_id=self._dept_id)
-        except Exception as e:
-            log.debug(f"writing lesson not saved: {e}")
-
-    def _audit_article(self, text: str, request: str, sources: str) -> tuple[str, list[str]]:
-        """(status, issues) from one focused audit call. A quote that is not in the
-        article is the auditor's own invention and is dropped."""
-        data = self._editorial_json(
-            self._AUDIT_ARTICLE,
-            f"BRIEF:\n{request}\n\nMATERIAL:\n{sources[:30000]}\n\nARTICLE:\n{text}",
-            max_tokens=6000)
-        found = data.get("issues") if isinstance(data, dict) else None
-        if not isinstance(found, list):
-            return "unavailable", []
-
-        def plain(s: str) -> str:
-            return " ".join(re.sub(r"[*_#`>]", "", s or "").split()).lower()
-
-        body, issues = plain(text), []
-        for item in found:
-            if not isinstance(item, dict):
-                continue
-            quote = " ".join(str(item.get("quote") or "").split())
-            kind = str(item.get("type") or "issue").replace("_", " ")
-            if kind != "brief" and (not quote or plain(quote) not in body):
-                continue
-            issues.append(f'{kind}: "{quote[:160]}" - {str(item.get("why") or "")[:200]}')
-        return ("needs_revision" if issues else "reviewed"), issues
-
-    def _check_article(self, text: str, *, request: str, sources: str, keywords: list,
-                       floor: int | None):
-        """Everything code can decide, plus one audit call."""
-        from app.agents.marketing.content_base import fabricated_proof, unsourced_claims
-        from app.services.content import editorial, invariants
-        from app.services.content.draft_loop import Check
-        from app.services.content.editorial_review import constraints
-        blocking = list(constraints(text, request, floor))
-        missing = self._missing_keywords(text, keywords)
-        blocking += [f'Keyword missing: "{k}" - use it once, in a sentence where it fits.'
-                     for k in missing]
-        try:
-            names = [n for n in self._editor_company_names(sources) if n]
-        except Exception:
-            names = []
-        repetition = editorial.review(text, keywords=keywords, names=names)
-        repeats, advisory = editorial.issues(repetition)
-        blocking += repeats
-        invented = unsourced_claims(text, sources) + fabricated_proof(text, sources)
-        blocking += [f"Not in any source - remove it or make it general: {c}" for c in invented]
-        unknown = invariants.unknown_names(text, sources)
-        blocking += [f'Name found in no source: "{n}" - remove it or make the sentence '
-                     "general." for n in unknown[:6]]
-        if not re.search(r"(?mi)^#{2,3}\s+(?:frequently asked questions|faqs?)\b", text):
-            advisory.append("There is no FAQ section; the brief asks for one.")
-        audit, audit_issues = self._audit_article(text, request, sources)
-        return Check(tuple(blocking + audit_issues), tuple(advisory), audit,
-                     {"repetition": repetition.as_dict(), "keywords_missing": missing,
-                      "unsourced": invented, "unknown_names": unknown})
-
-    def _coach_prompt(self, brief: str, text: str, check) -> dict:
-        return self._prose_json(
-            self._COACH,
-            f"BRIEF THE WRITER HAD:\n{brief}\n\nPROBLEMS (all must be fixed):\n"
-            + "\n".join(f"- {b}" for b in check.blocking)
-            + ("\nALSO IMPROVE WHERE NATURAL:\n" + "\n".join(f"- {a}" for a in check.advisory)
-               if check.advisory else "")
-            + f"\n\nTHE ARTICLE ({len(text.split())} words):\n{text}",
-            max_tokens=8000)
-
-    def _revise_article(self, prompt: str, draft: str, brief: str, grounding: str,
-                        keywords: list) -> str:
-        """The draft edited to `prompt`; "" when the edit adds a fact, drops a keyword or
-        comes back cut off."""
-        from app.services.content.editorial_review import refuse_edit
-        from app.services.content.prose_model import prose_complete
-        out = self._unfence(prose_complete(
-            [{"role": "system", "content": self._REVISE},
-             {"role": "user", "content":
-                 f"{brief}\n\nMATERIAL (the only source of facts):\n{grounding}"
-                 f"\n\nINSTRUCTIONS:\n{prompt}\n\nTHE ARTICLE TO REVISE:\n{draft}"}],
-            temperature=0.5, max_tokens=16000))
-        refused = refuse_edit(draft, out, keywords) if out else "empty reply"
-        if refused:
-            log.info(f"revision not used: {refused}")
-            return ""
-        return out
 
     @staticmethod
     def _meta_description(markdown: str) -> str:
@@ -1250,74 +765,31 @@ class ContentWriter(ContentBaseAgent):
         return ""
 
     def _simple_article(self, topic: str, brief: str, grounding: str, target: int,
-                        keywords: list, floor: int | None, request: str):
-        """(article, title, report), or None when nothing was written."""
-        from app.services.content import draft_loop
-        from app.services.content.content_quality import craft_signals
-        from app.services.content.editorial_review import constraints
+                        keywords: list, floor: int | None, request: str,
+                        ceiling: int | None = None, keyword_min: dict | None = None):
+        """(article, title, report) through the shared quality gate, or None when nothing
+        was written."""
         lessons = self._writing_lessons(f"blog article {topic}")
         if lessons:
             brief += "\nLESSONS FROM EARLIER DRAFTS (follow them):\n" + "\n".join(
                 f"- {lesson}" for lesson in lessons)
-        known = f"{grounding}\n{request}\n{getattr(self, '_task', '') or ''}\n{brief}"
+        task = getattr(self, "_task", "") or ""
         # Set in code, so no attempt is spent on a headline the model rewrote.
-        locked = self._headline_locked(topic, f"{request}\n{getattr(self, '_task', '') or ''}")
+        locked = self._headline_locked(topic, f"{request}\n{task}")
 
         def normalize(md: str) -> str:
-            return self._normalize_draft(md, topic, {}, locked)[0] if md else ""
+            return self._finish_article(*self._normalize_draft(md, topic, locked)) if md else ""
 
-        loop = draft_loop.run(
-            write=lambda extra: normalize(self._draft_article(brief, grounding, {}, target,
-                                                              extra=extra)),
-            check=lambda md: self._check_article(md, request=request, sources=known,
-                                                 keywords=keywords, floor=floor),
-            improve=lambda md, check: self._coach_prompt(brief, md, check),
-            revise=lambda prompt, md: normalize(
-                self._revise_article(prompt, md, brief, grounding, keywords)))
-        if not loop.text:
+        out = self._quality_gate(
+            write=lambda extra: self._draft_article(brief, grounding, target, extra=extra),
+            brief=brief, material=grounding,
+            sources=f"{grounding}\n{request}\n{task}\n{brief}",
+            keywords=keywords, floor=floor, request=request, expect_faq=True,
+            normalize=normalize, ceiling=ceiling, keyword_min=keyword_min)
+        if out is None:
             return None
-        if loop.rounds and loop.lesson:
-            self._save_writing_lesson(loop.lesson)
-
-        body, title = self._normalize_draft(loop.text, topic, {}, locked)
-        final = self._finish_article(self._strip_rule_lines(self._strip_em_dashes(body)), title)
-        if self._predictability_enabled():
-            final = self._predictability_pass(final, keywords, known)
-        grammar = self._quality.grammar_check(final)
-        if grammar.get("status") == "verified":
-            final = grammar.get("corrected") or final
-        measurement = self._quality.measure_final(final)
-        check = loop.check
-        missing = self._missing_keywords(final, keywords)
-        placeholders = len(re.findall(r"\[PLACEHOLDER[^\]]*\]", final))
-        word_count_met = not any(i.startswith("Length is")
-                                 for i in constraints(final, request, floor))
-        status = ("unavailable" if check.audit == "unavailable"
-                  else "needs_revision" if check.blocking else "reviewed")
-        report = {
-            **measurement,
-            "final": final,
-            "ai_score_before": measurement.get("ai_score_after"),
-            "detector_verified": measurement.get("ai_score_verified"),
-            "grammar_status": grammar.get("status"),
-            "grammar_verified": grammar.get("status") == "verified",
-            "grammar_issues_fixed": grammar.get("issues"),
-            "humanise_rounds": 0, "error": None,
-            "meaning_verified": None, "rewrite_complete": None, "invariant_violations": [],
-            "unsourced_claims": check.details.get("unsourced") or [],
-            "fabrication_clean": not check.details.get("unsourced"),
-            "placeholders": placeholders, "keywords_missing": missing,
-            "craft": craft_signals(final),
-            "editorial_status": status, "editorial_issues": list(check.blocking),
-            "repetition": check.details.get("repetition"),
-            "word_count": count_words(final), "word_count_target": floor,
-            "word_count_met": word_count_met,
-            "prompt_rounds": loop.rounds, "improved_prompts": list(loop.prompts),
-            "lesson": loop.lesson,
-        }
-        # The AI estimate is reported, never part of the pass: a low score is not quality.
-        report["passed"] = bool(status == "reviewed" and report["grammar_verified"]
-                                and not missing and not placeholders and word_count_met)
+        final, report = out
+        title = self._normalize_draft(final, topic, locked)[1]
         self._keep(self._files.write_doc(
             self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
             title=title, markdown=final))
@@ -1336,17 +808,27 @@ class ContentWriter(ContentBaseAgent):
         secondary = self._keyword_list(args.get("secondary_keywords"))
         destination = (args.get("destination") or "blog").lower()
         tone = args.get("tone") or "professional"
-        evidence, serp = self._blog_evidence(topic, kw, request, destination,
-                                             self._external_research_allowed(args))
+        research_ok = self._external_research_allowed(args)
+        evidence, serp = self._blog_evidence(topic, kw, request, destination, research_ok)
+        guessed = [k for k in [args.get("target_keyword") or "", *secondary] if k]
+        research = None
+        if research_ok and not self._founder_named(guessed):
+            research = self._research_keywords(topic, guessed, serp)
+            if research:
+                kw, secondary = research.primary, list(research.secondary)
 
         # An asked-for length is enforced exactly; without one the article is sized to
-        # what ranks, and only a draft well short of that is topped up.
+        # what ranks, and only a draft well short of that is sent back.
         asked_words = self._target_words(args.get("word_count"))
         target = asked_words or self._default_blog_words(serp, destination)
+        floor, ceiling, keyword_min = self._blog_limits(
+            asked_words, target, kw if kw != topic else "", secondary)
         brief = self._blog_brief(topic, kw, secondary, args.get("audience") or "", tone,
                                  self._DEST_BRIEF.get(destination, self._DEST_BRIEF["blog"]),
-                                 target)
-        if not self._external_research_allowed(args):
+                                 target, ceiling, keyword_min)
+        if research:
+            brief += "\n" + research.brief()
+        if not research_ok:
             grounding = evidence
         else:
             grounding = self._grounded_context(
@@ -1354,38 +836,25 @@ class ContentWriter(ContentBaseAgent):
                 + self._guidance_block(f"{topic} {self._task}"),
                 recall_query=f"blog post {topic} brand voice")
         keywords = [k for k in [kw, *secondary] if k and k != topic]
-        floor = asked_words or int(target * 0.8)
-        if self._pipeline() == "full":
-            outline = self._blog_outline(brief, grounding, target)
-            body = self._draft_article(brief, grounding, outline, target)
-            if not body:
-                return self._empty_llm("write_blog_post")
-            body, title = self._normalize_draft(body, topic, outline)
-            report = self._humanize_publish(title, body, destination=destination,
-                                            target_words=floor, sources=grounding,
-                                            keywords=keywords)
-            article_md = self._finish_article(report["final"] if report else body, title)
-        else:
-            done = self._simple_article(topic, brief, grounding, target, keywords, floor,
-                                        request)
-            if done is None:
-                return self._empty_llm("write_blog_post")
-            article_md, title, report = done
-            outline = {"meta_description": self._meta_description(article_md)}
+        done = self._simple_article(topic, brief, grounding, target, keywords, floor, request,
+                                    ceiling, keyword_min)
+        if done is None:
+            return self._empty_llm("write_blog_post")
+        article_md, title, report = done
         self._primary_deliverable = article_md
         sections = len(re.findall(r"(?m)^#{1,6}\s+\S", article_md))
         self._auto_save(f"Blog post '{title}' ({destination}): {sections} sections, "
                         f"keyword='{kw}', tone={tone}")
-        return self._blog_result(article_md, title, topic, destination, outline, serp,
-                                 target, sections, report)
+        return self._blog_result(article_md, title, topic, destination, serp,
+                                 target, sections, report, research)
 
     def _blog_result(self, article_md: str, title: str, topic: str, destination: str,
-                     outline: dict, serp: dict, target: int, sections: int,
-                     report: dict | None):
+                     serp: dict, target: int, sections: int,
+                     report: dict | None, research=None):
         """The tool result for Alex, and the action carrying the exact article."""
         result = {"success": True, "title": title, "sections": sections,
                   "destination": destination,
-                  "meta_description": outline.get("meta_description"),
+                  "meta_description": self._meta_description(article_md),
                   "content": article_md,
                   "instruction": "Show this FULL article content to the user verbatim in your "
                                  "reply. Do NOT just say you saved it - display the actual blog "
@@ -1395,32 +864,25 @@ class ContentWriter(ContentBaseAgent):
                                        "ranking_median_words": serp["median_words"],
                                        "target_length": target}
         notes: list[str] = []
+        if research:
+            result["keyword_research"] = research.as_dict()
+            notes.append(
+                f"Keywords researched (none were given): '{research.primary}'"
+                + (f"; also {', '.join(repr(k) for k in research.secondary)}"
+                   if research.secondary else "")
+                + f". From {len(research.searches)} Google searches, "
+                f"{(serp or {}).get('pages_measured', 0)} ranking pages and the client's site."
+                + (f" Questions answered in the FAQ: "
+                   f"{', '.join(repr(q) for q in research.questions)}."
+                   if research.questions else ""))
+            linked = self._client_pages(topic).get("linked")
+            if linked:
+                notes.append(f"Read the client's existing post ({linked['url']}, "
+                             f"{linked['words']} words)"
+                             + (f"; this version covers what it misses: "
+                                f"{'; '.join(research.gaps)}." if research.gaps else "."))
+        result["quality"] = self._quality_summary(report)
         if report:
-            result["quality"] = {
-                "ai_score_before": report["ai_score_before"],
-                "ai_score_after": report["ai_score_after"],
-                "ai_score_source": report.get("ai_score_source"),
-                "ai_score_verified": report.get("ai_score_verified"),
-                "grammar_issues_fixed": report["grammar_issues_fixed"],
-                "humanised": report["humanise_rounds"] > 0,
-                "human_touch_passed": report["passed"],
-                "human_touch_error": report.get("error"),
-                # Which checks ran and verified - False means "not checked".
-                "grammar_verified": report.get("grammar_verified"),
-                "meaning_verified": report.get("meaning_verified"),
-                "rewrite_complete": report.get("rewrite_complete"),
-                "detector_verified": report.get("detector_verified"),
-                "invariant_violations": report.get("invariant_violations") or [],
-                "fabrication_clean": report.get("fabrication_clean"),
-                "placeholders": report.get("placeholders"),
-                "craft": report.get("craft"),
-                "keywords_missing": report.get("keywords_missing") or [],
-                "editorial_status": report.get("editorial_status"),
-                "editorial_issues": report.get("editorial_issues", []),
-                "repetition": report.get("repetition"),
-                "prompt_rounds": report.get("prompt_rounds", 0),
-                "lesson": report.get("lesson") or None,
-            }
             for key in ("keywords_missing", "unsourced_claims"):
                 if report.get(key):
                     result[key] = report[key]
@@ -1442,8 +904,6 @@ class ContentWriter(ContentBaseAgent):
                 notes.append("Check these before publishing - they are not in any source we "
                              "read: " + "; ".join(map(str, report["unsourced_claims"][:5])))
         else:
-            result["quality"] = {"human_touch_passed": False,
-                                 "human_touch_error": "quality_gate_not_run"}
             notes.append("The quality checks did not run on this draft.")
         # The article travels on the action so the chat shows these exact words
         # (delegation_result._article_card_from_actions).
@@ -1470,12 +930,6 @@ class ContentWriter(ContentBaseAgent):
             parts.append(
                 f"It is SHORT of the {report['word_count_target']}-word target - say so plainly "
                 "and offer to expand it.")
-        if report.get("error") == "humaniser_unavailable":
-            parts.append("The human-touch gate could NOT run, so this copy is un-humanised - "
-                         "tell the user that honestly.")
-        elif report.get("error"):
-            parts.append("The quality gate could not complete; do not claim the AI target "
-                         "passed.")
         if not report.get("ai_score_verified"):
             parts.append(
                 "The independent AI score is not measured. Never quote the internal heuristic "
@@ -1487,538 +941,4 @@ class ContentWriter(ContentBaseAgent):
                 "and must be replaced with real ones or deleted before publishing.")
         return " ".join(parts)
 
-    def _write_email_sequence(self, args: dict):
-        purpose = (args.get("purpose") or "").strip()
-        if not purpose:
-            return self._err("write_email_sequence", "purpose required")
-        count = args.get("emails_count") or "3"
-        audience = args.get("audience") or ""
-        product = args.get("product") or ""
-        tone = args.get("tone") or "professional"
 
-        data = self._llm_json_ctx(
-            f"Draft a {count}-email {purpose} sequence"
-            f"{self._opt('product', product)}"
-            f"{self._opt('audience', audience)}, tone: {tone}.\n"
-            "Return JSON: {\"emails\": [{\"email_number\": int, \"subject_line\": str, "
-            "\"preview_text\": str, \"body\": str (full email copy), "
-            "\"cta_text\": str, \"cta_url_placeholder\": str, \"send_day\": str}]}",
-            recall_query=f"email sequence {purpose} brand voice",
-            max_tokens=3200,
-        )
-        emails = data.get("emails") or []
-        if not emails:
-            return self._empty_llm("write_email_sequence")
-
-        # The bodies are the part a human reads - run them through the batch gate so the
-        # sequence doesn't land sounding generated. Subject lines are too short to gate.
-        bodies = self._humanize_items([e.get("body") or "" for e in emails],
-                                      destination="cold_email")
-        for e, b in zip(emails, bodies):
-            e["body"] = b
-
-        rows = [[e.get("email_number"), e.get("subject_line"), e.get("preview_text"),
-                 e.get("body"), e.get("cta_text"), e.get("cta_url") or e.get("cta_url_placeholder"),
-                 e.get("send_day")] for e in emails]
-        self._publish_table(f"Email sequence - {purpose}",
-                            ["email_number", "subject_line", "preview_text", "body", "cta_text", "cta_url", "send_day"], rows)
-        self._auto_save(f"Email {purpose} sequence: {len(emails)} emails, tone={tone}")
-        return (
-            {"success": True, "purpose": purpose, "email_count": len(emails), "emails": emails,
-             "subjects": [e.get("subject_line") for e in self._sample(emails)]},
-            {"type": "write_email_sequence", "purpose": purpose, "agent": self.ROLE},
-        )
-
-    def _write_landing_page(self, args: dict):
-        """Blake no longer writes pages — Sage owns them. Hard refuse if called."""
-        return (
-            {
-                "error": (
-                    "Landing pages / homepages are owned by Sage (demand_gen_specialist) "
-                    "end-to-end — not the content writer. Re-route to demand_gen_specialist."
-                ),
-                "refused": True,
-                "correct_role": "demand_gen_specialist",
-            },
-            {
-                "type": "error",
-                "tool": "write_landing_page",
-                "message": "landing pages belong to demand_gen_specialist",
-            },
-        )
-
-    def _write_social_posts(self, args: dict):
-        topic = (args.get("topic") or "").strip()
-        if not topic:
-            return self._err("write_social_posts", "topic required")
-        platforms = args.get("platforms") or ["LinkedIn", "Twitter"]
-        audience = args.get("audience") or ""
-        language = (args.get("language") or "").strip()
-        # Publishing language from the explicit arg or the brief - Hinglish chat is not
-        # a request for Hinglish posts.
-        from app.agents.language_pref import publish_register
-        pub = publish_register(f"{language} {topic} {audience}")
-
-        data = self._llm_json_ctx(
-            self._social_instruction(topic, platforms, args.get("posts_per_platform") or "2",
-                                     args.get("tone") or "engaging", audience, language, pub),
-            recall_query=f"social posts {topic} brand voice",
-            max_tokens=2800,
-        )
-        posts = data.get("posts") or []
-        if not posts:
-            return self._empty_llm("write_social_posts")
-
-        # Every requested channel, and no invented link, before anything else reads them.
-        source = f"{getattr(self, '_task', '')}\n{topic}"
-        posts = self.ensure_social_platforms(posts, platforms, topic=topic)
-        posts = self.ground_social_urls(posts, source)
-        # Grown one at a time, then humanised - every stage that writes prose puts the
-        # tells back - and only then checked for links, language and length.
-        posts = self.grow_thin(posts, self.post_targets(), topic)
-        posts = self.humanize_social(posts)
-        posts = self.dedupe_within_platform(posts)
-        posts = self.ground_social_urls(posts, source)
-        posts = self.ensure_publish_language(posts, topic)
-
-        # The platform's limit applies whoever wrote the post (Quinn's path enforces it too).
-        over = self.enforce_post_limits(posts, self.account_post_limits())
-        trimmed: list = []
-        if over:
-            posts, over, trimmed = self._fit_social_limits(posts, over, topic)
-
-        # Figures and waitlists we hold nothing for are cut and reported; claims about us
-        # that our sources do not support are reported for the founder to decide.
-        removed_claims = self.drop_invented_specifics(posts)
-        unsourced = self.strip_unsourced(posts)
-        if unsourced:
-            log.info(f"unsourced claims in {len(unsourced)} post(s) for '{topic}'")
-        return self._social_result(topic, platforms, posts, over, trimmed, unsourced,
-                                   removed_claims)
-
-    def _social_instruction(self, topic: str, platforms: list, per_platform: str, tone: str,
-                            audience: str, language: str, pub: str) -> str:
-        """The writing brief for a set of posts: brand voice, the shared social shape,
-        language rules for the publishing register, and the JSON contract."""
-        brand_ctx = self._extra_llm_context(f"social posts {topic} brand voice")
-        brand = (f"\n\n{brand_ctx}\nFollow the brand voice EXACTLY - match the tone, "
-                 "vocabulary, personality above.\n") if brand_ctx else ""
-        # The same shape brief Quinn writes to: platform-appropriate length, no tagline
-        # on every post.
-        brand += "\n\n" + self.social_shape_brief(recent=self.recent_post_openings()) + "\n"
-        if self._research_handoff_from_task():
-            brand += ("\nGround every claim in the RESEARCH HANDOFF in the evidence. Prefer "
-                      "its angles. Do NOT invent metrics or case studies that are not there.\n")
-        profile = (self._company_profile_line() or "").strip()
-        product_line = f"\nCompany grounding: {profile}\n" if profile else ""
-        return (
-            f"Create {per_platform} social media posts per platform for topic '{topic}' "
-            f"on {', '.join(platforms)}{f', audience: {audience}' if audience else ''}, "
-            f"tone: {tone}.\n"
-            f"{product_line}"
-            "CRITICAL WRITING RULES:\n"
-            "- Write like a REAL human founder/marketer, NOT like AI. No corporate fluff.\n"
-            "- Match the audience's register. Contractions and informal language are "
-            "optional. Connect sentences naturally without forcing fragments. Open with "
-            "one plain, strong sentence that says the point - not a gimmick hook.\n"
-            "- No em dashes or en dashes.\n"
-            "- Cut anything that is there to sound a certain way rather than to say "
-            "something. If a phrase can be deleted and only polish is lost, delete it.\n"
-            "- Sound like a person sharing genuine insight, not a press release.\n"
-            "- Use specific supplied details; explain their consequence for this reader.\n"
-            "- The 'copy' field is the caption ONLY - never wrap it as a report, never "
-            "include meta lines like 'Social posts -' or 'Your report is ready'.\n"
-            f"{self._social_language_rules(pub, language, topic)}"
-            f"{brand}"
-            "Return JSON: {\"posts\": [{\"platform\": str, \"post_number\": int, "
-            "\"copy\": str, \"hashtags\": str, \"cta\": str, \"format_hint\": str "
-            "(e.g. carousel, single image, text-only, video)}]}"
-        )
-
-    @staticmethod
-    def _social_language_rules(pub: str, language: str, topic: str) -> str:
-        from app.agents.language_pref import publish_language_instruction
-        if pub == "hi":
-            return (
-                "\nLANGUAGE (non-negotiable):\n"
-                "- Write EVERY caption in natural native Hindi (Devanagari script).\n"
-                "- Sound like a real Indian founder on Instagram - short, spoken, punchy.\n"
-                "- FORBIDDEN: textbook explainers, English paragraphs with Hindi words "
-                "sprinkled, spreadsheet/export tone.\n"
-                "- One clear hook. Specific product truth from the company profile. "
-                "Personality. No fluff.\n"
-                "- Hashtags can mix; the body must be Devanagari Hindi.\n"
-            )
-        if pub == "hinglish":
-            return (
-                "\nLANGUAGE (non-negotiable):\n"
-                "- Write EVERY caption in Hinglish (Hindi in Roman / Latin letters) - "
-                "they asked for that.\n"
-                "- FORBIDDEN: switching into देवनागरी; English corporate brochure tone.\n"
-                "- Short, spoken, punchy. One clear hook. Product truth from the "
-                "company profile only.\n"
-            )
-        if language:
-            return (f"\nLANGUAGE: write the post copy in {language}. Match native register "
-                    "for that language - not a stiff translation from English.\n")
-        return "\n" + publish_language_instruction(topic) + "\n"
-
-    def _fit_social_limits(self, posts: list, over: list, topic: str):
-        """(posts, still_over, trimmed): one rewrite of the posts over their platform's
-        limit, then a hard trim for any still over - a post one character over the cap is
-        a rejection, not a draft."""
-        detail = "; ".join(
-            f"{o['platform']} is {o['actual']} characters against a {o['limit']} limit "
-            f"- rewrite it to land under {int(o['limit'] * 0.9)}" for o in over)
-        retry = self._llm_json_ctx(
-            f"These posts cannot be published as written: {detail}.\n"
-            "Rewrite ONLY those, same point and same voice, short enough WITH their "
-            "hashtags. Cut the sentence, not the hashtags.\n"
-            f"The posts: {_json.dumps(posts)[:2500]}\n"
-            'Return JSON: {"posts": [{"platform": str, "post_number": str, '
-            '"copy": str, "hashtags": str, "cta": str, "format_hint": str}]}',
-            recall_query=f"social posts {topic}",
-            max_tokens=2800,
-        )
-        if retry.get("posts"):
-            posts = self.merge_rewrite(posts, retry["posts"], [o["platform"] for o in over])
-            posts = self.strip_social_dashes(posts)
-        limits = self.account_post_limits()
-        over = self.enforce_post_limits(posts, limits)
-        trimmed: list = []
-        if over:
-            trimmed = self.fit_to_limit(posts, limits)
-            over = self.enforce_post_limits(posts, limits)
-        return posts, over, trimmed
-
-    def _social_result(self, topic: str, platforms: list, posts: list, over: list,
-                       trimmed: list, unsourced: list, removed_claims: list):
-        rows = [[p.get("platform"), p.get("post_number"), p.get("copy"),
-                 p.get("hashtags"), p.get("cta"), p.get("format_hint")] for p in posts]
-        self._publish_table(f"Social posts - {topic}",
-                            ["platform", "post_number", "copy", "hashtags", "cta", "format_hint"],
-                            rows)
-        self._auto_save(f"Social posts for '{topic}': {len(posts)} posts across "
-                        f"{', '.join(platforms)}")
-        if unsourced:
-            instruction = ("Present the posts. Then, because unsourced_claims is set: name the "
-                           "post and quote the exact words. Those are claims about US that our "
-                           "own site and notes do not support, and only the founder can "
-                           "confirm or cut them. Do not call them minor.")
-        elif removed_claims:
-            instruction = ("Before the posts, say that these sentences were cut because nothing "
-                           "on file backs them, and quote them: "
-                           + "; ".join(" | ".join(r["removed"][:3])
-                                       for r in removed_claims)[:600])
-        else:
-            instruction = None
-        return (
-            {"success": True, "topic": topic, "posts_count": len(posts), "posts": posts,
-             "over_limit": over or None,
-             "trimmed_to_fit": trimmed or None,
-             "unsourced_claims": unsourced or None,
-             "removed_claims": removed_claims or None,
-             "status": "DRAFT - needs user approval before publishing",
-             "instruction": instruction},
-            {"type": "write_social_posts", "topic": topic, "agent": self.ROLE},
-        )
-
-    def _write_case_study(self, args: dict):
-        client = (args.get("client_name") or "").strip()
-        problem = (args.get("problem") or "").strip()
-        solution = (args.get("solution") or "").strip()
-        # A placeholder is a missing fact, not a value: without the real client, problem
-        # and solution a case study can only be invented.
-        missing = [n for n, v in (("client_name", client), ("problem", problem),
-                                  ("solution", solution)) if self._is_placeholder(v)]
-        if missing:
-            return self._err(
-                "write_case_study",
-                f"{', '.join(missing)} came through as a placeholder, not a real value. A "
-                "case study is customer-facing proof, so ask the founder for the actual "
-                "client, what they came in with, and what we did - and do not write it "
-                "until they answer.")
-        results = args.get("results") or ""
-        industry = args.get("industry") or ""
-
-        data = self._llm_json_ctx(
-            f"Write a case study for {client}{f' ({industry})' if industry else ''}.\n"
-            f"Problem: {problem}\nSolution: {solution}\n"
-            f"Results: {results or '(none supplied)'}\n"
-            # Only the supplied facts, at the length they support: filling space here
-            # means inventing customer-facing proof.
-            "\nEverything about this client comes from the four lines above. Do not invent "
-            "their history, their founding story, their dealer network, their "
-            "certifications, their delivery times or their product specifications: a case "
-            "study is customer-facing proof, and a prospect can check it. Where a detail "
-            "was not supplied, leave it out rather than filling the space.\n"
-            + ("The results were NOT supplied. Do not describe outcomes at all - not in "
-               "numbers and not in words like 'grew noticeably' or 'improved substantially', "
-               "which read as findings while saying nothing. Write the sections you can "
-               "support and put a single line where the results belong saying the figures "
-               "are still needed.\n" if not str(results).strip() else
-               "Use only the results given, exactly as given - never round them up, extend "
-               "the timeframe, or add a metric that was not provided.\n")
-            + "Write to the length the supplied facts support, and no further.\n"
-            "Return JSON: {\"sections\": [{\"section\": str (overview/challenge/solution/results/"
-            "testimonial/cta), \"heading\": str, \"content\": str}], "
-            "\"headline\": str, \"summary\": str}",
-            recall_query=f"case study {client} brand voice",
-            max_tokens=3000,
-        )
-        sections = data.get("sections") or []
-        if not sections:
-            return self._empty_llm("write_case_study")
-
-        rows = [[s.get("section"), s.get("heading"), s.get("content")] for s in sections]
-        self._publish_table(f"Case study - {client}", ["section", "heading", "content"], rows)
-
-        # Prose a prospect reads: the quality gate and a real .md, like any long-form piece.
-        title = f"Case study - {client}"
-        body = "\n\n".join(f"## {s.get('heading')}\n\n{s.get('content')}" for s in sections)
-        report = self._humanize_publish(title, body, destination="website",
-                                        target_words=self._target_words())
-        content = f"# {data.get('headline') or client}\n\n{report['final'] if report else body}"
-        if not report:
-            # The gate saves the .md when it runs; without it the piece is still saved.
-            self._keep(self._files.write_doc(
-                self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
-                title=title, markdown=content))
-        self._primary_deliverable = content
-
-        self._auto_save(f"Case study for '{client}': {len(sections)} sections")
-        result = {"success": True, "client": client, "headline": data.get("headline"),
-                  "sections_count": len(sections), "content": content,
-                  "instruction": "Show this full case study to the user verbatim."}
-        if report:
-            result["quality"] = {"ai_score_before": report["ai_score_before"],
-                                 "ai_score_after": report["ai_score_after"],
-                                 "ai_score_verified": report.get("ai_score_verified"),
-                                 "human_touch_passed": report["passed"],
-                                 "human_touch_error": report.get("error"),
-                                 "grammar_verified": report.get("grammar_verified"),
-                                 "meaning_verified": report.get("meaning_verified"),
-                                 "fabrication_clean": report.get("fabrication_clean"),
-                                 "craft": report.get("craft")}
-            if report.get("unsourced_claims"):
-                result["unsourced_claims"] = report["unsourced_claims"]
-        else:
-            result["quality"] = {"human_touch_passed": False,
-                                 "human_touch_error": "quality_gate_not_run"}
-            result["instruction"] += (" The quality checks did not run on it, so do not "
-                                      "describe it as checked or humanised.")
-        return (result, {"type": "write_case_study", "client": client, "agent": self.ROLE})
-
-    def _write_ad_copy(self, args: dict):
-        channel = (args.get("channel") or "").strip()
-        product = (args.get("product") or "").strip()
-        if not channel or not product:
-            return self._err("write_ad_copy", "channel and product required")
-        audience = args.get("audience") or ""
-        angle = args.get("angle") or "benefit-led"
-        variants = args.get("variants") or "3"
-
-        data = self._llm_json_ctx(
-            f"Write {variants} ad copy variants for {channel}, product: '{product}'"
-            f"{self._opt('audience', audience)}, angle: {angle}.\n"
-            "Return JSON: {\"variants\": [{\"variant\": int, \"headline\": str, "
-            "\"description\": str, \"cta\": str, \"hook\": str}]}",
-            recall_query=f"ad copy {channel} {product} brand voice",
-        )
-        vs = data.get("variants") or []
-        if not vs:
-            return self._empty_llm("write_ad_copy")
-
-        rows = [[v.get("variant"), v.get("headline"), v.get("description"),
-                 v.get("cta"), v.get("hook")] for v in vs]
-        self._publish_table(f"Ad copy - {product} ({channel})",
-                            ["variant", "headline", "description", "cta", "hook"], rows)
-        self._auto_save(f"Ad copy for '{product}' on {channel}: {len(vs)} variants, angle={angle}")
-        return (
-            {"success": True, "channel": channel, "variants_count": len(vs), "variants": vs},
-            {"type": "write_ad_copy", "channel": channel, "product": product, "agent": self.ROLE},
-        )
-
-    def _content_calendar(self, args: dict):
-        weeks = args.get("weeks") or "4"
-        channels = args.get("channels") or ["blog", "LinkedIn", "email"]
-        themes = args.get("themes") or []
-        frequency = args.get("frequency") or "3x/week"
-
-        data = self._llm_json_ctx(
-            f"Create a {weeks}-week content calendar, posting {frequency} "
-            f"across {', '.join(channels)}"
-            f"{self._opt_list('themes', themes)}.\n"
-            "Return JSON: {\"entries\": [{\"week\": int, \"day\": str, \"channel\": str, "
-            "\"content_type\": str, \"topic\": str, \"headline\": str, \"status\": str, "
-            "\"notes\": str}]}",
-            recall_query="content calendar themes",
-            max_tokens=3200,
-        )
-        entries = data.get("entries") or []
-        if not entries:
-            return self._empty_llm("content_calendar")
-
-        rows = [[e.get("week"), e.get("day"), e.get("channel"), e.get("content_type"),
-                 e.get("topic"), e.get("headline"), e.get("status"), e.get("notes")] for e in entries]
-        self._publish_table(f"Content calendar - {weeks} weeks",
-                            ["week", "day", "channel", "content_type", "topic", "headline", "status", "notes"], rows)
-        self._auto_save(f"Content calendar: {weeks} weeks, {len(entries)} entries, freq={frequency}")
-        saved = self._push_to_product_calendar(entries, default_status="draft")
-        return (
-            {"success": True, "weeks": weeks, "entries_count": len(entries),
-             "calendar_items_saved": len(saved),
-             "instruction": "Draft slots are on the Marketing Calendar (Planner). Quinn can schedule them."},
-            {"type": "content_calendar", "weeks": weeks, "agent": self.ROLE,
-             "calendar_items_saved": len(saved)},
-        )
-
-    def _repurpose_content(self, args: dict):
-        source = (args.get("source_content") or "").strip()
-        targets = args.get("target_formats") or []
-        if not source or not targets:
-            return self._err("repurpose_content", "source_content and target_formats required")
-        # A one-paragraph revision that names no other format was already sent to the
-        # paragraph editor by _execute_extra; whatever reaches here keeps its own format.
-        source_fmt = args.get("source_format") or "content"
-
-        data = self._llm_json_ctx(
-            f"Repurpose this {source_fmt} into {', '.join(targets)}:\n\n{source}\n\n"
-            "Return JSON: {\"repurposed\": [{\"format\": str, \"title\": str, "
-            "\"content\": str (full text), \"platform_notes\": str}]}",
-            recall_query=f"repurpose {source_fmt} brand voice",
-            max_tokens=3200,
-        )
-        items = data.get("repurposed") or []
-        if not items:
-            return self._empty_llm("repurpose_content")
-
-        rows = [[i.get("format"), i.get("title"), i.get("content"),
-                 i.get("platform_notes")] for i in items]
-        self._publish_table(f"Repurposed content - {source_fmt}",
-                            ["format", "title", "content", "platform_notes"], rows)
-        self._auto_save(f"Repurposed {source_fmt} into {len(items)} formats: {', '.join(targets)}")
-        return (
-            {"success": True, "source_format": source_fmt, "repurposed_count": len(items),
-             "repurposed": items,
-             "instruction": "Show the full repurposed copy, not only the number of pieces."},
-            {"type": "repurpose_content", "source_format": source_fmt, "agent": self.ROLE},
-        )
-
-    def _publish_blog_post(self, args: dict):
-        """Save the post as a draft and ask a human before it goes live. The approval
-        carries the real title and slug, so whoever approves knows the address. With
-        `post_id`, only the approval is asked for again, for a draft already saved."""
-        from app.repositories.blog_repository import BlogRepository
-        title = (args.get("title") or "").strip()
-        body = (args.get("body_markdown") or "").strip()
-        post_id = str(args.get("post_id") or "").strip()
-        image_path = (args.get("og_image_path") or "").strip() or None
-        if post_id:
-            post = BlogRepository().get_by_id(post_id, self.company_id)
-            if not post:
-                return self._err("publish_blog_post", f"no saved draft with post_id {post_id}")
-            title = title or str(post.get("title") or "")
-            body = body or str(post.get("body_markdown") or "")
-            image_path = image_path or post.get("og_image_path")
-        else:
-            if not title or not body:
-                return self._err("publish_blog_post", "title and body_markdown are both required")
-            if len(body) < 200:
-                return self._err(
-                    "publish_blog_post",
-                    "that body is too short to be the finished post - pass the full Markdown, "
-                    "not a summary or an outline",
-                )
-            if not image_path and args.get("generate_image"):
-                image_path = self._blog_header_image(title, args.get("excerpt") or "")
-            post = BlogRepository().create_draft(self.company_id, {
-                "title": title,
-                "body_markdown": body,
-                "excerpt": args.get("excerpt"),
-                "meta_description": args.get("meta_description"),
-                "keywords": args.get("keywords"),
-                "slug": args.get("slug"),
-                "og_image_path": image_path,
-                "author": self.node.get("name"),
-            })
-            if not post:
-                return self._err("publish_blog_post", "could not save the draft")
-
-        approval = self._request_publish_approval(post, title, body)
-        if not approval:
-            # The draft exists; say so, with what is needed to finish the job.
-            return (
-                {"success": False, "partial_success": True, "draft_saved": True,
-                 "approval_created": False, "post_id": post["id"], "slug": post["slug"],
-                 "url_path": f"/blog/{post['slug']}",
-                 "error": "The draft is saved, but the approval request could not be created.",
-                 "instruction": "Tell the user the draft IS saved (give the post_id and the "
-                                "address it will take) but it is not awaiting approval, so it "
-                                "cannot go live yet. Offer to retry by calling "
-                                "publish_blog_post again with this post_id."},
-                {"type": "blog_draft_saved", "post_id": post["id"], "slug": post["slug"],
-                 "approval_created": False, "agent": self.ROLE},
-            )
-        return (
-            {"success": True, "status": "pending_approval", "draft_saved": True,
-             "approval_created": True, "post_id": post["id"],
-             "slug": post["slug"], "url_path": f"/blog/{post['slug']}",
-             "approval_id": approval["id"], "has_image": bool(image_path),
-             "message": f"Draft saved. It will be live at /blog/{post['slug']} once approved - "
-                        "it is NOT public yet.",
-             "instruction": "Say clearly that it is saved as a draft awaiting approval and is not "
-                            "live. Give the URL it will take, so they know the address before "
-                            "agreeing to it."},
-            {"type": "approval_requested", "approval_id": approval["id"],
-             "title": approval.get("title"), "risk": "medium", "agent": self.ROLE},
-        )
-
-    def _request_publish_approval(self, post: dict, title: str, body: str) -> dict | None:
-        """The approval for publishing `post`, or None when it could not be created."""
-        try:
-            from app.services.workflow.approval_service import ApprovalService
-            return ApprovalService().request_approval(
-                company_id=self.company_id,
-                title=f"Publish blog post: {title[:70]}",
-                type="blog_publish",
-                payload={
-                    "post_id": post["id"],
-                    "slug": post["slug"],
-                    "title": title,
-                    "excerpt": post.get("excerpt"),
-                    "word_count": len(body.split()),
-                    "written_by": self.node.get("name"),
-                },
-                department_id=self._dept_id,
-                risk_level="medium",
-                created_by=self.node.get("name"),
-            ) or None
-        except Exception as e:
-            log.error(f"publish approval failed for post {post.get('id')}: {e}")
-            return None
-
-    def _blog_header_image(self, title: str, excerpt: str) -> str | None:
-        """A header image for the post, or None. Never blocks publishing: the words are
-        the post."""
-        try:
-            from app.services.content.asset_generation_service import AssetGenerationService
-            result = AssetGenerationService().generate_image(
-                self.company_id,
-                prompt=f"Header image for an article titled '{title}'. {excerpt[:200]}",
-                platform="blog",
-                style="corporate",
-                dimensions="1200x630",
-                aspect_ratio="1.91:1",
-                agent_role=self.ROLE,
-                department_id=self._dept_id,
-                tags=["blog", "og_image"],
-                context="Blog header / social share image",
-            )
-        except Exception as e:
-            log.warning(f"blog header image failed: {e}")
-            return None
-        if not result.get("success"):
-            log.warning(f"blog header image failed: {result.get('error')}")
-            return None
-        return result.get("relative_path")
