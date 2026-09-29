@@ -154,3 +154,50 @@ def test_reply_drafts_refuse_broadcasts_but_not_relayed_people():
     assert mass_mail_reason({**tool, "reply_to": "rachel-x1@basecamp.com"}) is None
     assert mass_mail_reason({"raw": {"signals": {"bulk": ["feedback-id"]}}}) is None
     assert mass_mail_reason({"raw": {}}) is None                      # forwarded mail
+
+
+def test_mail_queued_before_the_gate_is_asked_before_research(queue, monkeypatch):
+    svc, db = queue
+    import copy
+    from types import SimpleNamespace
+    monkeypatch.setattr("app.services.company.guardrail_service.GuardrailService.get_guardrails",
+                        lambda *_: {"monitoring_enabled": True})
+    monkeypatch.setattr(svc, "_sources", lambda *_: [])
+    monkeypatch.setattr(svc, "_mailbox_enabled", lambda *_: True)
+    db.tables["proactive_work"] = [
+        {"id": "old", "company_id": "co-a", "source_kind": "inbox", "status": "pending",
+         "attempts": 0, "delivery_attempts": 0, "source": PROMO, "source_key": "inbox:b"}]
+
+    def claim(_name, _args):
+        row = next((r for r in db.tables["proactive_work"] if r["status"] == "pending"), None)
+        if row:
+            row.update(status="researching", lease_token="t")
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=[copy.deepcopy(row)] if row else []))
+
+    db.rpc = claim
+    monkeypatch.setattr(svc, "_worth_preparing", lambda _s: (False, "account notice: sign-up"))
+    monkeypatch.setattr(svc, "_research", lambda *_: pytest.fail("not work - never researched"))
+    svc.run_for_company("co-a", company={"id": "co-a"})
+    row = db.tables["proactive_work"][0]
+    assert row["status"] == "ignored" and row["reason"] == "Not work: account notice: sign-up"
+
+    # Mail the gate already passed is not asked a second time.
+    monkeypatch.setattr(svc, "_worth_preparing", lambda _s: pytest.fail("already gated"))
+    researched = []
+    monkeypatch.setattr(svc, "_research", lambda *_: researched.append(1) or {
+        "status": "no_work", "reason": "Handled"})
+    db.tables["proactive_work"] = [
+        {"id": "new", "company_id": "co-a", "source_kind": "inbox", "status": "pending",
+         "attempts": 0, "delivery_attempts": 0, "source": {**PERSON, "gated": True},
+         "source_key": "inbox:a"}]
+    svc.run_for_company("co-a", company={"id": "co-a"})
+    assert researched == [1]
+
+
+def test_enqueued_mail_is_marked_as_gated(queue, monkeypatch):
+    svc, db = queue
+    monkeypatch.setattr(svc, "_worth_preparing", lambda _s: (True, "person waiting"))
+    svc._enqueue("co-a", [PERSON, {"kind": "report", "key": "report:r1"}])
+    rows = {r["source_key"]: r for r in db.tables["proactive_work"]}
+    assert rows["inbox:a"]["source"]["gated"] is True
+    assert "gated" not in rows["report:r1"]["source"]

@@ -114,6 +114,13 @@ class ProactiveWorkService:
                 if job["source_kind"] == "inbox" and not self._mailbox_enabled(company_id):
                     self._finish(job, {"status": "ignored", "reason": "Mailbox reading disabled"})
                     break
+                if (job["source_kind"] == "inbox" and job["status"] != "delivering"
+                        and not (job.get("source") or {}).get("gated")):
+                    # Queued before the gate existed: asked now, once, before any research.
+                    worth, why = self._worth_preparing(job["source"])
+                    if not worth:
+                        self._finish(job, {"status": "ignored", "reason": f"Not work: {why}"[:1000]})
+                        break
                 if job["source_kind"] == "commitment" and job["status"] != "delivering":
                     # Checked at execution, not discovery: consent can be withdrawn and a
                     # promise closed (delivered, or dropped by the founder) while queued.
@@ -187,6 +194,7 @@ class ProactiveWorkService:
                     continue            # unchecked is not queued; asked again next tick
                 if not worth:
                     row.update({"status": "ignored", "reason": f"Not work: {why}"[:1000]})
+                row["source"] = {**source, "gated": True}
             supabase.table("proactive_work").upsert(
                 row, on_conflict="company_id,source_key", ignore_duplicates=True).execute()
 
