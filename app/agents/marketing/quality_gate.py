@@ -113,8 +113,10 @@ class QualityGateMixin:
         "4. grammar - a sentence fragment (no subject or no main verb), a run-on or comma "
         "splice, a subject-verb or tense error, or a wrong word. A short complete sentence "
         "is not a fragment.\n"
-        "5. fluff - a sentence that adds nothing (restates, pads, sets up the next line), or "
-        "hype and overstatement the material does not back.\n"
+        "5. fluff - a sentence that adds nothing (restates, pads, sets up the next line), "
+        "hype and overstatement the material does not back, a line built to sound clever "
+        "(a metaphor or paradox where a plain statement would say it), or a product fact "
+        "the copy has already stated.\n"
         # The structural patterns of generated prose (after blader/humanizer and
         # Wikipedia's "Signs of AI writing"), as principles: its word lists and examples
         # are left out - every list missed the next stock line.

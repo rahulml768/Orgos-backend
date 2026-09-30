@@ -242,7 +242,7 @@ def test_a_blog_without_keywords_is_written_to_researched_ones(monkeypatch):
     result, action = w._write_blog_post({"topic": "Choosing a Family Dentist"})
     assert seen["keywords"] == ["family dentist in Simi Valley",
                                 "family dental care in Simi Valley"]
-    assert seen["need"]["family dentist in Simi Valley"] >= 4
+    assert seen["need"]["family dentist in Simi Valley"] == 2   # researched: twice
     assert "ANGLE: A checklist." in seen["brief"]
     assert result["keyword_research"]["primary"] == "family dentist in Simi Valley"
     assert action["article"]["notes"][0].startswith("Keywords researched (none were given)")

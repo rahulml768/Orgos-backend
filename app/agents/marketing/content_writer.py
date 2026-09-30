@@ -510,24 +510,31 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
     #: How far past the target a piece may run before it is sent back to be cut.
     _CEILING = 1.15
 
-    def _blog_limits(self, asked: int | None, target: int, kw: str, secondary: list):
-        """(floor, ceiling, keyword minimums). The main keyword about once per 350 words
-        (at least four), each secondary keyword at least twice - the editor asked for more
-        than the one mention each they were getting. A question-length keyword ("how to
-        choose the right dentist for your family") four times over is stuffing: twice."""
+    def _blog_limits(self, asked: int | None, target: int, kw: str, secondary: list,
+                     researched: bool = False):
+        """(floor, ceiling, keyword minimums). Keywords the founder named: the main one three
+        times, each secondary twice - the client's editor asked for more than the one
+        mention each they were getting. Keywords we researched ourselves: the main one
+        twice, each secondary once. Four exact uses of "AI marketing automation for small
+        businesses" in a 900-word post - in the headings, the second sentence and the
+        close - read as an article written around a keyword list, which is what the founder
+        called it. A question-length keyword is stuffing at more than two."""
         ceiling = int((asked or target) * (1.1 if asked else self._CEILING))
-        keyword_min = {k: 2 for k in secondary if k}
+        keyword_min = {k: 1 if researched else 2 for k in secondary if k}
         if kw:
-            keyword_min[kw] = max(4, round(target / 350)) if len(kw.split()) <= 6 else 2
+            keyword_min[kw] = 2 if researched or len(kw.split()) > 6 else 3
         return asked or target, ceiling, keyword_min
 
+    # An article is published to be useful first, wherever it sits. "Benefit-led,
+    # conversion-focused" turned a Zavorik post into a product page: 19 integrations
+    # stated three times, a section built only to make the product the answer.
     _DEST_BRIEF = {
-        "website": "This is for OUR OWN website page - concise, benefit-led, scannable, "
-                   "conversion-focused.",
+        "website": "This article is published on the company's website: useful to the "
+                   "reader first, easy to scan, with the company as one natural answer.",
         "third_party": "This is a GUEST POST for a third-party publication - neutral, "
                        "authoritative, value-first journalism tone. NO salesy promotion; earn "
                        "the reader's trust. At most one subtle, natural mention of us.",
-        "blog": "This is for OUR OWN blog - engaging, conversational, a clear point of view.",
+        "blog": "This article is published on the company's blog, with a clear point of view.",
     }
 
     def _default_blog_words(self, serp: dict, destination: str) -> int:
@@ -549,11 +556,21 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
             "THE TITLE: when the founder gave the topic as a headline, that headline is the "
             "H1 exactly as they wrote it - nothing added to it, not even the keyword.\n"
             + (f"KEYWORD USE: {uses}.\n" if uses else "")
-            + "KEYWORDS: the target keyword belongs in the opening paragraph, at least one "
-            "subheading, the body and the close, and in the H1 when the H1 is yours to write. "
-            "Spread every keyword through the piece, each use worked into a sentence where it "
-            "genuinely fits - never listed, never bold, never stuffed. A keyword the founder "
-            "named and the article leaves out is a brief not met.\n"
+            + "KEYWORDS: the target keyword goes in the H1 when the H1 is yours to write, and "
+            "once early, inside a sentence that develops the reader's problem - never as a "
+            "sentence of its own. Past that, a keyword appears only where it is the wording a "
+            "person would use; the same exact phrase repeated reads as written around a "
+            "keyword list, so later mentions say it the way people do. A keyword goes in a "
+            "subheading only when it is the question a reader would type. Never listed, never "
+            "bold. A keyword the founder named and the article leaves out is a brief not met.\n"
+            "HEADINGS promise what their section delivers: a heading that names tools, steps "
+            "or costs is followed by those tools, steps or costs; otherwise the heading says "
+            "what the section actually covers.\n"
+            "WHEN THE ARTICLE IS OURS (no CLIENT block): it is useful to a reader who never "
+            "buys from us. Most of it is advice that stands on its own; the company appears "
+            "where it is the natural answer, in about a fifth of the article at most. Each "
+            "product fact is stated once. Where the company does appear, show its named roles "
+            "doing a specific task rather than describing the concept.\n"
             "A CLIENT'S ARTICLE: when a CLIENT block is in the material, everything said about "
             "that company - what it offers, where it works, how its crew works, what it uses - "
             "comes from that block alone, in the FAQ as much as anywhere. 'We' speaks only for "
@@ -589,8 +606,14 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
     # agency article) run ~11 words a sentence, a quarter of a comma each, almost no
     # "you", no contractions, and state the work in the third person. Our warm "talk to
     # the reader as you and advise" voice ran 15-19 words, over a comma a sentence, and
-    # scored 96.2% AI on ZeroGPT. This register with the company's own writing as a voice
-    # sample (writer_research._voice_sample) scored 32.9%; either one alone 88% and 73%.
+    # scored 96.2% AI on ZeroGPT; this register with the company's own writing as a voice
+    # sample (writer_research._voice_sample) 70-85%. Under 30% takes the detector pass.
+    #
+    # SHOW THE WORK. The NCA post read as written by someone who does the job because its
+    # material was physical - sewer lines, roots, a test pit. A Zavorik post from abstract
+    # material came back as concepts (workflow, automation, departments) the founder
+    # called "SEO article generated around keywords". Every reader has a week with real
+    # tasks in it; that is where the concrete detail comes from when the material has none.
     _WRITER_SYSTEM = (
         "You write web articles for a business. The founder's explicit length, section "
         "count, format and ending override every default below.\n"
@@ -602,12 +625,23 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
         "- Address the reader only where a step is theirs to take. No conditional openings, "
         "no conversational asides, idioms or figures of speech, no contractions, and no "
         "questions outside headings.\n"
+        "- Say it plainly: no metaphor, paradox or neat contrast built to sound clever. A "
+        "sentence that needs a second read to see what it means is rewritten as what "
+        "actually happens.\n"
         "- Say who does what; no hype, no overstatement.\n"
+        "SUBSTANCE\n"
+        "- Show the work in the reader's own week: each section rests on a concrete "
+        "situation the reader recognises - the actual tasks, tools, people and moments - "
+        "before any general point. Categories and concepts alone explain nothing. A "
+        "situation not taken from the material is plainly an example, with no invented "
+        "figures.\n"
+        "- Hold a view where the material supports one, and give the reasoning.\n"
         "SHAPE\n"
         "- An H1, then two or three short paragraphs without a heading that start from one "
         "specific detail in the material - never a generalisation, and never the title "
         "restated.\n"
-        "- The sections as ## headings, mostly prose, paragraphs of one to four sentences. "
+        "- Five to seven sections as ## headings, each answering one thing the reader has "
+        "to decide or do; mostly prose, paragraphs of one to four sentences. "
         "A list only where the content is a set; its items are full sentences, not all "
         "opening with the same label.\n"
         "- For a company's article: one natural invitation to talk to the company mid-way, "
@@ -834,7 +868,8 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
         asked_words = self._target_words(args.get("word_count"))
         target = asked_words or self._default_blog_words(serp, destination)
         floor, ceiling, keyword_min = self._blog_limits(
-            asked_words, target, kw if kw != topic else "", secondary)
+            asked_words, target, kw if kw != topic else "", secondary,
+            researched=research is not None)
         brief = self._blog_brief(topic, kw, secondary, args.get("audience") or "", tone,
                                  self._DEST_BRIEF.get(destination, self._DEST_BRIEF["blog"]),
                                  target, ceiling, keyword_min)

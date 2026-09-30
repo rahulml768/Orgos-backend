@@ -48,7 +48,10 @@ def test_word_limit_and_keyword_minimums():
     floor, ceiling, need = w._blog_limits(None, 1200, "demolition services",
                                           ["site cleanup", "lot preparation"])
     assert (floor, ceiling) == (1200, 1380)
-    assert need == {"site cleanup": 2, "lot preparation": 2, "demolition services": 4}
+    assert need == {"site cleanup": 2, "lot preparation": 2, "demolition services": 3}
+    # Keywords we researched ourselves: the main one twice, each secondary once.
+    assert w._blog_limits(None, 1200, "demolition services", ["site cleanup"],
+                          researched=True)[2] == {"site cleanup": 1, "demolition services": 2}
     assert w._blog_limits(1000, 1200, "", [])[:2] == (1000, 1100)   # asked: +/-10%
 
 

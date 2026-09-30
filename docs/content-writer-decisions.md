@@ -95,7 +95,7 @@ was researched and keyword use could not be checked. Now (`keyword_research.py`)
   "family dental care in Simi Valley, CA"), so the writer never has to write the typed
   form. The audit no longer re-counts keywords or length; code does.
 - The research is added to the brief, reported as `keyword_research`, and noted on the
-  article card. Researched keywords get the same minimum-use checks as the founder's.
+  article card. Researched keywords need fewer uses than the founder's (the main one twice, each secondary once, against three and two): four exact uses of a researched phrase in a 900-word Zavorik post read as "an article generated around keywords", the founder's words.
 
 ## SERP study
 
