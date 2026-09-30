@@ -16,6 +16,12 @@ One flow for every long-form piece - articles, case studies, proposals, paragrap
      `fabricated_proof`, `unsourced_billing`)
    - names found in no source (`invariants.unknown_names`) - an invented author,
      agency or programme
+   - one sense-check call: every sentence a careful native reader would stumble on
+     (`_unclear_sentences`). A Zavorik draft scored 18% on ZeroGPT with ten
+     sentences that did not parse; LanguageTool passed them and the audit, asked
+     seven things at once, missed them. The detector rewards the unpredictable and a
+     broken sentence is the most unpredictable of all, so the same check screens
+     every flagged-sentence rewrite before the detector pass keeps it
    - one audit call for client claims, invented specifics, brief breaks, grammar, fluff
      and staging; general trade advice is allowed, and a quote that is not in the copy
      is discarded. Staging is the structural half of blader/humanizer (a contrast that
@@ -40,7 +46,7 @@ One flow for every long-form piece - articles, case studies, proposals, paragrap
    score kept. A clean first score is the only paid scan; the report reads the same
    cached scan. The check rounds above never call the detector.
 
-A clean draft costs two calls. `passed` needs a reviewed audit, no blocking finding,
+A clean draft costs three calls (write, sense check, audit). `passed` needs a reviewed audit, no blocking finding,
 verified grammar, every keyword, no placeholder and the length. The AI-likeness estimate
 is reported beside it and is never part of the pass: a repetitive revision scored 4%.
 

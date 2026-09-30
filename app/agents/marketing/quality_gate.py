@@ -228,6 +228,31 @@ class QualityGateMixin:
         return next(((r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
                      for r in rows or [] if (r.get("content") or "").strip()), "")
 
+    # ONE READ, ONE QUESTION. A Zavorik draft at the warm draft temperature scored 18% on
+    # ZeroGPT with about ten sentences that did not parse ("Lead follow-up tolerates fine
+    # to tune before it is fit for use."); LanguageTool passed them - grammatical-looking
+    # word salad - and the seven-part audit missed them among its other questions. The
+    # detector rewards what is unpredictable, and a broken sentence is unpredictable, so
+    # a low score can hide copy nobody should publish. This read asks only that.
+    _SENSE_CHECK = (
+        "You proofread web copy before it is published. List every sentence a careful "
+        "native reader would stumble on: it does not parse, a word is wrong, missing or "
+        "doubled, you cannot tell what it means without guessing, or it is built "
+        "backwards - its subject and point pushed behind a long opening clause in a way "
+        "no writer would say it. A plain, short or unusual sentence that makes sense is "
+        "fine - do not list style. Quote each sentence exactly as written.\nReturn JSON: "
+        "{\"unclear\": [str]} - an empty list when every sentence reads clearly.")
+
+    def _unclear_sentences(self, text: str) -> list[str] | None:
+        """Sentences that do not make sense, quoted from `text`; None when the read did
+        not run - an unavailable check is not a clean one."""
+        data = self._editorial_json(self._SENSE_CHECK, text, max_tokens=3000)
+        found = data.get("unclear") if isinstance(data, dict) else None
+        if not isinstance(found, list):
+            return None
+        body = " ".join(text.split())
+        return [q for q in (" ".join(str(s).split()) for s in found) if q and q in body][:12]
+
     def _audit_copy(self, text: str, request: str, sources: str) -> tuple[str, list[str]]:
         """(status, issues) from one focused audit call. A quote that is not in the copy
         is the auditor's own invention and is dropped. The brand voice is checked in the
@@ -305,6 +330,9 @@ class QualityGateMixin:
         if expect_faq and not re.search(r"(?mi)^#{2,3}\s+(?:frequently asked questions|faqs?)\b",
                                         text):
             advisory.append("There is no FAQ section; the brief asks for one.")
+        unclear = self._unclear_sentences(text) or []
+        blocking += [f'Unclear sentence: "{s[:160]}" - rewrite it so it says plainly what it '
+                     "means, keeping its facts." for s in unclear]
         audit, audit_issues = self._audit_copy(text, request, sources)
         return Check(tuple(blocking + audit_issues), tuple(advisory), audit,
                      {"repetition": repetition.as_dict(), "keywords_missing": missing,
@@ -381,7 +409,7 @@ class QualityGateMixin:
             "ARTICLE (context):\n" + text + "\n\nSENTENCES TO REWRITE:\n"
             + "\n".join(f"{i}. {s}" for i, s in enumerate(flags, 1)),
             max_tokens=8000, providers=ARTICLE_PROVIDERS, temperature=self._REWRITE_TEMPERATURE)
-        new, applied, skipped = text, 0, []
+        proposed = []
         for item in data.get("rewrites") or []:
             if not isinstance(item, dict):
                 continue
@@ -390,9 +418,19 @@ class QualityGateMixin:
             except (TypeError, ValueError, IndexError):
                 continue
             repl = self._strip_em_dashes(" ".join(str(item.get("text") or "").split()))
+            if repl:
+                proposed.append((old, repl))
+        # A rewrite that lowers the score by not making sense is not kept: the detector
+        # rewards the unpredictable, and a broken sentence is the most unpredictable of all.
+        unclear = set(self._unclear_sentences("\n".join(r for _, r in proposed)) or [])
+        new, applied, skipped = text, 0, []
+        for old, repl in proposed:
+            if repl in unclear:
+                skipped.append(f"it does not read clearly: {repl[:80]}")
+                continue
             # The detector returns sentences with their whitespace collapsed.
             m = re.search(r"\s+".join(re.escape(w) for w in old.split()), new)
-            if not (m and repl):
+            if not m:
                 continue
             candidate = new[:m.start()] + repl + new[m.end():]
             # Each sentence on its own: one rewrite that invents a fact is skipped, the
@@ -423,6 +461,13 @@ class QualityGateMixin:
             return reason
         if len(fragments(candidate)) > len(fragments(current)):
             return "it breaks a sentence into a fragment"
+        # The main checks ran before this pass, so a repetition it creates would ship
+        # unseen: "Write this list down before looking at software. Writing this list
+        # down before looking at software shows..." came out of one rewrite.
+        from app.services.content.editorial import issues, review
+        if len(issues(review(candidate, keywords=keywords))[0]) > \
+                len(issues(review(current, keywords=keywords))[0]):
+            return "it repeats a phrase or sentence already in the copy"
         before, after = keyword_counts(current, keywords), keyword_counts(candidate, keywords)
         fewer = [k for k in keywords or [] if after[k] < before[k]]
         return f"it used {', '.join(fewer[:4])} fewer times" if fewer else ""

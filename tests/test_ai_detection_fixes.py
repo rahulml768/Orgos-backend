@@ -167,3 +167,44 @@ def test_the_deliberate_missing_figure_marker_is_reported_not_blocked(monkeypatc
     text = "# Case study\n\nThe rollout saved [PLACEHOLDER - needs a real figure] each month."
     check = w._check_copy(text, request="Write it.", sources="", keywords=[], floor=None)
     assert not [b for b in check.blocking if b.startswith("Note left in the copy")]
+
+
+GARBLED = "Lead follow-up tolerates fine to tune before it is fit for use."
+
+
+def test_a_sentence_that_does_not_parse_blocks_the_draft(monkeypatch):
+    """LanguageTool passed it and the audit missed it; the detector scored the draft 18%."""
+    from tests.test_draft_loop import _writer
+    w, _, _ = _writer(monkeypatch, [], [{"issues": []}], {}, "")
+    monkeypatch.setattr(w, "_unclear_sentences", lambda text: [GARBLED])
+    text = f"# Leads\n\nThe crew answers every inquiry the same day. {GARBLED}"
+    check = w._check_copy(text, request="Write it.", sources="", keywords=[], floor=None)
+    assert any(b.startswith("Unclear sentence") and GARBLED in b for b in check.blocking)
+
+
+def test_the_sense_check_quotes_only_what_is_in_the_copy(monkeypatch):
+    from tests.test_draft_loop import _writer
+    w, _, _ = _writer(monkeypatch, [], [], {}, "")
+    monkeypatch.undo()
+    w._editorial_json = lambda *a, **k: {"unclear": [GARBLED, "A sentence it made up."]}
+    assert w._unclear_sentences(f"Intro. {GARBLED}") == [GARBLED]
+    w._editorial_json = lambda *a, **k: {}
+    assert w._unclear_sentences("Anything.") is None          # did not run, not clean
+
+
+def test_a_rewrite_that_does_not_make_sense_is_skipped(monkeypatch):
+    w, _ = _pass_writer(monkeypatch, [65, 20], [{"rewrites": [{"n": 1, "text": GARBLED}]}])
+    monkeypatch.setattr(w, "_unclear_sentences", lambda text: [GARBLED])
+    final, report = w._detector_pass(f"{HOOK} {PLAIN}", keywords=[])
+    assert final == f"{HOOK} {PLAIN}" and report["detector_scans"] == 1
+
+
+def test_a_rewrite_that_repeats_a_sentence_already_there_is_refused():
+    from app.agents.marketing.quality_gate import QualityGateMixin
+    current = ("Write the list down before looking at any software for the business. It shows "
+               "which tasks repeat on a schedule and which ones need judgment from the owner. "
+               "The tasks that repeat are the candidates for automation in the first month.")
+    candidate = current.replace(
+        "It shows which tasks",
+        "Writing the list down before looking at any software for the business shows which tasks")
+    assert "repeats" in QualityGateMixin._rewrite_refused(current, candidate, [])
