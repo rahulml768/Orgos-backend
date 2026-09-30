@@ -148,3 +148,22 @@ def test_a_sentence_opening_verb_before_a_place_is_not_a_new_name():
     assert not [d for d in invariants.diff(before, after) if "name added" in d]
     assert [d for d in invariants.diff(before, "Catherine Jesse runs NCA Excavating in "
                                                "Winchester, VA.") if "Catherine" in d]
+
+
+def test_a_note_the_writer_left_itself_blocks_the_draft(monkeypatch):
+    from tests.test_draft_loop import _writer
+    w, _, _ = _writer(monkeypatch, [], [{"issues": []}], {}, "")
+    text = ("# Tear-downs\n\nThe crew caps the gas line first.\n\n## Contractors\n\n"
+            "[Duplicate section placeholder to satisfy two references; merge into the "
+            "preceding section.]\n\nSee [the permit office](https://example.gov) first.")
+    check = w._check_copy(text, request="Write the blog.", sources="", keywords=[], floor=None)
+    notes = [b for b in check.blocking if b.startswith("Note left in the copy")]
+    assert len(notes) == 1 and "Duplicate section placeholder" in notes[0]  # a link is not one
+
+
+def test_the_deliberate_missing_figure_marker_is_reported_not_blocked(monkeypatch):
+    from tests.test_draft_loop import _writer
+    w, _, _ = _writer(monkeypatch, [], [{"issues": []}], {}, "")
+    text = "# Case study\n\nThe rollout saved [PLACEHOLDER - needs a real figure] each month."
+    check = w._check_copy(text, request="Write it.", sources="", keywords=[], floor=None)
+    assert not [b for b in check.blocking if b.startswith("Note left in the copy")]

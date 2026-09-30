@@ -203,6 +203,20 @@ _ANON_CUSTOMER_RE = re.compile(
 )
 
 
+#: A bracketed note left in long copy - anything in square brackets that is not a link.
+#: A client article came back with two sections reading "[Duplicate section placeholder
+#: to satisfy two references; merge into the preceding section.]": the writer, told to use
+#: a keyword N times, wrote itself instructions instead of copy. Too long for
+#: _PLACEHOLDER_RE's 30 characters, and in mixed case for the report's "[PLACEHOLDER".
+_BRACKET_NOTE_RE = re.compile(r"\[[^\]\n]{1,300}\](?!\()")
+
+
+def bracket_notes(text: str) -> list[str]:
+    """Square-bracketed notes still in the copy, links excluded. Published web prose has
+    no bracketed asides; every one found was a gap or a note to self."""
+    return list(dict.fromkeys(m.group(0) for m in _BRACKET_NOTE_RE.finditer(text or "")))[:6]
+
+
 def placeholders_left(text: str) -> list[str]:
     """Gaps still in the copy where a fact belonged.
 

@@ -7,8 +7,8 @@ import math
 import re
 
 from app.core.logger import get_logger
-from app.services.content.claim_checks import (fabricated_proof, unsourced_billing,
-                                               unsourced_claims)
+from app.services.content.claim_checks import (bracket_notes, fabricated_proof,
+                                               unsourced_billing, unsourced_claims)
 from app.services.content.word_count import count_words
 
 log = get_logger(__name__)
@@ -282,6 +282,12 @@ class QualityGateMixin:
         invented = (unsourced_claims(text, sources) + fabricated_proof(text, sources)
                     + unsourced_billing(text, sources))
         blocking += [f"Not in any source - remove it or make it general: {c}" for c in invented]
+        # "[PLACEHOLDER - needs a real figure]" is the marker left on purpose where a fact
+        # is missing - blocking it would push a fix round to invent the figure. It is
+        # counted in the report instead. Any other bracketed note is the writer's own.
+        blocking += [f'Note left in the copy: "{n[:120]}" - write that part as article text '
+                     "or cut it." for n in bracket_notes(text)
+                     if not n.upper().startswith("[PLACEHOLDER")]
         unknown = invariants.unknown_names(text, sources)
         blocking += [f'Name found in no source: "{n}" - remove it or make the sentence '
                      "general." for n in unknown[:6]]
@@ -300,21 +306,22 @@ class QualityGateMixin:
     #: Measured: the flagged-sentence rewrite at 1.0 took a draft from 38% to 9%.
     _REWRITE_TEMPERATURE = 1.0
 
-    # Asked for "a build different from the sentences around it", the rewrite turned
-    # sentences inside out to get past the detector ("Through the air and onto adjacent
-    # properties, dust travels."; "Longer than the demolition itself are the permit
-    # review..."). A score bought with prose nobody would write is not premium copy.
+    # THE TRADE-OFF, MEASURED ON THE ZEROGPT API. "A build different from the sentences
+    # around it": 38->9%, 76->22%, 97->6%, one 73->52% - and some sentences come out
+    # inverted ("Through the air and onto adjacent properties, dust travels."). Asked to
+    # vary builds only the way people do and read naturally aloud: 66->54%, 68->49%.
+    # Asked for plain subject-first order: 66->62%, 68->64%. The detector reads
+    # predictability, so the variation that lowers it is the variation that costs
+    # polish. The founder chose the score; this is the first version.
     _REWRITE_FLAGGED = (
         "You edit a published web article. Each numbered sentence below was flagged as "
-        "reading machine-written. Rewrite each one the way a person who does this work "
-        "would say it: name the concrete thing from the article in place of a general "
-        "statement. Vary how the sentences are built the way people do - some open with the "
-        "subject, some with a time, place or condition, some are short - but each must read "
-        "naturally aloud: never swap the subject and verb, or push a clause to the front, "
-        "only to sound different. "
+        "reading machine-written. Rewrite each one so it says the same thing the way a "
+        "person who does this work would put it: a concrete detail from the article in "
+        "place of a general statement, and a build different from the sentences around it. "
         "Keep every fact, name and keyword phrase exactly; add no new fact, figure or claim; "
-        "keep any markdown as it is. No contractions, no questions.\nReturn JSON: "
-        "{\"rewrites\": [{\"n\": int, \"text\": str}]} with one entry per sentence.")
+        "keep any markdown as it is. Plain declarative statements, no contractions, no "
+        "questions.\nReturn JSON: {\"rewrites\": [{\"n\": int, \"text\": str}]} with one "
+        "entry per sentence.")
 
     def _detector_pass(self, text: str, keywords: list) -> tuple[str, dict]:
         """(copy, detector report). With a real detector configured (ZeroGPT, GPTZero... -
@@ -482,7 +489,7 @@ class QualityGateMixin:
         check = loop.check
         measurement = self._quality.measure_final(final)
         missing = self._missing_keywords(final, keywords)
-        placeholders = len(re.findall(r"\[PLACEHOLDER[^\]]*\]", final))
+        placeholders = len(bracket_notes(final))
         word_count_met = not any(i.startswith("Length is")
                                  for i in editorial.constraints(final, request, floor, ceiling))
         status = ("unavailable" if check.audit == "unavailable"
