@@ -28,6 +28,11 @@ def _chain(name: str, default: str) -> list[str]:
 #: never names.
 PROSE_PROVIDERS = _chain("PROSE_LLM_PROVIDERS", "gemini,deepseek,cerebras")
 
+#: Articles, and the rewrite of what a detector flags in them. Scored on ZeroGPT from one
+#: captured NCA brief, DeepSeek drafts came back at 38-82% and gpt-oss on Cerebras at
+#: 88-90%, at either temperature. Gemini is next in line, not yet measured.
+ARTICLE_PROVIDERS = _chain("ARTICLE_LLM_PROVIDERS", "deepseek,gemini,cerebras")
+
 
 # Final evidence review has a separate chain from drafting. A fast draft model
 # should not be the only judge of its own unsupported assumptions.

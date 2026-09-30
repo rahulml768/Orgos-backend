@@ -94,3 +94,57 @@ def test_the_writer_is_briefed_with_the_register_and_the_sample():
     brief = ContentWriter._voice_brief("Their own words.")
     assert "VOICE SAMPLE" in brief and "Their own words." in brief
     assert "no sentence, fact or claim" in brief
+
+
+def test_a_draft_that_came_apart_is_written_again_cooler(monkeypatch):
+    import app.services.content.prose_model as pm
+    w = object.__new__(ContentWriter)
+    w._job, w._task, w.node = SimpleNamespace(request="x"), "x", {"name": "Blake"}
+    temps = []
+    broken = "mis ident not only lines shut site access down service " * 20
+    clean = "The crew caps each utility line before the machine arrives. " * 20
+
+    def complete(messages, temperature, **k):
+        temps.append(temperature)
+        return broken if len(temps) == 1 else clean
+    monkeypatch.setattr(pm, "prose_complete", complete)
+    w._quality = SimpleNamespace(grammar_check=lambda t: {
+        "status": "verified", "issues": 40 if "mis ident" in t else 0})
+    assert w._draft_article("brief", "material", 1000) == clean.strip()
+    assert temps == [ContentWriter._DRAFT_TEMPERATURE, ContentWriter._SAFE_TEMPERATURE]
+
+
+def test_a_clean_warm_draft_is_kept(monkeypatch):
+    import app.services.content.prose_model as pm
+    w = object.__new__(ContentWriter)
+    w._job, w._task, w.node = SimpleNamespace(request="x"), "x", {"name": "Blake"}
+    temps = []
+    monkeypatch.setattr(pm, "prose_complete",
+                        lambda messages, temperature, **k: temps.append(temperature) or "Clean.")
+    w._quality = SimpleNamespace(grammar_check=lambda t: {"status": "verified", "issues": 0})
+    assert w._draft_article("brief", "material", 1000) == "Clean."
+    assert temps == [ContentWriter._DRAFT_TEMPERATURE]
+
+
+def test_one_article_per_topic_per_turn(monkeypatch):
+    """Told "not cleared", the writer wrote the same article three times; eight paid scans,
+    and the worst one shipped."""
+    w = object.__new__(ContentWriter)
+    w._job, w._task = SimpleNamespace(request="Write the blog."), "Write the blog."
+    w._wants_paragraph = lambda request: False
+    runs = []
+    monkeypatch.setattr(w, "_write_blog_post_once", lambda topic, args, request: runs.append(
+        topic) or ({"success": True, "content": f"article {len(runs)}"}, {"type": "x"}))
+    first = w._write_blog_post({"topic": "Tear-down checklist"})
+    again = w._write_blog_post({"topic": "tear-down  CHECKLIST", "word_count": "1200"})
+    other = w._write_blog_post({"topic": "Septic depth"})
+    assert again is first and runs == ["Tear-down checklist", "Septic depth"]
+    assert other[0]["content"] == "article 2"
+
+
+def test_over_the_limit_is_not_called_short():
+    report = {"word_count": 1257, "word_count_target": 1000, "word_count_limit": 1150,
+              "word_count_met": False, "ai_score_verified": False}
+    text = ContentWriter._blog_instruction(report)
+    assert "OVER the 1150-word limit" in text and "SHORT" not in text
+    assert "do not call write_blog_post again" in text

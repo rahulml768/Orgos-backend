@@ -157,14 +157,14 @@ class QualityGateMixin:
         return re.sub(r"^```(?:markdown|md|json)?\s*|\s*```$", "", text or "").strip()
 
     def _prose_json(self, system: str, user: str, *, max_tokens: int = 6000,
-                    providers: list[str] | None = None) -> dict:
+                    providers: list[str] | None = None, temperature: float = 0.4) -> dict:
         """A JSON answer from the prose model; {} when none parses. Without deliberation:
         DeepSeek spent 12,000 tokens thinking over an article's audit and returned nothing."""
         import json as _json
         from app.services.content.prose_model import prose_complete
         raw = self._unfence(prose_complete([{"role": "system", "content": system},
                                             {"role": "user", "content": user}],
-                                           temperature=0.4, max_tokens=max_tokens,
+                                           temperature=temperature, max_tokens=max_tokens,
                                            providers=providers, thinking=False))
         i, j = raw.find("{"), raw.rfind("}")
         try:
@@ -273,10 +273,9 @@ class QualityGateMixin:
                 f"Passive voice in {len(passive)} of {sentences} sentences - rewrite these in "
                 "the active voice (say who does it): "
                 + " | ".join(f'"{p[:100]}"' for p in passive[:8]))
-        detector = self._real_detector_issue(text)
-        if detector:
-            blocking.append(detector)
-        names = [n for n in self._editor_company_names(sources) if n]
+        # No detector here: each check round would pay for a scan and feed a whole-copy
+        # revision. The finished copy gets one detector pass instead (_detector_pass).
+        names =[n for n in self._editor_company_names(sources) if n]
         repetition = editorial.review(text, keywords=keywords, names=names)
         repeats, advisory = editorial.issues(repetition)
         blocking += repeats
@@ -296,28 +295,112 @@ class QualityGateMixin:
                       "keyword_counts": counts, "passive": len(passive),
                       "sentences": sentences})
 
-    def _real_detector_issue(self, text: str) -> str:
-        """A fix instruction when a real detector (ZeroGPT, GPTZero... - not the local
-        estimate) scores the copy over the ceiling; "" otherwise or when none is set."""
+    #: Rewrite rounds after the first score. Each round is one paid scan.
+    _DETECTOR_ROUNDS = 2
+    #: Measured: the flagged-sentence rewrite at 1.0 took a draft from 38% to 9%.
+    _REWRITE_TEMPERATURE = 1.0
+
+    # Asked for "a build different from the sentences around it", the rewrite turned
+    # sentences inside out to get past the detector ("Through the air and onto adjacent
+    # properties, dust travels."; "Longer than the demolition itself are the permit
+    # review..."). A score bought with prose nobody would write is not premium copy.
+    _REWRITE_FLAGGED = (
+        "You edit a published web article. Each numbered sentence below was flagged as "
+        "reading machine-written. Rewrite each one the way a person who does this work "
+        "would say it: name the concrete thing from the article in place of a general "
+        "statement. Vary how the sentences are built the way people do - some open with the "
+        "subject, some with a time, place or condition, some are short - but each must read "
+        "naturally aloud: never swap the subject and verb, or push a clause to the front, "
+        "only to sound different. "
+        "Keep every fact, name and keyword phrase exactly; add no new fact, figure or claim; "
+        "keep any markdown as it is. No contractions, no questions.\nReturn JSON: "
+        "{\"rewrites\": [{\"n\": int, \"text\": str}]} with one entry per sentence.")
+
+    def _detector_pass(self, text: str, keywords: list) -> tuple[str, dict]:
+        """(copy, detector report). With a real detector configured (ZeroGPT, GPTZero... -
+        never the local estimate), the finished copy is scored; over the ceiling, only the
+        sentences it flags are rewritten and the copy is scored again, at most
+        _DETECTOR_ROUNDS times. The lowest-scoring version is kept.
+
+        Measured on ZeroGPT with one NCA Excavating brief: a DeepSeek draft at 38% went to
+        9% with its 20 flagged sentences rewritten, every fact and keyword intact. Scoring
+        inside each check round instead paid for a scan per round and fed a whole-copy
+        revision, which undid what it fixed. Here a clean first score is the only scan."""
         from app.core.config import AI_DETECTOR_PROVIDER
         from app.services.content.content_quality import AI_MAXIMUM
+        report: dict = {"detector_scans": 0, "detector_scores": []}
         if not AI_DETECTOR_PROVIDER:
-            return ""
-        score = self._quality.score(text)
-        if not score.verified or (score.score <= AI_MAXIMUM and score.sections_clear):
-            return ""
-        worst = f", worst section {score.worst}%" if score.worst is not None else ""
+            return text, report
         from app.services.content.ai_detector import flagged_sentences
-        flagged = [s for s in flagged_sentences(text) if s in " ".join(text.split())][:10]
-        if flagged:
-            return (f"{score.source} reads this as {score.score}% AI{worst} (limit "
-                    f"{AI_MAXIMUM}%). Rewrite each sentence it flags around a specific "
-                    "detail from the material instead of a general statement, without "
-                    "adding facts: "
-                    + " | ".join(f'"{s[:160]}"' for s in flagged))
-        return (f"{score.source} reads this as {score.score}% AI{worst} (limit {AI_MAXIMUM}%) - "
-                "rewrite the most generic, evenly phrased paragraphs in plainer, more "
-                "specific words, without adding facts.")
+        best, best_score, current = text, None, text
+        for round_ in range(self._DETECTOR_ROUNDS + 1):
+            score = self._quality.score(current)
+            if not score.verified:
+                break
+            report["detector_scans"] += 1
+            report["detector_scores"].append(score.score)
+            if best_score is None or score.score < best_score:
+                best, best_score = current, score.score
+            if (score.score <= AI_MAXIMUM and score.sections_clear) or round_ == self._DETECTOR_ROUNDS:
+                break
+            flags = [f for f in flagged_sentences(current) if not f.lstrip().startswith("#")]
+            rewritten = self._rewrite_flagged(current, flags, keywords) if flags else ""
+            if not rewritten:
+                break
+            current = rewritten
+        return best, report
+
+    def _rewrite_flagged(self, text: str, flags: list[str], keywords: list) -> str:
+        """The copy with the flagged sentences rewritten, each one kept only if it adds no
+        fact and spends no keyword; "" when none could be placed."""
+        from app.services.content.prose_model import ARTICLE_PROVIDERS
+        data = self._prose_json(
+            self._REWRITE_FLAGGED,
+            "ARTICLE (context):\n" + text + "\n\nSENTENCES TO REWRITE:\n"
+            + "\n".join(f"{i}. {s}" for i, s in enumerate(flags, 1)),
+            max_tokens=8000, providers=ARTICLE_PROVIDERS, temperature=self._REWRITE_TEMPERATURE)
+        new, applied, skipped = text, 0, []
+        for item in data.get("rewrites") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                old = flags[int(item.get("n")) - 1]
+            except (TypeError, ValueError, IndexError):
+                continue
+            repl = self._strip_em_dashes(" ".join(str(item.get("text") or "").split()))
+            # The detector returns sentences with their whitespace collapsed.
+            m = re.search(r"\s+".join(re.escape(w) for w in old.split()), new)
+            if not (m and repl):
+                continue
+            candidate = new[:m.start()] + repl + new[m.end():]
+            # Each sentence on its own: one rewrite that invents a fact is skipped, the
+            # other forty-seven are not - the whole set was once thrown out for one.
+            reason = self._rewrite_refused(new, candidate, keywords)
+            if reason:
+                skipped.append(reason)
+                continue
+            new, applied = candidate, applied + 1
+        if skipped:
+            log.info(f"flagged-sentence rewrites skipped: {len(skipped)} ({skipped[0]})")
+        if not applied:
+            return ""
+        grammar = self._quality.grammar_check(new)
+        if grammar.get("status") == "verified":
+            corrected = grammar.get("corrected") or new
+            new = corrected if not self._rewrite_refused(new, corrected, keywords) else new
+        return new
+
+    @staticmethod
+    def _rewrite_refused(current: str, candidate: str, keywords: list) -> str:
+        """Why an edit of finished copy cannot stand, or "": refuse_edit's rules, and no
+        keyword used fewer times - the brief's minimum uses were met before this pass."""
+        from app.services.content.editorial import keyword_counts, refuse_edit
+        reason = refuse_edit(current, candidate, keywords)
+        if reason:
+            return reason
+        before, after = keyword_counts(current, keywords), keyword_counts(candidate, keywords)
+        fewer = [k for k in keywords or [] if after[k] < before[k]]
+        return f"it used {', '.join(fewer[:4])} fewer times" if fewer else ""
 
     def _coach_prompt(self, brief: str, text: str, check) -> dict:
         return self._prose_json(
@@ -386,8 +469,12 @@ class QualityGateMixin:
         grammar = self._quality.grammar_check(final)
         if grammar.get("status") == "verified":
             final = grammar.get("corrected") or final
-        return final, self._gate_report(final, loop, grammar, keywords, floor, request,
-                                        ceiling)
+        # Last, after every other rewrite: anything that writes prose after it would undo
+        # it. The report's score is then read from the same cached scan, not a new one.
+        final, detector = self._detector_pass(final, keywords)
+        report = self._gate_report(final, loop, grammar, keywords, floor, request, ceiling)
+        report.update(detector)
+        return final, report
 
     def _gate_report(self, final: str, loop, grammar: dict, keywords: list,
                      floor: int | None, request: str, ceiling: int | None = None) -> dict:

@@ -107,5 +107,9 @@ def diff(before: str, after: str) -> list[str]:
         problems += [f"{label} added: {x}" for x in sorted(now - was)]
     kept = _capitalised_anywhere(after)
     problems += [f"name dropped: {n}" for n in sorted(names(before) - kept)]
-    problems += [f"name added: {n}" for n in sorted(names(after) - _capitalised_anywhere(before))]
+    # Added means absent from the draft in any case, as unknown_names reads it: a rewrite
+    # opening "Serving Winchester, VA..." brought in no name - the draft said "serving".
+    low = (before or "").lower()
+    problems += [f"name added: {n}" for n in sorted(names(after) - _capitalised_anywhere(before))
+                 if not re.search(rf"(?<![a-z0-9]){re.escape(n.lower())}(?![a-z0-9])", low)]
     return problems

@@ -33,6 +33,12 @@ One flow for every long-form piece - articles, case studies, proposals, paragrap
 5. **Finish** - dashes and rule lines stripped, the founder's headline set as the H1 in
    code, grammar applied (LanguageTool, chunked, offsets mapped back to the original).
    Spelling suggestions are reported in `spelling_flags`, never applied.
+6. **Detector pass** (`_detector_pass`, only with `AI_DETECTOR_PROVIDER` set) - last, so
+   nothing rewrites prose after it. The copy is scored once; over 30%, only the sentences
+   the detector flags are rewritten (DeepSeek, temperature 1.0), guarded like any edit
+   (no added fact, no keyword spent), and scored again - at most two rewrites, lowest
+   score kept. A clean first score is the only paid scan; the report reads the same
+   cached scan. The check rounds above never call the detector.
 
 A clean draft costs two calls. `passed` needs a reviewed audit, no blocking finding,
 verified grammar, every keyword, no placeholder and the length. The AI-likeness estimate
@@ -74,7 +80,18 @@ is reported beside it and is never part of the pass: a repetitive revision score
   stand-ins: tmr-ai-text-detector called everything ~98% AI; chatgpt-detector-roberta
   ranked whole posts roughly like ZeroGPT but flagged different sentences (0.1 on one
   ZeroGPT highlighted). Only the real detector (`AI_DETECTOR_PROVIDER=zerogpt` with a key)
-  can steer the loop; `_real_detector_issue` already sends a score over 30 back.
+  can steer the loop.
+- **What the ZeroGPT API measured (2026-09-30, one captured NCA Excavating brief).** The
+  prompt moved it little: the old voice 96%, a register rule 88%, the client's own posts
+  as a voice sample 70-73%, both together 33% once and 81-94% on reruns. The model and
+  its temperature moved it most: gpt-oss on Cerebras 88-90%; DeepSeek at 0.75 66%, at 1.1
+  38-82%; at 1.2-1.3 the prose broke down into word salad and leaked tokens, which read as
+  3-5% because it was broken - hence the draft at 1.1 (`ARTICLE_LLM_PROVIDERS`, DeepSeek
+  first) and a grammar read that redrafts cooler when a draft came apart. Rewriting only
+  the 20 flagged sentences of a 38% draft took it to 9% with every fact and keyword
+  intact; that is the detector pass. Scoring inside every check round had paid for a scan
+  per round and fed whole-copy revisions. ZeroGPT's API read the production article at
+  94% where its website read 85.3%; the API is the stricter gauge.
 - **No phrase lists and no style metrics in the checks.** Published comparisons of human
   and LLM text (Reinhart et al., PNAS 2025; PMC12969083; GPTZero on burstiness) point at
   sentence rhythm, -ing clauses and a known vocabulary. A stock-phrase list, a detector-word

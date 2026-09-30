@@ -629,23 +629,53 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
                 "where they differ. Take nothing else from it: no sentence, fact or claim - "
                 "the MATERIAL is the only source of facts.\n<<<\n" + sample + "\n>>>\n")
 
+    #: Scored on ZeroGPT from one captured brief: DeepSeek at 0.75 came back 66%, at 1.1
+    #: 38-82%, at 1.2 and 1.3 the prose came apart ("mis ident not only lines shut site
+    #: access down service", leaked end-of-text tokens) and scored 3-5% because it was
+    #: broken. 1.1 is the warmest that stays clean; the grammar read catches a draft that
+    #: did not, and it is written again cooler.
+    _DRAFT_TEMPERATURE = 1.1
+    _SAFE_TEMPERATURE = 0.75
+    #: Grammar errors per 100 words above which a draft has come apart: clean 1.1 drafts
+    #: read 0, the broken 1.3 one 2.7.
+    _BROKEN_ERRORS = 1.5
+
     def _draft_article(self, brief: str, grounding: str, target: int, extra: str = "") -> str:
         """One article in markdown. `extra` is an improved instruction for this attempt
         (see draft_loop); it overrides the defaults where they conflict."""
-        from app.services.content.prose_model import prose_complete
+        from app.services.content.prose_model import ARTICLE_PROVIDERS, prose_complete
         founder = self._founder_words()
-        out = prose_complete(
-            [{"role": "system", "content": self._WRITER_SYSTEM},
-             {"role": "user", "content":
-                 (f"{founder}\n\n" if founder else "") + brief
-                 + f"\n\nMATERIAL (the only source of facts):\n{grounding}"
-                 + "\n\nPlan the sections yourself, then follow the founder's format and "
-                   "total word budget."
-                 + (f"\n\nINSTRUCTIONS FOR THIS ATTEMPT (they win where they conflict with "
-                    f"the defaults above):\n{extra}" if extra else "")
-                 + f"\n\nWrite the finished article now, about {target} words."}],
-            temperature=0.75, max_tokens=16000, thinking=False)
-        return self._unfence(out)
+        messages = [
+            {"role": "system", "content": self._WRITER_SYSTEM},
+            {"role": "user", "content":
+                (f"{founder}\n\n" if founder else "") + brief
+                + f"\n\nMATERIAL (the only source of facts):\n{grounding}"
+                + "\n\nPlan the sections yourself, then follow the founder's format and "
+                  "total word budget."
+                + (f"\n\nINSTRUCTIONS FOR THIS ATTEMPT (they win where they conflict with "
+                   f"the defaults above):\n{extra}" if extra else "")
+                + f"\n\nWrite the finished article now, about {target} words."}]
+        out = self._unfence(prose_complete(messages, temperature=self._DRAFT_TEMPERATURE,
+                                           max_tokens=16000, thinking=False,
+                                           providers=ARTICLE_PROVIDERS))
+        if self._came_apart(out):
+            log.info("article draft came apart at the draft temperature - writing it cooler")
+            out = self._unfence(prose_complete(messages, temperature=self._SAFE_TEMPERATURE,
+                                               max_tokens=16000, thinking=False,
+                                               providers=ARTICLE_PROVIDERS))
+        return out
+
+    def _came_apart(self, text: str) -> bool:
+        """A draft that stopped being English: a leaked model token, or grammar errors at a
+        rate no clean draft reaches. A grammar check that could not run proves nothing."""
+        if not text:
+            return False
+        if "<|" in text:
+            return True
+        grammar = self._quality.grammar_check(text)
+        if grammar.get("status") != "verified":
+            return False
+        return (grammar.get("issues") or 0) * 100 / max(1, len(text.split())) > self._BROKEN_ERRORS
 
 
     @staticmethod
@@ -768,6 +798,23 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
         request = getattr(job, "request", "") or self._task or ""
         if self._wants_paragraph(request):
             return self._write_paragraph(topic, request)
+        # ONE ARTICLE PER TOPIC PER TURN. Told "not cleared for publication", the writer
+        # called this tool twice more for the same topic: three drafts, eight paid detector
+        # scans, and the one shipped was the last and worst (52%) while a 6% draft was
+        # discarded. The quality gate has already run its fix rounds; another call is a
+        # fresh draft that throws that work away. It returns the article already written.
+        written = self.__dict__.setdefault("_articles_this_turn", {})
+        key = " ".join(topic.lower().split())
+        if key in written:
+            log.info("write_blog_post called again for the same topic - "
+                     "returning the article already written")
+            return written[key]
+        out = self._write_blog_post_once(topic, args, request)
+        if isinstance(out, tuple) and isinstance(out[0], dict) and out[0].get("success"):
+            written[key] = out
+        return out
+
+    def _write_blog_post_once(self, topic: str, args: dict, request: str):
 
         kw = args.get("target_keyword") or topic
         secondary = self._keyword_list(args.get("secondary_keywords"))
@@ -865,8 +912,14 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
                 notes.append("Final editorial review still needs revision; this draft is not cleared for publication.")
                 notes += [f"Still open: {i}" for i in report.get("editorial_issues", [])[:3]]
             if not report.get("word_count_met"):
-                notes.append(f"It came in at {report['word_count']} words, short of the "
-                             f"{report['word_count_target']}-word target.")
+                # Over the limit is also "not met"; it once read "1245 words, short of the
+                # 1000-word target".
+                limit = report.get("word_count_limit")
+                notes.append(
+                    f"It came in at {report['word_count']} words, over the {limit}-word limit."
+                    if limit and report["word_count"] > limit else
+                    f"It came in at {report['word_count']} words, short of the "
+                    f"{report['word_count_target']}-word target.")
             if report.get("placeholders"):
                 notes.append(f"{report['placeholders']} [PLACEHOLDER] marker(s) need a real "
                              "figure before this goes live.")
@@ -887,7 +940,9 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
     @staticmethod
     def _blog_instruction(report: dict) -> str:
         parts = [
-            "Final .md saved. Show the FULL article verbatim. "
+            "Final .md saved. Show the FULL article verbatim. This is the finished article: "
+            "its checks and fix rounds have run, so do not call write_blog_post again for "
+            "this topic - report anything still open to the founder instead. "
             f"The article is EXACTLY {report['word_count']} words - this was counted "
             "programmatically. State THIS number if you mention length; never estimate "
             "or invent a word count."]
@@ -897,7 +952,11 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
                 "figure] marker(s). Tell the user where they are and that a real figure must go "
                 "in before publishing.")
         if not report.get("word_count_met"):
+            over = (report.get("word_count_limit") or 0) and \
+                report["word_count"] > report["word_count_limit"]
             parts.append(
+                f"It runs OVER the {report['word_count_limit']}-word limit - say so plainly "
+                "and offer to cut it." if over else
                 f"It is SHORT of the {report['word_count_target']}-word target - say so plainly "
                 "and offer to expand it.")
         if not report.get("ai_score_verified"):

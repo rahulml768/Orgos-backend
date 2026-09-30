@@ -67,14 +67,84 @@ def test_an_account_out_of_credits_is_a_failure_not_a_human_score(monkeypatch):
     assert ai.flagged_sentences(f"{HOOK} {PLAIN}") == []
 
 
-def test_the_fix_instruction_quotes_the_flagged_sentences(monkeypatch):
+REWRITE = "Most families first call a dentist on the day a tooth starts to ache."
+
+
+def _pass_writer(monkeypatch, scores, rewrites):
+    """A writer whose detector returns `scores` in turn and flags HOOK."""
     import app.core.config as config
     from tests.test_draft_loop import _writer
     monkeypatch.setattr(config, "AI_DETECTOR_PROVIDER", "zerogpt")
-    monkeypatch.setattr(ai, "flagged_sentences", lambda text: [HOOK, "Not in this copy."])
+    monkeypatch.setattr(ai, "flagged_sentences", lambda text: [HOOK] if HOOK in text else [])
     w, _, _ = _writer(monkeypatch, [], [], {}, "")
-    w._quality = SimpleNamespace(score=lambda text: SimpleNamespace(
-        verified=True, score=65, sections_clear=False, worst=65, source="ZeroGPT"))
-    issue = w._real_detector_issue(f"{HOOK} {PLAIN}")
-    assert issue.startswith("ZeroGPT reads this as 65% AI") and f'"{HOOK}"' in issue
-    assert "Not in this copy" not in issue
+    seen, scans = iter(scores), []
+
+    def score(text):
+        scans.append(text)
+        s = next(seen)
+        return SimpleNamespace(verified=True, score=s, sections_clear=s <= 30, worst=s,
+                               source="ZeroGPT")
+    w._quality = SimpleNamespace(score=score, grammar_check=lambda t: {"status": "verified",
+                                                                      "corrected": t})
+    replies = iter(rewrites)
+    monkeypatch.setattr(w, "_prose_json", lambda *a, **k: next(replies))
+    return w, scans
+
+
+def test_only_the_flagged_sentences_are_rewritten_until_under_the_ceiling(monkeypatch):
+    w, scans = _pass_writer(monkeypatch, [65, 22], [{"rewrites": [{"n": 1, "text": REWRITE}]}])
+    final, report = w._detector_pass(f"{HOOK} {PLAIN}", keywords=[])
+    assert final == f"{REWRITE} {PLAIN}"                      # the rest untouched
+    assert report == {"detector_scans": 2, "detector_scores": [65, 22]}
+
+
+def test_a_clean_first_score_is_the_only_scan(monkeypatch):
+    w, scans = _pass_writer(monkeypatch, [18], [])
+    final, report = w._detector_pass(f"{HOOK} {PLAIN}", keywords=[])
+    assert final == f"{HOOK} {PLAIN}" and report["detector_scans"] == 1
+
+
+def test_a_rewrite_that_scores_worse_is_not_kept(monkeypatch):
+    w, _ = _pass_writer(monkeypatch, [45, 60], [{"rewrites": [{"n": 1, "text": REWRITE}]}])
+    final, report = w._detector_pass(f"{HOOK} {PLAIN}", keywords=[])
+    assert final == f"{HOOK} {PLAIN}" and report["detector_scores"] == [45, 60]
+
+
+def test_a_rewrite_that_adds_a_fact_or_spends_a_keyword_is_refused(monkeypatch):
+    invented = "Most families wait 14 months before they call Dr. Evans about a tooth."
+    w, _ = _pass_writer(monkeypatch, [65], [{"rewrites": [{"n": 1, "text": invented}]}])
+    assert w._detector_pass(f"{HOOK} {PLAIN}", keywords=[])[0] == f"{HOOK} {PLAIN}"
+    w, _ = _pass_writer(monkeypatch, [65], [{"rewrites": [{"n": 1, "text": REWRITE}]}])
+    text = f"{HOOK} {PLAIN}"
+    kept = w._detector_pass(text, keywords=["looking for a dentist"])[0]
+    assert kept == text                                       # keyword used once, then none
+
+
+def test_no_detector_means_no_scans(monkeypatch):
+    import app.core.config as config
+    from tests.test_draft_loop import _writer
+    monkeypatch.setattr(config, "AI_DETECTOR_PROVIDER", "")
+    w, _, _ = _writer(monkeypatch, [], [], {}, "")
+    w._quality = SimpleNamespace(score=lambda t: (_ for _ in ()).throw(AssertionError("scan")))
+    assert w._detector_pass("Copy.", keywords=[]) == ("Copy.", {"detector_scans": 0,
+                                                                 "detector_scores": []})
+
+
+def test_one_rewrite_that_invents_is_skipped_and_the_others_kept(monkeypatch):
+    other = "Alamo Family Dentistry sits on Tapo Canyon Road in Simi Valley."
+    w, _ = _pass_writer(monkeypatch, [65, 20], [{"rewrites": [
+        {"n": 1, "text": REWRITE},
+        {"n": 2, "text": "Dr. Evans opened the office 14 years ago on Tapo Canyon Road."}]}])
+    monkeypatch.setattr(ai, "flagged_sentences",
+                        lambda text: [s for s in (HOOK, PLAIN) if s in text])
+    final, _ = w._detector_pass(f"{HOOK} {PLAIN}", keywords=[])
+    assert final == f"{REWRITE} {PLAIN}"          # the invented one skipped, not all
+
+
+def test_a_sentence_opening_verb_before_a_place_is_not_a_new_name():
+    from app.services.content import invariants
+    before = "NCA Excavating is serving Winchester, VA and the towns around it."
+    after = "Serving Winchester, VA and the towns around it, NCA Excavating clears land."
+    assert not [d for d in invariants.diff(before, after) if "name added" in d]
+    assert [d for d in invariants.diff(before, "Catherine Jesse runs NCA Excavating in "
+                                               "Winchester, VA.") if "Catherine" in d]
