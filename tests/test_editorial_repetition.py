@@ -111,6 +111,37 @@ def test_a_clean_edit_is_accepted():
                        "The shop checks each chair before a repair.", []) == ""
 
 
+# Flowing sentences, not fragments.
+
+CHOPPY = ("# Title\n\nCall first. Dr. Aminov explains the X-ray before any work starts. "
+          "That matters.\n\n**Services under one roof.** Ask which treatments the office "
+          "handles itself.\n\n- Crowns\n- Dental implants\n\n### What does it cost?\n\n"
+          "It depends on your plan and what the exam finds.")
+
+
+def test_clipped_sentences_are_found_and_page_structure_is_not():
+    """Headings, list items, a bold lead-in and "Dr." are structure, not fragments."""
+    assert editorial.fragments(CHOPPY) == ["Call first.", "That matters."]
+
+
+def test_choppy_fragments_are_sent_back_to_be_joined(monkeypatch):
+    from tests.test_draft_loop import _writer
+    w, _, _ = _writer(monkeypatch, [], [{"issues": []}], {}, "")
+    check = w._check_copy(CHOPPY, request="Write the blog.", sources="Dr. Aminov",
+                          keywords=[], floor=None)
+    assert any(b.startswith("Choppy fragments") and '"Call first."' in b
+               for b in check.blocking)
+
+
+def test_a_detector_rewrite_that_clips_a_sentence_is_refused():
+    from app.agents.marketing.quality_gate import QualityGateMixin as Gate
+    before = "The crew caps the gas line before the excavator starts on the old slab."
+    after = "The crew caps the gas line. Then the digging starts on the old slab."
+    clipped = "The crew caps the gas line first. Then digging. The excavator starts on the slab."
+    assert Gate._rewrite_refused(before, after, []) == ""
+    assert Gate._rewrite_refused(before, clipped, []) == "it breaks a sentence into a fragment"
+
+
 # Reporting.
 
 def test_low_ai_estimate_is_not_reported_as_a_quality_pass():
