@@ -92,6 +92,15 @@ is reported beside it and is never part of the pass: a repetitive revision score
   intact; that is the detector pass. Scoring inside every check round had paid for a scan
   per round and fed whole-copy revisions. ZeroGPT's API read the production article at
   94% where its website read 85.3%; the API is the stricter gauge.
+- **Complete, flowing sentences, never fragments (founder's rule, 2026-09-30).** The
+  register "one fact per sentence, mostly a single clause" and the flagged-sentence
+  rewrite ("a build different from the sentences around it") produced clipped lines -
+  "This is the tell.", "Now the red flags.", "Permits are local." - up to four per post.
+  The writer is briefed to join related facts with a transition, `_check_copy` sends back
+  any prose sentence of four words or fewer (`editorial.fragments`: headings, lists, bold
+  lead-ins and "Dr." excepted), and a detector rewrite that clips a sentence is refused.
+  Three Alamo posts after the change: no fragments. What it costs on ZeroGPT is not yet
+  measured; the detector pass still rewrites what it flags, as full sentences.
 - **No phrase lists and no style metrics in the checks.** Published comparisons of human
   and LLM text (Reinhart et al., PNAS 2025; PMC12969083; GPTZero on burstiness) point at
   sentence rhythm, -ing clauses and a known vocabulary. A stock-phrase list, a detector-word

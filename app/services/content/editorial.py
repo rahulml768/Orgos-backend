@@ -84,6 +84,32 @@ def _sentences(paragraph: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+", paragraph) if s.strip()]
 
 
+#: A sentence of this many words or fewer reads as a fragment that breaks the flow
+#: ("Call first.", "That matters.", "Sounds easy."). The founder asked for complete,
+#: flowing sentences with smooth transitions, so these are sent back to be joined.
+FRAGMENT_WORDS = 4
+
+
+def fragments(text: str) -> list[str]:
+    """Prose sentences of FRAGMENT_WORDS words or fewer. Headings, tables, list items and
+    a bold lead-in label ("**Services under one roof.** Ask...") are page structure, not
+    sentences; "Dr." and initials do not end one."""
+    from app.services.content.content_quality import _split_sentences
+    found = []
+    for block in re.split(r"\n\s*\n", text or ""):
+        lines = [ln.strip() for ln in block.split("\n") if ln.strip()]
+        prose = [ln for ln in lines
+                 if not ln.startswith(("#", "|")) and not _LIST_MARKER.match(ln)]
+        if not prose:
+            continue
+        paragraph = re.sub(r"^(?:\*\*|__)[^*_]+(?:\*\*|__)\s*", "", " ".join(prose))
+        for sentence in _split_sentences(paragraph.replace("**", "").replace("__", "")):
+            words = [w for w in sentence.split() if re.search(r"[A-Za-z0-9]", w)]
+            if 0 < len(words) <= FRAGMENT_WORDS:
+                found.append(sentence)
+    return found
+
+
 def _words(text: str) -> list[str]:
     return _WORD.findall((text or "").lower().replace("’", "'"))
 

@@ -111,8 +111,9 @@ class QualityGateMixin:
         "3. brief - a requirement of the brief the copy breaks (title, format, ending). "
         "Keyword counts and length are counted in code: never report them.\n"
         "4. grammar - a sentence fragment (no subject or no main verb), a run-on or comma "
-        "splice, a subject-verb or tense error, or a wrong word. A short complete sentence "
-        "is not a fragment.\n"
+        "splice, a subject-verb or tense error, a wrong word, or two sentences with no "
+        "transition where the second does not follow from the first. Sentences of four "
+        "words or fewer are found in code; do not report them.\n"
         "5. fluff - a sentence that adds nothing (restates, pads, sets up the next line), or "
         "hype and overstatement the material does not back.\n"
         # The structural patterns of generated prose (after blader/humanizer and
@@ -136,7 +137,8 @@ class QualityGateMixin:
         "found the listed problems. Write the instruction the writer should get for its "
         "next attempt so that none of them recurs. Choose mode \"edit\" when the copy is "
         "mostly right - running over the word limit, passive sentences, keyword counts, "
-        "repetition, grammar, fluff and single claims are always edits (a redraft brings new problems with it). Choose \"redraft\" only when the structure or angle is "
+        "repetition, grammar, choppy fragments, fluff and single claims are always edits "
+        "(a redraft brings new problems with it). Choose \"redraft\" only when the structure or angle is "
         "wrong or the copy is far too short. Be specific: name "
         "each problem with its quote, say exactly what to do instead, and restate the rules "
         "that must be kept. Never ask for facts that are not in the material. Then give one "
@@ -148,8 +150,9 @@ class QualityGateMixin:
     _REVISE = (
         "You are the writer, revising your own copy. Follow the INSTRUCTIONS exactly: change "
         "what they ask and keep everything else - headings, facts, voice, length. Never add "
-        "a fact, figure, name or claim that is not in the MATERIAL. Output ONLY the full "
-        "revised copy in markdown."
+        "a fact, figure, name or claim that is not in the MATERIAL. Every sentence stays a "
+        "complete thought that flows from the one before it; never break one into short "
+        "fragments. Output ONLY the full revised copy in markdown."
     )
 
     @staticmethod
@@ -273,6 +276,12 @@ class QualityGateMixin:
                 f"Passive voice in {len(passive)} of {sentences} sentences - rewrite these in "
                 "the active voice (say who does it): "
                 + " | ".join(f'"{p[:100]}"' for p in passive[:8]))
+        choppy = editorial.fragments(text)
+        if choppy:
+            blocking.append(
+                f"Choppy fragments of {editorial.FRAGMENT_WORDS} words or fewer - join each "
+                "into the sentence before or after it with a natural transition, so every "
+                "sentence is a complete thought: " + " | ".join(f'"{s[:80]}"' for s in choppy[:10]))
         # No detector here: each check round would pay for a scan and feed a whole-copy
         # revision. The finished copy gets one detector pass instead (_detector_pass).
         names =[n for n in self._editor_company_names(sources) if n]
@@ -320,7 +329,10 @@ class QualityGateMixin:
         "place of a general statement, and a build different from the sentences around it. "
         "Keep every fact, name and keyword phrase exactly; add no new fact, figure or claim; "
         "keep any markdown as it is. Plain declarative statements, no contractions, no "
-        "questions.\nReturn JSON: {\"rewrites\": [{\"n\": int, \"text\": str}]} with one "
+        "questions. Each rewrite is a complete sentence of at least five words, in natural "
+        "word order, that flows from the sentence before it - never a clipped fragment and "
+        "never inverted ('Through the air and onto adjacent properties, dust travels').\n"
+        "Return JSON: {\"rewrites\": [{\"n\": int, \"text\": str}]} with one "
         "entry per sentence.")
 
     def _detector_pass(self, text: str, keywords: list) -> tuple[str, dict]:
@@ -399,12 +411,15 @@ class QualityGateMixin:
 
     @staticmethod
     def _rewrite_refused(current: str, candidate: str, keywords: list) -> str:
-        """Why an edit of finished copy cannot stand, or "": refuse_edit's rules, and no
-        keyword used fewer times - the brief's minimum uses were met before this pass."""
-        from app.services.content.editorial import keyword_counts, refuse_edit
+        """Why an edit of finished copy cannot stand, or "": refuse_edit's rules, no new
+        choppy fragment, and no keyword used fewer times - the brief's minimum uses were
+        met before this pass."""
+        from app.services.content.editorial import fragments, keyword_counts, refuse_edit
         reason = refuse_edit(current, candidate, keywords)
         if reason:
             return reason
+        if len(fragments(candidate)) > len(fragments(current)):
+            return "it breaks a sentence into a fragment"
         before, after = keyword_counts(current, keywords), keyword_counts(candidate, keywords)
         fewer = [k for k in keywords or [] if after[k] < before[k]]
         return f"it used {', '.join(fewer[:4])} fewer times" if fewer else ""
