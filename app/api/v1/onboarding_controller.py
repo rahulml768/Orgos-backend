@@ -1,7 +1,10 @@
 from fastapi import APIRouter, Depends, Query
 from app.schemas.company_schema import CreateCompanyRequest, InstallDepartmentsRequest
 from app.core.container import container
-from app.core.dependencies import get_current_user, get_current_user_with_profile, get_current_user_with_session
+from app.core.dependencies import (
+    get_current_user, get_current_user_with_profile, get_current_user_with_session,
+    require_full_access_ctx,
+)
 from app.core.response import success
 from app.core.logger import get_logger
 
@@ -49,7 +52,10 @@ def recommend_departments(
 
 
 @router.post("/departments/install")
-def install_departments(body: InstallDepartmentsRequest, auth: dict = Depends(get_current_user_with_session)):
+def install_departments(body: InstallDepartmentsRequest, auth: dict = Depends(get_current_user_with_session),
+                        _rbac: dict = Depends(require_full_access_ctx)):
+    # The founder always passes: creating the company makes them its owner member
+    # (OnboardingService.create_company) before any department can be installed.
     company_id = auth["session"]["active_company_id"]
     installed = container.onboarding.install_departments(
         company_id=company_id,

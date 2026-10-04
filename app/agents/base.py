@@ -2182,6 +2182,7 @@ class EmployeeAgent:
             from app.agents.base import MAX_DELEGATION_DEPTH as _MAX
             consulted = agent_for(self.company_id, node, depth=_MAX)
             consulted._restricted = getattr(self, "_restricted", False)
+            consulted._human_departments = getattr(self, "_human_departments", None)
             # The teammate answers INTO this job, so they read the same file. Without it
             # they are answering a bare question with no idea what it is for.
             consulted._job = getattr(self, "_job", None)
@@ -2236,6 +2237,16 @@ class EmployeeAgent:
             if str(target.get("id")) == str(self._dept_id):
                 return ({"error": "That is your own department - use delegate_to or answer yourself."},
                         {"type": "error", "tool": "consult_department"})
+            # The person this work is for may direct only their own departments. Asking
+            # another one through an agent is still directing it, so it stops here.
+            allowed = getattr(self, "_human_departments", None)
+            if allowed is not None and str(target.get("id")) not in {str(a) for a in allowed}:
+                return ({"error": f"The person you are working for cannot direct "
+                                  f"{target.get('name')}. Do this with your own team, and tell "
+                                  f"them plainly that anything needing {target.get('name')} goes "
+                                  f"through the workspace owner."},
+                        {"type": "error", "tool": "consult_department",
+                         "message": "outside the requester's departments"})
 
             node = None
             if role_hint:
@@ -2257,6 +2268,7 @@ class EmployeeAgent:
             from app.agents.registry import agent_for
             consulted = agent_for(self.company_id, node, depth=MAX_DELEGATION_DEPTH)
             consulted._restricted = getattr(self, "_restricted", False)
+            consulted._human_departments = getattr(self, "_human_departments", None)
             # Cross-team is exactly where a bare question goes wrong: the other department
             # cannot tell what the answer is for, so it answers the general case. Same file,
             # same job - including for whoever they consult in turn.
@@ -2890,6 +2902,8 @@ class EmployeeAgent:
         # Carried down, always. A boundary that stops at the first hop is not a boundary:
         # the restricted caller would simply delegate the forbidden thing one level deeper.
         sub._restricted = getattr(self, "_restricted", False)
+        # Same rule for the departments the person may direct: carried to every hop.
+        sub._human_departments = getattr(self, "_human_departments", None)
         sub._founder_register = getattr(self, "_founder_register", "")
         # The same object, not a copy: what the specialist records goes straight back into
         # the file its director and the rest of the team are reading.

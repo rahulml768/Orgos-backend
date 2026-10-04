@@ -13,12 +13,15 @@ waiting part comes first everywhere it is shown.
 
 from fastapi import APIRouter, Depends
 
-from app.core.dependencies import get_current_user_with_session
+from app.core.dependencies import get_current_user_with_session, require_alex_chat
 from app.core.logger import get_logger
 from app.core.response import success
 from app.schemas.alex_schema import AnswerQuestionRequest
 
-router = APIRouter(prefix="/alex", tags=["alex"])
+# Alex's inbox is Alex talking to the company - who wrote in, what he is waiting on - so it
+# is open to the same people who may talk back to him (the nav already hides it from the
+# rest; this is the same rule where the data actually leaves).
+router = APIRouter(prefix="/alex", tags=["alex"], dependencies=[Depends(require_alex_chat)])
 log = get_logger(__name__)
 
 #: What a briefing row's `kind` means to a reader. Rows written before migration 058, and

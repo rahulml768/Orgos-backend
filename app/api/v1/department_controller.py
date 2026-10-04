@@ -1,9 +1,16 @@
 from fastapi import APIRouter, Depends, Body
 from app.core.container import container
-from app.core.dependencies import get_current_user_with_session, get_rbac_context, require_permission
+from app.core.dependencies import (
+    get_current_user_with_session, get_rbac_context, require_full_access_ctx, require_permission,
+)
 from app.core.response import success
 
 router = APIRouter(prefix="/departments", tags=["departments"])
+
+# Reading is scoped per department (see get_departments). Changing what the workspace is made
+# of - which departments exist, the tools they hold, which agents work in them - is for the
+# owner and admins only: a teammate invited to one department could otherwise uninstall
+# another one, and uninstalling deletes its employees and their history.
 
 
 @router.get("/")
@@ -23,6 +30,7 @@ def get_departments(
 def uninstall_department(
     department_id: str,
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     company_id = auth["session"]["active_company_id"]
     try:
@@ -38,6 +46,7 @@ def add_department_tool(
     department_id: str,
     body: dict = Body(...),
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     company_id = auth["session"]["active_company_id"]
     provider = body.get("provider")
@@ -50,6 +59,7 @@ def remove_department_tool(
     department_id: str,
     provider: str,
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     company_id = auth["session"]["active_company_id"]
     container.department.remove_department_tool(company_id, department_id, provider)
@@ -60,6 +70,7 @@ def remove_department_tool(
 def promote_ephemeral_session(
     session_id: str,
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     """Make all ephemeral agents/depts in a session permanent."""
     company_id = auth["session"]["active_company_id"]
@@ -72,6 +83,7 @@ def promote_ephemeral_session(
 def discard_ephemeral_session(
     session_id: str,
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     """Delete all ephemeral agents/depts from a session."""
     company_id = auth["session"]["active_company_id"]
@@ -94,6 +106,7 @@ def search_agents(
 def activate_agent(
     agent_id: str,
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     company_id = auth["session"]["active_company_id"]
     agent = container.department.activate_agent(company_id, agent_id)
@@ -104,6 +117,7 @@ def activate_agent(
 def create_agent(
     body: dict = Body(...),
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     """Create a permanent custom AI agent, optionally in a new department."""
     company_id = auth["session"]["active_company_id"]

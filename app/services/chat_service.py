@@ -483,8 +483,13 @@ class ChatService:
 
     # ── Sessions ──────────────────────────────────────────────────────────────
 
-    def get_sessions(self, company_id: str, *, limit: int = 20, offset: int = 0) -> dict:
-        rows, total = self._sessions.get_by_company(company_id, limit=limit, offset=offset)
+    def get_sessions(self, company_id: str, *, limit: int = 20, offset: int = 0,
+                     department_ids: list[str] | None = None) -> dict:
+        """`department_ids` set means the caller is scoped: only their departments'
+        employee threads come back."""
+        rows, total = self._sessions.get_by_company(
+            company_id, limit=limit, offset=offset, department_ids=department_ids,
+        )
         # Which of them is waiting on the founder - see `awaiting_reply`. Sent with the
         # list rather than fetched per row, so the sidebar can mark them on first paint.
         waiting = self._sessions.awaiting_reply([r.get("id") for r in rows])
@@ -497,6 +502,13 @@ class ChatService:
 
     def set_pinned(self, session_id: str, company_id: str, pinned: bool) -> dict | None:
         return self._sessions.set_pinned(session_id, company_id, pinned)
+
+    def session_row(self, session_id: str, company_id: str) -> dict | None:
+        """The thread itself - who it is with decides who may use it."""
+        try:
+            return self._sessions.get_session(session_id, company_id)
+        except Exception:
+            return None
 
     def get_session_messages(self, session_id: str, company_id: str) -> list:
         if not self._sessions.belongs_to_company(session_id, company_id):
@@ -537,6 +549,8 @@ class ChatService:
         company: dict,
         user_message: str,
         session_id: str | None = None,
+        *,
+        requester: dict | None = None,
     ) -> dict:
         # 1. Session
         if session_id:
@@ -557,6 +571,7 @@ class ChatService:
                 session_row["employee_id"],
                 user_message,
                 session_id=session_id,
+                requester=requester,
             )
 
         # Convert any attached images to text descriptions (keeps base64 out of the
@@ -648,6 +663,7 @@ class ChatService:
         *,
         persist_user_message: bool = True,
         resume_source_message: str | None = None,
+        requester: dict | None = None,
     ):
         """
         Async generator for SSE streaming.
@@ -675,6 +691,7 @@ class ChatService:
                 session_row["employee_id"],
                 user_message,
                 session_id=session_id,
+                requester=requester,
             ):
                 yield event
             return
@@ -1000,6 +1017,7 @@ class ChatService:
         provider: str,
         documents_enabled: bool = True,
         auto_mode: bool = True,
+        requester: dict | None = None,
     ):
         """Auto-continue a blocked task after the user connects a tool in chat."""
         provider = normalize_provider(provider)
@@ -1034,6 +1052,7 @@ class ChatService:
             auto_mode=auto_mode,
             persist_user_message=False,
             resume_source_message=source_message,
+            requester=requester,
         ):
             if event.get("type") == "session":
                 continue

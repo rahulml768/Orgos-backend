@@ -9,12 +9,62 @@ from app.schemas.chat_schema import (
     MessageFeedbackRequest, PinSessionRequest,
 )
 from app.core.container import container
-from app.core.dependencies import get_current_user_with_session, require_alex_chat
+from app.core.dependencies import (
+    get_current_user_with_session, get_rbac_context, require_alex_chat, require_permission,
+)
+from app.core.exceptions import ForbiddenException
+from app.services.company.rbac_service import RbacService
 from app.core.response import success, error
 from app.core.logger import get_logger
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 log = get_logger(__name__)
+
+
+def _guard_thread(rbac: dict, company_id: str, session_id: str | None) -> None:
+    """A thread is only as open as whoever is on the other end of it.
+
+    Alex acts for the whole company, so a thread with him needs chat.alex - and so does a
+    message with no thread, or one this company does not own, because the chat service
+    answers both by opening a new thread with Alex. A thread with one employee needs
+    chat.employees and that employee's department: the same check as opening the chat from
+    the Departments page.
+
+    Every route that reads or writes a thread goes through this one check. The message
+    routes come in pairs (plain and streamed), and a guard on one of a pair is no guard.
+    """
+    row = container.chat.session_row(session_id, company_id) if session_id else None
+    employee_id = (row or {}).get("employee_id")
+    if not employee_id:
+        require_permission(rbac, "chat.alex")
+        return
+    require_permission(rbac, "chat.employees")
+    try:
+        container.employee_chat.assert_access(company_id, employee_id, rbac)
+    except ValueError as e:
+        raise ForbiddenException(str(e))
+
+
+def _guard_department(rbac: dict, department_id: str | None) -> None:
+    if rbac.get("is_full_access"):
+        return
+    if department_id not in (rbac.get("department_ids") or []):
+        raise ForbiddenException("You can only work with your own department")
+
+
+def _requester(auth: dict, rbac: dict) -> dict | None:
+    """Who is talking, for the employee they talk to. None for owners and admins, whom the
+    agents already address as the founder; anyone else is a teammate with a scope."""
+    if rbac.get("is_full_access"):
+        return None
+    profile = auth.get("profile") or {}
+    name = " ".join(p for p in (profile.get("first_name"), profile.get("last_name")) if p)
+    return {
+        "name": name or (auth.get("email") or "a teammate"),
+        "department_ids": list(rbac.get("department_ids") or []),
+        "departments": [d.get("name") for d in (rbac.get("departments") or []) if d.get("name")],
+        "approver": bool(rbac.get("is_department_authority")),
+    }
 
 # Render (and most reverse proxies) idle-drop SSE if nothing is written for ~30–60s.
 # Agent work can be silent that long; pump a comment-frame heartbeat regardless.
@@ -85,10 +135,19 @@ def list_sessions(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     auth: dict = Depends(get_current_user_with_session),
-    _rbac: dict = Depends(require_alex_chat),
+    rbac: dict = Depends(get_rbac_context),
 ):
     company_id = auth["session"]["active_company_id"]
-    page = container.chat.get_sessions(company_id, limit=limit, offset=offset)
+    if RbacService().has_permission(rbac, "chat.alex"):
+        page = container.chat.get_sessions(company_id, limit=limit, offset=offset)
+    else:
+        # Someone who cannot talk to Alex still talks to their own team. Their list is those
+        # threads and nothing else - not Alex's, and not another department's.
+        require_permission(rbac, "chat.employees")
+        page = container.chat.get_sessions(
+            company_id, limit=limit, offset=offset,
+            department_ids=list(rbac.get("department_ids") or []),
+        )
     return success(data=page)
 
 
@@ -107,9 +166,10 @@ def pin_session(
     body: PinSessionRequest,
     session_id: str = Path(...),
     auth: dict = Depends(get_current_user_with_session),
-    _rbac: dict = Depends(require_alex_chat),
+    rbac: dict = Depends(get_rbac_context),
 ):
     company_id = auth["session"]["active_company_id"]
+    _guard_thread(rbac, company_id, session_id)
     row = container.chat.set_pinned(session_id, company_id, body.pinned)
     if row is None:
         return error("Chat not found", status_code=404)
@@ -120,8 +180,10 @@ def pin_session(
 def get_messages(
     session_id: str = Path(...),
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     company_id = auth["session"]["active_company_id"]
+    _guard_thread(rbac, company_id, session_id)
     messages = container.chat.get_session_messages(session_id, company_id)
     return success(data=messages)
 
@@ -130,14 +192,17 @@ def get_messages(
 def send_message(
     body: SendMessageRequest,
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     company_id = auth["session"]["active_company_id"]
     company = auth["session"].get("companies") or {}
+    _guard_thread(rbac, company_id, body.session_id)
     result = container.chat.send_message(
         company_id=company_id,
         company=company,
         user_message=body.message,
         session_id=body.session_id,
+        requester=_requester(auth, rbac),
     )
     return success(data=result)
 
@@ -146,8 +211,10 @@ def send_message(
 def save_memory(
     body: SaveMemoryRequest,
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     company_id = auth["session"]["active_company_id"]
+    _guard_thread(rbac, company_id, body.session_id)
     saved = container.chat.save_to_memory(
         company_id=company_id,
         content=body.content,
@@ -160,6 +227,7 @@ def save_memory(
 def message_feedback(
     body: MessageFeedbackRequest,
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     """Thumbs up/down on a reply → a durable lesson in Alex's memory.
 
@@ -169,6 +237,7 @@ def message_feedback(
     writes, which is loaded into Alex's prompt every turn.
     """
     company_id = auth["session"]["active_company_id"]
+    _guard_thread(rbac, company_id, body.session_id)
     saved = container.chat.record_feedback(
         company_id=company_id,
         verdict=body.verdict,
@@ -182,11 +251,13 @@ def message_feedback(
 async def send_message_stream(
     body: SendMessageRequest,
     auth: dict = Depends(get_current_user_with_session),
-    _rbac: dict = Depends(require_alex_chat),
+    rbac: dict = Depends(get_rbac_context),
 ):
     """SSE endpoint - streams tokens one by one via text/event-stream."""
     company_id = auth["session"]["active_company_id"]
     company = auth["session"].get("companies") or {}
+    _guard_thread(rbac, company_id, body.session_id)
+    requester = _requester(auth, rbac)
 
     async def events():
         async for event in container.chat.send_message_stream(
@@ -198,6 +269,7 @@ async def send_message_stream(
             auto_mode=body.auto_mode,
             local_time=body.local_time,
             confirm_agent_creation=body.confirm_agent_creation,
+            requester=requester,
         ):
             yield event
 
@@ -208,9 +280,13 @@ async def send_message_stream(
 async def execute_action(
     body: ExecuteActionRequest,
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     """Execute a tool action the founder has confirmed (works for any provider)."""
     company_id = auth["session"]["active_company_id"]
+    # A confirmation belongs to the thread that proposed it, so it is open to whoever may
+    # use that thread - and with no thread, only to someone who may act as the company.
+    _guard_thread(rbac, company_id, body.session_id)
     result = await container.integration_action.execute(
         company_id=company_id,
         provider=body.provider,
@@ -250,10 +326,13 @@ async def execute_action(
 async def resume_after_connect(
     body: ResumeAfterConnectRequest,
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     """SSE - auto-continue a blocked chat task after the user connects a tool."""
     company_id = auth["session"]["active_company_id"]
     company = auth["session"].get("companies") or {}
+    _guard_thread(rbac, company_id, body.session_id)
+    requester = _requester(auth, rbac)
 
     async def events():
         async for event in container.chat.resume_after_connect_stream(
@@ -263,6 +342,7 @@ async def resume_after_connect(
             provider=body.provider,
             documents_enabled=body.documents_enabled,
             auto_mode=body.auto_mode,
+            requester=requester,
         ):
             yield event
 
@@ -273,9 +353,12 @@ async def resume_after_connect(
 def submit_workflow_intake(
     body: WorkflowIntakeSubmitRequest,
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     """Start a workflow from the chat intake form after user fills required fields."""
     company_id = auth["session"]["active_company_id"]
+    _guard_thread(rbac, company_id, body.session_id)
+    _guard_department(rbac, body.department_id)
     try:
         result = container.chat.submit_workflow_intake(
             company_id=company_id,
@@ -296,9 +379,11 @@ def submit_workflow_intake(
 def submit_hire_terms_intake(
     body: HireTermsIntakeSubmitRequest,
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     """Save location/comp (and optional fields) from the chat hire-terms form."""
     company_id = auth["session"]["active_company_id"]
+    _guard_thread(rbac, company_id, body.session_id)
     try:
         result = container.chat.submit_hire_terms_intake(
             company_id=company_id,
@@ -318,9 +403,11 @@ def submit_hire_terms_intake(
 def submit_hiring_process_intake(
     body: HiringProcessIntakeSubmitRequest,
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     """Attach the owner's hiring steps to a role - the gate the job post waits behind."""
     company_id = auth["session"]["active_company_id"]
+    _guard_thread(rbac, company_id, body.session_id)
     try:
         result = container.chat.submit_hiring_process_intake(
             company_id=company_id,
@@ -342,9 +429,12 @@ def submit_hiring_process_intake(
 def approve_workflow_plan(
     body: WorkflowPlanApproveRequest,
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
     """Approve a Now Assist workflow plan and start execution."""
     company_id = auth["session"]["active_company_id"]
+    _guard_thread(rbac, company_id, body.session_id)
+    _guard_department(rbac, body.department_id)
     try:
         result = container.chat.approve_workflow_plan(
             company_id=company_id,

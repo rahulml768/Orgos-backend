@@ -193,7 +193,11 @@ class EmployeeChatService:
         user_message: str,
         *,
         session_id: str | None = None,
+        requester: dict | None = None,
     ) -> dict:
+        """`requester` is the teammate talking, when it is not the founder - see
+        chat_controller._requester. It decides how the employee addresses them and which
+        departments the work may reach."""
         emp = self._assert_employee(company_id, employee_id)
         if session_id:
             row = self._sessions.get_session(session_id, company_id)
@@ -213,7 +217,8 @@ class EmployeeChatService:
             or ig.is_launch_confirmation(user_message, convo)
         )
         status = self.get_status(company_id, employee_id) if needs_status else None
-        context = self._build_chat_context(history, status, emp, mode, company_id, user_message)
+        context = self._build_chat_context(history, status, emp, mode, company_id, user_message,
+                                           requester=requester)
         if cls and cls.get("friction"):
             context += (
                 f"\nFRICTION NOTE (you noticed this yourself): {cls['friction']} - "
@@ -243,7 +248,8 @@ class EmployeeChatService:
             else:
                 task = self._synthesize_work_task(history, user_message)
                 reply, job = self._run_agent(company_id, emp, task, context,
-                                             said=user_message, history=history)
+                                             said=user_message, history=history,
+                                             requester=requester)
         else:
             reply = self._run_conversational(emp, user_message, context)
 
@@ -252,7 +258,10 @@ class EmployeeChatService:
             has_proof=self._has_execution_proof(status),
         )
 
-        self._messages.add(session_id, "user", user_message)
+        # A thread with an employee is shared by everyone who can see the department, so
+        # each message says who sent it - for the people reading and for the employee.
+        self._messages.add(session_id, "user", user_message,
+                           metadata={"sent_by": requester["name"]} if requester else None)
         assistant_meta = {"employee_id": employee_id, "employee_name": emp.get("name")}
         if job is not None:
             try:
@@ -281,6 +290,7 @@ class EmployeeChatService:
         user_message: str,
         *,
         session_id: str | None = None,
+        requester: dict | None = None,
     ):
         """SSE-compatible generator - employee replies are single-shot (no token stream from agent)."""
         from app.agents.ceo.agent import _stream_chunks
@@ -312,6 +322,7 @@ class EmployeeChatService:
 
         result = self.send_message(
             company_id, employee_id, user_message, session_id=session_id,
+            requester=requester,
         )
         reply = result.get("message") or ""
         for chunk in _stream_chunks(reply, max_len=48):
@@ -649,11 +660,26 @@ class EmployeeChatService:
         mode: str,
         company_id: str | None = None,
         user_message: str = "",
+        *,
+        requester: dict | None = None,
     ) -> str:
-        lines = [
-            "DIRECT CHAT MODE: The founder is speaking with you 1:1 (not via Alex).",
-            f"You are {emp.get('name')}, role: {emp.get('role')}.",
-        ]
+        if requester:
+            scope = ", ".join(requester.get("departments") or []) or "their own department"
+            kind = ("manages and approves the work of" if requester.get("approver")
+                    else "works in")
+            lines = [
+                f"DIRECT CHAT MODE: {requester['name']}, a teammate who {kind} {scope}, is "
+                "speaking with you 1:1 (not via Alex). They are not the founder.",
+                f"They direct {scope} and nothing else. Do what they ask with your own team. "
+                "When something needs another department, say so plainly and tell them it "
+                "goes through the workspace owner - do not bring that department in yourself.",
+                f"You are {emp.get('name')}, role: {emp.get('role')}.",
+            ]
+        else:
+            lines = [
+                "DIRECT CHAT MODE: The founder is speaking with you 1:1 (not via Alex).",
+                f"You are {emp.get('name')}, role: {emp.get('role')}.",
+            ]
         if company_id:
             convo = self._conversation_blob(history, user_message)
             block = ig.format_integration_block(
@@ -694,7 +720,8 @@ class EmployeeChatService:
         if history:
             lines.append("\nRECENT CONVERSATION:")
             for msg in history[-12:]:
-                who = "Founder" if msg.get("role") == "user" else "You"
+                sent_by = (msg.get("metadata") or {}).get("sent_by")
+                who = (sent_by or "Founder") if msg.get("role") == "user" else "You"
                 lines.append(f"{who}: {(msg.get('content') or '')[:400]}")
         return "\n".join(lines)
 
@@ -770,7 +797,8 @@ class EmployeeChatService:
         return "\n".join(parts)
 
     def _run_agent(self, company_id: str, emp: dict, user_message: str, context: str,
-                   *, said: str = "", history: list | None = None) -> tuple[str, object | None]:
+                   *, said: str = "", history: list | None = None,
+                   requester: dict | None = None) -> tuple[str, object | None]:
         """Run the employee on this task. Returns the reply and the job file it worked from.
 
         `said` is what the founder actually typed. The task above it is a synthesis of the
@@ -781,9 +809,15 @@ class EmployeeChatService:
         node = {k: emp[k] for k in emp if k != "department"}
         agent = agent_for(company_id, node)
         from app.agents.job_file import JobFile
+        # The departments this person may direct travel with the work (agents/base.py
+        # carries them to every teammate it reaches). None is the founder: no limit.
+        agent._human_departments = (
+            list(requester.get("department_ids") or []) if requester else None
+        )
+        who = requester["name"] if requester else "the founder"
         agent._job = JobFile.open(
             said or user_message,
-            requested_by=f"the founder, talking directly to {emp.get('name') or 'them'}",
+            requested_by=f"{who}, talking directly to {emp.get('name') or 'them'}",
             history=history or [],
             prior=JobFile.latest_persisted(history or []),
         )

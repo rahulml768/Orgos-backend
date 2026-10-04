@@ -14,17 +14,26 @@ class ChatSessionRepository(BaseRepository):
     def __init__(self):
         super().__init__("chat_sessions")
 
-    def get_by_company(self, company_id: str, *, limit: int = 20, offset: int = 0) -> tuple[list, int]:
+    def get_by_company(self, company_id: str, *, limit: int = 20, offset: int = 0,
+                       department_ids: list[str] | None = None) -> tuple[list, int]:
         """Paged: pinned first, then most-recently-active. Returns (rows, total_count) so
         the sidebar can show a 'load more' affordance instead of fetching everything
         (some workspaces have hundreds of chats) up front.
 
         Pinned chats ride the same ordered query rather than a second fetch, so paging
-        stays one consistent list - a pinned chat can never appear on two pages or none."""
+        stays one consistent list - a pinned chat can never appear on two pages or none.
+
+        `department_ids` narrows the list to employee threads in those departments, for a
+        teammate who works in them. An empty list is nothing, not everything."""
+        if department_ids is not None and not department_ids:
+            return [], 0
+
         def _page(columns: str, pinned_first: bool):
             q = (self._db.table(self._table)
                  .select(columns, count="exact")
                  .eq("company_id", company_id))
+            if department_ids is not None:
+                q = q.eq("session_kind", "employee").in_("department_id", department_ids)
             if pinned_first:
                 q = q.order("pinned_at", desc=True, nullsfirst=False)
             return (q.order("updated_at", desc=True)

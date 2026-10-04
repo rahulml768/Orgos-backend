@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends
 from app.core.container import container
-from app.core.dependencies import get_current_user_with_session
+from app.core.dependencies import get_current_user_with_session, require_alex_chat
 from app.core.response import success
 
-router = APIRouter(prefix="/briefings", tags=["briefings"])
+# The briefing is Alex's company-wide check-in, so it goes to whoever may talk to Alex.
+router = APIRouter(prefix="/briefings", tags=["briefings"], dependencies=[Depends(require_alex_chat)])
 
 
 @router.get("/latest")
