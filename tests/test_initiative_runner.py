@@ -100,12 +100,16 @@ def _agent(restricted=True, drafts=False):
 
 def test_a_restricted_run_with_drafting_can_write_and_ask_but_not_act():
     agent = _agent(drafts=True)
+    # send_outreach_email is here despite its name: its handler only raises an approval
+    # and records the draft as not sent (read to the end, see base._DRAFTING_TOOLS).
     for drafting in ("write_social_posts", "write_email_sequence", "write_blog_post",
-                     "publish_landing_page", "schedule_email_send", "request_approval"):
+                     "publish_landing_page", "schedule_email_send", "request_approval",
+                     "send_outreach_email"):
         assert agent._restricted_tool_allowed(drafting), drafting
     # What acts on the outside world directly stays out, drafting or not.
     for acting in ("use_external_tool", "launch_ads_campaign", "set_campaign_budget",
-                   "enable_campaign", "send_outreach_email", "push_leads_to_crm"):
+                   "enable_campaign", "launch_campaign", "add_to_outreach_campaign",
+                   "push_leads_to_crm"):
         assert not agent._restricted_tool_allowed(acting), acting
 
 

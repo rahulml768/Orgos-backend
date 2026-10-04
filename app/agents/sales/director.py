@@ -8,6 +8,7 @@ director-grade tools. Persona + field still come from the DB (no hardcoding);
 this class only adds capabilities and judgement framing.
 """
 
+from app.services.departments.charters import SALES as SALES_CHARTER
 from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
 from app.services.workflow.approval_service import ApprovalService
 from app.core.logger import get_logger
@@ -52,6 +53,7 @@ class SalesDirector(EmployeeAgent):
             "AS SALES DIRECTOR you think in pipeline stages, conversion rates, deal velocity "
             "and revenue targets. Your job is orchestration - never produce the deliverable "
             "yourself, always delegate to the right specialist.\n\n"
+            f"{SALES_CHARTER.text()}\n\n"
             f"YOUR TEAM (live from company config):\n{team}\n\n"
             "HOW TO ROUTE: read each teammate's capability line above and match the task to "
             "the specialist whose remit it clearly falls in - prospecting/lead lists vs "

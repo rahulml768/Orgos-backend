@@ -171,6 +171,8 @@ async def _heartbeat_loop():
                                "ProactiveWorkService")
     initiative_runner = _service("initiative steps", "app.services.company.initiative_runner",
                                  "InitiativeRunner")
+    departments = _service("department loop", "app.services.departments.loop",
+                           "DepartmentLoop")
     promise_reminders = _service("promise reminders",
                                  "app.services.inbox.promise_reminder_service",
                                  "PromiseReminder")
@@ -391,6 +393,14 @@ async def _heartbeat_loop():
                                timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if any(work.values()):
                 log.info(f"Proactive work: {work}")
+
+            # Departments that notice things in their own area. The watchers are queries;
+            # a director is woken only when one finds something not already decided about,
+            # and its work runs here, within the department's caps.
+            noticed = await _step("department loop", departments, "run_for_all_companies",
+                                  timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if any(noticed.values()):
+                log.info(f"Department loop: {noticed}")
 
             # A plan's steps, each handed to its team on the day the plan gave it. One
             # step per company per tick: it is a department's worth of work, and the plan

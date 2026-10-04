@@ -593,6 +593,20 @@ class OutreachSpecialist(ContentBaseAgent):
         if not subject or not body:
             return self._err("send_outreach_email", "subject and body are required")
 
+        # A gap is refused, not queued. A founder approving on their phone approves
+        # "[demo link]" and "[Your Name]" as readily as the real thing, and the prospect
+        # receives the brackets - measured on the first unattended run, three of four
+        # drafts carried one. The same rule promise emails already follow (promise_work).
+        from app.services.content.claim_checks import bracket_notes, placeholders_left
+        gaps = list(dict.fromkeys(placeholders_left(subject + "\n" + body)
+                                  + bracket_notes(subject + "\n" + body)))
+        if gaps:
+            return self._err(
+                "send_outreach_email",
+                f"Not queued: it still has {', '.join(gaps[:4])} in it. Write it without them - "
+                "sign it with the sender's own name, and leave out a link, file or document "
+                "you do not actually have rather than promising or pointing to one.")
+
         # Opt-out is checked before anything else, and it is not a judgement call.
         #
         # Someone who asked to be left alone has to stay left alone whether or not a model

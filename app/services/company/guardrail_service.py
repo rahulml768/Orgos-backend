@@ -64,6 +64,18 @@ DEFAULT_GUARDRAILS: dict = {
     # from this dict is silently dropped by PATCH /company/guardrails, so it could be read
     # and never set, and the feature it gates was unreachable through the product.
     "auto_publish_organic": True,
+    # How much a department may do on its own, counted per department (department_signals).
+    # A director that notices something wakes, decides, and may start work inside its own
+    # team; these are the ceiling on how often and how much, so ten departments noticing
+    # things cannot become thirty initiatives and a bill. Anything that would send, publish
+    # or spend still waits for an approval regardless of these.
+    "department_autonomy": {
+        "max_wakes_per_day": 4,
+        "max_new_initiatives_per_week": 2,
+        "max_leads_per_recovery": 10,
+    },
+    # An open lead with no activity for this many days is a stalled one (Sales watcher).
+    "sales_stale_after_days": 5,
 }
 
 _FAILURE_ACTIONS = frozenset({

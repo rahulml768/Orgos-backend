@@ -1771,6 +1771,10 @@ class EmployeeAgent:
         "plan_campaign", "email_cadence_plan", "campaign_creative_set",
         "publish_blog_post", "publish_landing_page", "schedule_email_send",
         "schedule_social_post", "submit_campaign_for_approval", "request_approval",
+        # Read to the end on 2026-10-04: refuses a do-not-contact lead, raises an
+        # outreach_email approval, and records the draft on the lead's thread as NOT sent.
+        # The send itself happens only when a person approves it.
+        "send_outreach_email",
     })
 
     #: What THIS agent can do that only reads. Declared per agent, and empty by default.

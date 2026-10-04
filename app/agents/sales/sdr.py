@@ -227,9 +227,14 @@ class SalesDevelopmentRep(ContentBaseAgent):
             tool(
                 "research_prospect",
                 "Deep-dive ONE account before outreach or a call: recent news, what they sell, "
-                "likely pains, who to talk to, and 2-3 personalisation hooks. Live research.",
+                "likely pains, who to talk to, and 2-3 personalisation hooks. Live research. "
+                "Pass the company's site as domain whenever it is known: the research is "
+                "anchored on it, so news about a similarly named company is not mistaken "
+                "for theirs.",
                 {
                     "company_name": {"type": "string"},
+                    "domain": {"type": "string",
+                               "description": "Their website, e.g. acme.com - from the lead"},
                     "focus": {"type": "string", "description": "What we want from them (optional)"},
                 },
                 ["company_name"],
@@ -647,14 +652,49 @@ class SalesDevelopmentRep(ContentBaseAgent):
             return self._err("research_prospect", "company_name required")
         focus = args.get("focus") or ""
 
+        # WHO THIS IS COMES FROM THEIR OWN SITE, NOT FROM THEIR NAME.
+        #
+        # Searched by name alone, "Northwind Logistics" came back with another Northwind's
+        # $219M construction loan, written up as this lead's news and offered as a hook for
+        # the follow-up. A name is shared by many businesses; a domain is not. So when the
+        # lead has one, its own site is read first and is what everything else is checked
+        # against - and when that site cannot be read, nothing found by name is used.
+        from app.repositories.lead_repository import _domain_of
+        from app.services.outreach.public_contacts import read_page
+
+        domain = _domain_of(args.get("domain") or "")
+        site = ""
+        if domain:
+            page = read_page("https://" + domain)
+            site = (page or {}).get("text", "")[:6000]
+            if not site:
+                return (
+                    {"success": True, "company": company, "identified": False,
+                     "message": f"{domain} could not be read, and a search by the name "
+                                f"'{company}' cannot tell this company from others with a "
+                                "similar name - so nothing from the web was used for it.",
+                     "instruction": "Say plainly that this account could not be "
+                                    "identified online. Work only from what the pipeline "
+                                    "already holds about it; do not describe their news, "
+                                    "plans or pains."},
+                    {"type": "prospect_unidentified", "company": company, "agent": self.ROLE},
+                )
+
         evidence = self.web_research([
-            f"{company} news 2026",
-            f"{company} products business model",
+            f"{company} {domain} news 2026".replace("  ", " "),
+            f"{company} {domain} products business model".replace("  ", " "),
             f"{company} challenges growth plans",
         ])
+        if site:
+            evidence = (f"THEIR OWN SITE ({domain}) - this is who the company is:\n{site}\n\n"
+                        f"SEARCH RESULTS - about this company only where they fit the site "
+                        f"above:\n{evidence}")
         data = self._llm_json_ctx(
             f"Account research on '{company}'{self._opt('our goal', focus)}. "
-            "Use the evidence - mark anything uncertain as 'unverified'.\n"
+            "Use the evidence - mark anything uncertain as 'unverified'. "
+            "A search result about a business with a similar name is a different business: "
+            "keep only what clearly fits what this company's own site says it is, and leave "
+            "the rest out.\n"
             "Return JSON: {\"summary\": str, \"recent_news\": [str], \"likely_pains\": [str], "
             "\"who_to_talk_to\": str, \"personalisation_hooks\": [str], \"risks\": str}",
             evidence,

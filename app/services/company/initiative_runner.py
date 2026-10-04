@@ -256,7 +256,10 @@ class InitiativeRunner:
             "initiative": step.get("initiative_name"),
             "target_date": str(step.get("effective_due") or ""),
             "step_due_today": {"title": step.get("title"), "owner": step["team"],
-                               "due_date": step.get("due_date")},
+                               "due_date": step.get("due_date"),
+                               # What the team is handed beyond the title - for a stalled-lead
+                               # recovery, the leads themselves. Pass it on as written.
+                               "brief": step.get("brief") or ""},
             "whole_plan": [{"title": s.get("title"), "owner": s.get("owner"),
                             "due_date": s.get("due_date"), "status": s.get("status")}
                            for s in sorted(siblings, key=lambda s: s.get("position") or 0)],
@@ -303,6 +306,8 @@ class InitiativeRunner:
         """What this run left waiting for the founder's yes."""
         try:
             from app.repositories.approval_repository import ApprovalRepository
+            # Whole rows: the department loop reads each approval's type and lead_id to tell
+            # which leads have a follow-up waiting.
             rows = ApprovalRepository().get_by_company(company_id, status="pending") or []
             return [r for r in rows if _moment(r.get("created_at")) >= since]
         except Exception as e:

@@ -62,12 +62,27 @@ class InitiativeRepository(BaseRepository):
                 # one with no owner is a line in a list that waits to be asked about.
                 "owner": str(step.get("owner") or "").strip()[:80] or None,
             })
+            # A step recorded by the work that is about to run it starts in progress, so
+            # the runner does not pick it up a second time in between.
+            if step.get("status") in ("pending", "in_progress"):
+                rows[-1]["status"] = step["status"]
+            if str(step.get("brief") or "").strip():
+                rows[-1]["brief"] = str(step["brief"]).strip()[:8000]
         if not rows:
             return 0
 
         try:
-            created = (self._db.table("initiative_steps")
-                       .insert(rows).execute()).data or []
+            try:
+                created = (self._db.table("initiative_steps")
+                           .insert(rows).execute()).data or []
+            except Exception as e:
+                # Migration 124 not run yet: keep the steps, lose only their brief.
+                if "brief" not in str(e) or not any("brief" in r for r in rows):
+                    raise
+                log.warning("initiative_steps.brief missing - run migration 124")
+                rows = [{k: v for k, v in r.items() if k != "brief"} for r in rows]
+                created = (self._db.table("initiative_steps")
+                           .insert(rows).execute()).data or []
         except Exception as e:
             log.warning(f"initiative steps not saved: {e}")
             return 0
