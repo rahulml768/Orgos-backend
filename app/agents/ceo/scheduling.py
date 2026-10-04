@@ -1023,7 +1023,9 @@ class SchedulingMixin:
         count = args.get("occurrences")
         if weekday not in days or type(count) is not int or not 1 <= count <= 12:
             return {"error": "Weekly focus needs weekday and 1-12 occurrences from the founder's request."}, {}
-        if not prefs.get("configured") or days.index(weekday) not in prefs["work_days"]:
+        # A weekday is outside the working week only if the owner recorded one.
+        if not prefs.get("configured") or (prefs.get("hours_recorded", True)
+                                           and days.index(weekday) not in prefs["work_days"]):
             return {"error": "That weekday is outside the recorded working week, or scheduling is not configured."}, {}
         minutes = effective_block_minutes(args, getattr(self, "_current_user_message", "") or "")
         if too_long_block(minutes):

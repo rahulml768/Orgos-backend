@@ -119,11 +119,11 @@ def test_wanting_a_call_opens_the_scheduler_and_drafts_nothing(wired):
 
 def test_a_call_with_no_times_to_offer_is_held_for_the_founder_with_the_reason(wired):
     wired["decide"] = {"move": "meeting", "stance": "interested", "summary": "wants a call"}
-    wired["offer"] = (None, "no working hours or time zone are recorded")
+    wired["offer"] = (None, "no free time was found")
     wired["draft"] = {"draft_status": "needs_you", "unknowns": "which times to offer them"}
     assert LeadReplies().handle("co", row(), "L1", NOW) == "needs_founder"
     assert wired["writers"][0]._hold_for == (
-        "which times to offer them - no working hours or time zone are recorded")
+        "which times to offer them - no free time was found")
 
 
 def test_a_question_is_answered_by_the_writer_as_sales(wired):
@@ -259,3 +259,56 @@ def test_an_offer_sales_opened_is_raised_as_sales(monkeypatch):
         "created_by": "Dana (Sales)", "department_id": "d-sales"}
     assert SchedulingReplyService._raised_by({"company_id": "co", "created_by": "alex"}) == {
         "created_by": "Alex"}
+
+
+def test_a_time_they_ask_for_is_never_held_for_hours_nobody_recorded(monkeypatch):
+    from app.services.hiring import scheduling
+    from app.services.scheduling.scheduling_reply_service import SchedulingReplyService
+
+    late = datetime(2026, 10, 10, 17, 30, tzinfo=timezone.utc)      # Saturday 23:00 in Kolkata
+    req = {"company_id": "co", "timezone": "Asia/Kolkata", "contact_email": "tom@orbit.example"}
+    svc = SchedulingReplyService.__new__(SchedulingReplyService)
+    base = {"timezone": "Asia/Kolkata", "configured": True, "work_start": "10:00",
+            "work_end": "18:00", "work_days": [0, 1, 2, 3, 4]}
+    monkeypatch.setattr(scheduling.HiringSchedulingService, "get",
+                        lambda self, cid: {**base, "hours_recorded": False})
+    assert svc._outside_working_hours(req, late) == ""             # taken, not held
+    monkeypatch.setattr(scheduling.HiringSchedulingService, "get",
+                        lambda self, cid: {**base, "hours_recorded": True})
+    assert "11:00 PM" in svc._outside_working_hours(req, late)     # an owner's own hours hold
+
+
+# ── the part of the day they asked for ──────────────────────────────────────
+
+def test_an_afternoon_on_two_days_is_searched_as_two_afternoons():
+    from app.services.departments.lead_replies import search_windows
+    move = {"earliest": "2026-10-06", "latest": "2026-10-07", "part_of_day": "afternoon"}
+    assert search_windows(move, "Asia/Kolkata", NOW) == [
+        ("2026-10-06T12:00:00+05:30", "2026-10-06T17:00:00+05:30"),
+        ("2026-10-07T12:00:00+05:30", "2026-10-07T17:00:00+05:30")]
+    # days alone are one window; nothing named at all is "whenever is free"
+    assert search_windows({"earliest": "2026-10-06", "latest": "2026-10-07"}, "Asia/Kolkata", NOW) == [
+        ("2026-10-06", "2026-10-07")]
+    assert search_windows({"earliest": "", "latest": ""}, "Asia/Kolkata", NOW) == [(None, None)]
+
+
+def test_a_part_of_the_day_with_no_day_looks_across_the_coming_week():
+    from app.services.departments.lead_replies import search_windows
+    windows = search_windows({"earliest": "", "latest": "", "part_of_day": "evening"}, None, NOW)
+    assert len(windows) == 7
+    assert windows[0] == ("2026-10-06T17:00:00+00:00", "2026-10-06T21:00:00+00:00")   # from tomorrow
+
+
+def test_both_days_they_named_are_offered_not_three_times_on_the_first():
+    from app.services.departments.lead_replies import spread_across
+    tue = ["2026-10-06T12:00", "2026-10-06T14:00", "2026-10-06T15:30"]
+    wed = ["2026-10-07T12:00", "2026-10-07T14:00"]
+    assert spread_across([tue, wed], 3) == ["2026-10-06T12:00", "2026-10-06T14:00", "2026-10-07T12:00"]
+    assert spread_across([[], wed], 3) == wed
+    assert spread_across([], 3) == []
+
+
+def test_only_a_part_of_the_day_that_was_named_is_kept():
+    assert validated_move({"move": "meeting", "part_of_day": "Afternoon"}, NOW)["part_of_day"] == "afternoon"
+    for said in ("any", "", None, "after lunch"):
+        assert validated_move({"move": "meeting", "part_of_day": said}, NOW)["part_of_day"] == ""

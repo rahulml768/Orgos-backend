@@ -36,6 +36,9 @@ log = get_logger(__name__)
 WINDOW_DAYS = 3
 MOVES = ("meeting", "answer", "nothing")
 STANCES = ("interested", "later", "not_interested", "opt_out")
+#: The part of the day someone asked for, as the hours searched in the company's time.
+PARTS = {"morning": ("08:00", "12:00"), "afternoon": ("12:00", "17:00"),
+         "evening": ("17:00", "21:00")}
 _SENT = ("approved", "executed", "sent")
 
 
@@ -83,10 +86,52 @@ def validated_move(raw: dict, now: datetime) -> dict:
         out["duration_minutes"] = max(15, min(int(raw.get("duration_minutes")), 120))
     except (TypeError, ValueError):
         out["duration_minutes"] = 30
+    part = str(raw.get("part_of_day") or "").strip().lower()
+    out["part_of_day"] = part if part in PARTS else ""
     if out["stance"] == "opt_out":
         # Asked not to hear from us: nothing is offered and nothing is drafted.
         out["move"] = "nothing"
     return out
+
+
+def search_windows(move: dict, zone: str | None, now: datetime) -> list[tuple]:
+    """Where to look for times, in order: (earliest, latest) pairs for the slot search.
+
+    Days alone are one window. Days and a part of the day - "Tuesday or Wednesday
+    afternoon" - are one window per day, because the search takes a single stretch of time
+    and an afternoon on two days is two stretches. Measured: given only the two dates, the
+    lead who asked for an afternoon was offered ten in the morning.
+    """
+    hours = PARTS.get(move.get("part_of_day") or "")
+    if not hours:
+        return [(move.get("earliest") or None, move.get("latest") or None)]
+    from datetime import date, time
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(zone) if zone else timezone.utc
+    except Exception:
+        tz = timezone.utc
+    if move.get("earliest"):
+        first = date.fromisoformat(move["earliest"])
+        last = date.fromisoformat(move["latest"]) if move.get("latest") else first
+    else:
+        # A part of the day and no day: the coming week, from tomorrow.
+        first = now.astimezone(tz).date() + timedelta(days=1)
+        last = first + timedelta(days=6)
+    days = [first + timedelta(days=i) for i in range(min((last - first).days, 6) + 1)]
+    start, end = time.fromisoformat(hours[0]), time.fromisoformat(hours[1])
+    return [(datetime.combine(d, start, tz).isoformat(), datetime.combine(d, end, tz).isoformat())
+            for d in days]
+
+
+def spread_across(per_window: list[list[str]], wanted: int) -> list[str]:
+    """Up to `wanted` times, taken a day at a time so two days asked for are both offered."""
+    out: list[str] = []
+    for depth in range(max((len(w) for w in per_window), default=0)):
+        for slots in per_window:
+            if depth < len(slots) and slots[depth] not in out:
+                out.append(slots[depth])
+    return sorted(out[:wanted])
 
 
 def latest_words(row: dict) -> str:
@@ -335,13 +380,15 @@ class LeadReplies:
             "And where they stand: interested | later (they said when to come back) | "
             "not_interested | opt_out (they asked not to be contacted again).\n"
             "For a meeting, give the earliest and latest day they would accept - empty when "
-            "they named no time. For 'later', the day they said. Do not work dates out: "
+            "they named no time - and the part of the day they asked for, when they named "
+            "one. For 'later', the day they said. Do not work dates out: "
             "find them in the calendar below, where every line says its weekday and which "
             "week it is in, counted from the day they wrote. Judge only from their words "
             "and what we sent; never assume a time they did not give.\n"
             'Return ONLY JSON: {"move": "meeting|answer|nothing", "stance": '
             '"interested|later|not_interested|opt_out", "earliest": "YYYY-MM-DD", '
-            '"latest": "YYYY-MM-DD", "duration_minutes": 30, "come_back_on": "YYYY-MM-DD", '
+            '"latest": "YYYY-MM-DD", "part_of_day": "morning|afternoon|evening|any", '
+            '"duration_minutes": 30, "come_back_on": "YYYY-MM-DD", '
             '"summary": "what they said, one line"}'
         )
         user = json.dumps({
@@ -393,13 +440,34 @@ class LeadReplies:
         if requests.open_for(company["id"], email):
             # One offer at a time: times are already with them and the scheduler owns it.
             return None, "times have already been offered to them and are still open"
-        found = AvailabilityService().open_slots(
-            company["id"], duration_minutes=move["duration_minutes"], count=3,
-            earliest=move["earliest"] or None, latest=move["latest"] or None)
+        # A meeting, not an interview: the days they named are tried inside the working
+        # week first and outside it if nothing fits - an evening or a Saturday they asked
+        # for is theirs to have.
+        avail = AvailabilityService()
+        zone = (avail._prefs.get(company["id"]) or {}).get("timezone")
+        found, per_window = {}, []
+        for earliest, latest in search_windows(move, zone, datetime.now(timezone.utc)):
+            found = avail.open_slots(
+                company["id"], duration_minutes=move["duration_minutes"], count=3,
+                earliest=earliest, latest=latest, allow_outside_hours=True)
+            if found.get("code") == "SCHEDULING_NOT_CONFIGURED":
+                break
+            per_window.append(found.get("slots") or [])
+        slots = spread_across(per_window, 3)
+        if not slots and move.get("part_of_day") and found.get("code") != "SCHEDULING_NOT_CONFIGURED":
+            # Nothing free in the part of the day they asked for: the days themselves are
+            # still worth offering, and the email shows the times so they can say no.
+            found = avail.open_slots(
+                company["id"], duration_minutes=move["duration_minutes"], count=3,
+                earliest=move["earliest"] or None, latest=move["latest"] or None,
+                allow_outside_hours=True)
+            slots = found.get("slots") or []
+        if slots:
+            found = {"slots": slots, "timezone": zone}
         if found.get("error") or not found.get("slots"):
             log.info(f"lead reply: no times to offer {email}: {found.get('error')}")
-            return None, ("no working hours or time zone are recorded, so Sales cannot "
-                          "offer times yet" if found.get("code") == "SCHEDULING_NOT_CONFIGURED"
+            return None, ("the company has no time zone on file, so a time cannot be "
+                          "stated" if found.get("code") == "SCHEDULING_NOT_CONFIGURED"
                           else f"no free time was found ({found.get('error') or 'none'})")
         req = requests.open(
             company["id"], contact_email=email, purpose="a call",

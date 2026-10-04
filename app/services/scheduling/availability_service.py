@@ -348,16 +348,27 @@ class AvailabilityService:
                             (local_before - timedelta(microseconds=1)).date() == local_after.date())
             if that_day:
                 span = max(local_before - local_after, span)
+            # A window that runs on into later days keeps its end. Only the start moves
+            # to opening time: "Tuesday or Wednesday", given as two bare dates, was cut
+            # down to Tuesday's first half hour and came back as one slot out of three -
+            # measured, with both afternoons free.
+            later_day = bool(local_before and
+                             (local_before - timedelta(microseconds=1)).date() > local_after.date())
             local_after = local_after.replace(
                 hour=work_start.hour, minute=work_start.minute, second=0, microsecond=0)
-            if (not that_day
+            if not later_day and (
+                    not that_day
                     or local_before < local_after + timedelta(minutes=duration_minutes)):
                 local_before = local_after + span
             after, before = local_after, local_before
         same_day = bool(local_after and local_before and
                         local_after.date() == (local_before - timedelta(microseconds=1)).date())
         work_days = prefs.get("work_days") or [0, 1, 2, 3, 4]
-        if same_day and local_after.weekday() not in work_days:
+        # Only a week the owner recorded can put a day outside it. With none recorded the
+        # default days are where offers start, and a Saturday somebody asked for is found
+        # by the outside-hours pass below instead of being refused here.
+        if (same_day and local_after.weekday() not in work_days
+                and (prefs.get("hours_recorded", True) or not allow_outside_hours)):
             return {"error": "That date is outside your recorded working week.",
                     "code": "OUTSIDE_WEEK"}
         proposed = self._prefs.propose_slots(

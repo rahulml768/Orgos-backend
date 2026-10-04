@@ -37,6 +37,9 @@ DECISIONS = ("ignore", "existing", "new", "escalate")
 #: When the director gave no recheck date of their own.
 _DEFAULT_RECHECK_DAYS = {"ignore": 7, "existing": 3, "new": 3, "escalate": 3, "capped": 2}
 _MAX_RECHECK_DAYS = 30
+#: How long one play may spend writing before the leads still uncovered wait for the next
+#: look. Under the heartbeat's fifteen-minute limit for an agent step.
+PLAY_BUDGET = timedelta(minutes=10)
 
 
 # ── what code decides ───────────────────────────────────────────────────────
@@ -756,6 +759,14 @@ class DepartmentLoop:
             # list of two, but a writer handed one lead has nothing else to do.
             batches, first = [list(reachable)], True
             while batches:
+                # A slow provider must cost this play its remaining leads, not the tick.
+                # Measured once: one lead took seventeen minutes, every call running to
+                # its ninety-second limit. What is left is reported as not covered and is
+                # found again the next time the pipeline is looked at.
+                if not first and datetime.now(timezone.utc) - started > PLAY_BUDGET:
+                    log.warning(f"[{dept['name']}] play over its time budget - "
+                                f"{len(batches)} lead(s) left for next time")
+                    break
                 todo = batches.pop(0)
                 why_refused = "".join(refusal_note(by_id[i], refused[i])
                                       for i in todo if i in refused)

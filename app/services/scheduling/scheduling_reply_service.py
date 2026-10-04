@@ -647,7 +647,9 @@ class SchedulingReplyService:
             from datetime import datetime as _dt
             from app.services.hiring.scheduling import HiringSchedulingService
             prefs = HiringSchedulingService().get(req["company_id"])
-            if not prefs.get("configured"):
+            # Hours nobody recorded are not hours anyone can be outside of. Only a working
+            # week the owner actually set makes a time one to hold and ask about.
+            if not prefs.get("hours_recorded", prefs.get("configured")):
                 return ""
             start = _dt.strptime(prefs["work_start"], "%H:%M").time()
             end = _dt.strptime(prefs["work_end"], "%H:%M").time()

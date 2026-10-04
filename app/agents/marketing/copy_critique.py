@@ -292,6 +292,15 @@ class CopyCritiqueMixin:
                 "Return JSON: {\"copy\": str, \"added\": str (one line: what information you "
                 "added and where it came from)}",
                 max_tokens=1400,
+                # What is looked up is the GAP, not this instruction. With no query given
+                # the first eighty characters of the prompt were the query, so memory and
+                # the web were searched for "Rewrite this post so it carries the missing
+                # inform" - and whatever that returned sat in the writer's context.
+                recall_query=gap[:80],
+                # And the rewrite is not sent back through the critic by the generic
+                # wiring: `refine` scores it itself on the next line of its loop. Left on,
+                # every rewrite opened a critic loop of its own, inside the one it was in.
+                critique_copy=False,
             )
             return str((data or {}).get("copy") or "").strip()
         except Exception as e:

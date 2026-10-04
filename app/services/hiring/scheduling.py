@@ -74,8 +74,20 @@ class HiringSchedulingService:
 
     def get(self, company_id: str) -> dict:
         row = self._repo.get_for_company(company_id) or {}
+        # NOBODY HAS TO RECORD A WORKING WEEK FOR A MEETING TO BE ARRANGED. The one thing
+        # times cannot be offered without is a time zone, and the company gave its own at
+        # onboarding. Refusing until hours were typed in as well meant a lead who wrote
+        # "can we do a call next week?" got no times at all - the agents do not keep
+        # hours, and the founder's answer was that they take meetings whenever.
+        #
+        # `hours_recorded` is what says whether an owner actually set a working week.
+        # Hours they recorded are respected; the defaults below are only where offered
+        # times START from, never a reason to refuse or to hold a time somebody asked for.
+        recorded = bool(row.get("timezone"))
+        zone = row.get("timezone") or self._company_zone(company_id)
         return {
-            "timezone": row.get("timezone"),
+            "timezone": zone,
+            "hours_recorded": recorded,
             "work_days": list(row.get("work_days") or [0, 1, 2, 3, 4]),
             "work_start": str(row.get("work_start") or "10:00")[:5],
             "work_end": str(row.get("work_end") or "18:00")[:5],
@@ -84,8 +96,21 @@ class HiringSchedulingService:
             "horizon_days": int(row.get("horizon_days") or 10),
             "options_offered": int(row.get("options_offered") or 4),
             # The one field that decides whether anything can be proposed at all.
-            "configured": bool(row.get("timezone")),
+            "configured": bool(zone),
         }
+
+    @staticmethod
+    def _company_zone(company_id: str) -> str | None:
+        """The company's own time zone, if it resolves. None rather than a guess."""
+        try:
+            from app.repositories.company_repository import CompanyRepository
+            name = str((CompanyRepository().get_by_id(company_id) or {}).get("timezone") or "").strip()
+            if name:
+                ZoneInfo(name)
+                return name
+        except Exception as e:
+            log.debug(f"company time zone unavailable for {company_id}: {e}")
+        return None
 
     def save(self, company_id: str, data: dict, *, by: str | None = None) -> dict:
         tz = (data.get("timezone") or "").strip()

@@ -152,3 +152,32 @@ def test_people_who_have_left_the_pipeline_are_not_chased(stage):
     cand = _cand(30, stage=stage)
     # current_step returns None for terminal stages, so there is nothing to be late for.
     assert HiringProcessService.overdue_by(cand, _req(sla_days=1)) is None
+
+
+# ── A working week nobody recorded is not a wall ─────────────────────────────
+
+def test_with_no_hours_recorded_the_companys_own_time_zone_is_used(monkeypatch):
+    """A lead who wrote 'can we do a call next week?' got no times, because nobody had
+    typed working hours into a form. The company gave its time zone at onboarding; the
+    agents keep no hours, and the founder takes meetings whenever."""
+    monkeypatch.setattr(HiringSchedulingService, "_company_zone",
+                        staticmethod(lambda cid: "Asia/Kolkata"))
+    prefs = _svc().get("co1")
+    assert prefs["timezone"] == "Asia/Kolkata" and prefs["configured"] is True
+    assert prefs["hours_recorded"] is False
+    out = _svc().propose_slots("co1")
+    assert out.get("slots") and out["timezone"] == "Asia/Kolkata"
+
+
+def test_hours_an_owner_recorded_are_the_ones_used(monkeypatch):
+    monkeypatch.setattr(HiringSchedulingService, "_company_zone",
+                        staticmethod(lambda cid: "Asia/Kolkata"))
+    prefs = _svc({"timezone": "Europe/London", "work_start": "09:00"}).get("co1")
+    assert prefs["timezone"] == "Europe/London" and prefs["hours_recorded"] is True
+
+
+def test_no_time_zone_anywhere_still_proposes_nothing(monkeypatch):
+    monkeypatch.setattr(HiringSchedulingService, "_company_zone", staticmethod(lambda cid: None))
+    prefs = _svc().get("co1")
+    assert prefs["configured"] is False and prefs["hours_recorded"] is False
+    assert _svc().propose_slots("co1")["code"] == "SCHEDULING_NOT_CONFIGURED"

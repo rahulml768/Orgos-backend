@@ -19,6 +19,20 @@ pytestmark = pytest.mark.integration
 TAG = uuid.uuid4().hex[:8]  # unique per test run so we never collide / pollute
 
 
+@pytest.fixture(autouse=True)
+def _needs_its_own_company(company_id):
+    """These write rows against a dedicated test company. Without that row every insert
+    fails on the foreign key and the tests fail for a reason that has nothing to do with
+    the code - and they must never be pointed at a real workspace instead: one of them
+    approves an ads campaign."""
+    try:
+        there = supabase.table("companies").select("id").eq("id", company_id).limit(1).execute().data
+    except Exception as e:
+        pytest.skip(f"database unreachable: {e}")
+    if not there:
+        pytest.skip(f"test company {company_id} is not in this database")
+
+
 # ── Memory: 3-level scope ──
 
 def test_memory_save_and_scoped_recall(company_id):
