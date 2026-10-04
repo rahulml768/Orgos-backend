@@ -19,6 +19,12 @@ from app.repositories.sales_event_repository import (
 
 log = get_logger(__name__)
 
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
 #: How many times a single event is allowed to fail before it stops being retried and
 #: starts being visible. Forever-retrying a poisonous payload is how a queue silently
 #: stops moving.
@@ -103,10 +109,18 @@ class SalesEventWorker:
             )
             if convo:
                 self._conversations.touch(convo["id"], company_id, direction=INBOUND)
-            # The stage moves here, not in the conversation - one writer per fact.
-            self._leads.advance_stage(lead["id"], company_id, "replied",
-                                      by="sales_event_worker",
-                                      note=(payload.get("subject") or "")[:120])
+            # The stage moves here, not in the conversation - one writer per fact. Forward
+            # only: a lead at 'meeting' who writes again has not gone back to 'replied'.
+            # And a reply is always a touch, whatever the stage did - a lead already at
+            # 'replied' got no touch from an unchanged stage, so they looked quiet the day
+            # they wrote, and Sales queued a follow-up to someone waiting on its answer.
+            from app.repositories.lead_repository import STAGE_ORDER
+            if STAGE_ORDER.get(lead.get("status") or "new", 0) < STAGE_ORDER["replied"]:
+                self._leads.advance_stage(lead["id"], company_id, "replied",
+                                          by="sales_event_worker",
+                                          note=(payload.get("subject") or "")[:120])
+            self._leads.update(lead["id"], company_id, {
+                "last_touch_at": payload.get("received_at") or _now_iso()})
             return {"status": PROCESSED}
 
         if kind == BOUNCED:

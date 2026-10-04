@@ -605,13 +605,15 @@ class InboundReplyService:
         never heard back, and silence is the failure this whole channel exists to end.
         """
         to = recipient(row)
+        by = self._approval_by()
         try:
             from app.services.workflow.approval_service import ApprovalService
 
             return ApprovalService().request_approval(
                 row["company_id"],
-                title=f"Reply to {to}: {subject[:80]}",
+                title=f"{by['title_prefix']} {to}: {subject[:80]}",
                 type=APPROVAL_TYPE,
+                department_id=by.get("department_id"),
                 payload={
                     "email_id": str(row.get("id")),
                     "to": to,
@@ -636,12 +638,17 @@ class InboundReplyService:
                     "thread_id": self._thread_id(row),
                 },
                 risk_level="high",
-                created_by="Alex",
+                created_by=by["created_by"],
                 expires_at=None,
             )
         except Exception as e:
             log.warning(f"inbound reply: could not raise the approval: {e}")
             return None
+
+    def _approval_by(self) -> dict:
+        """Whose reply this is, on the approval. Alex's here; a department that writes
+        its own replies through this writer (Sales, to its leads) says so."""
+        return {"created_by": "Alex", "department_id": None, "title_prefix": "Reply to"}
 
     def _thread_id(self, row: dict) -> str:
         """The Gmail thread the customer's message belongs to, if it can be known exactly.

@@ -173,6 +173,8 @@ async def _heartbeat_loop():
                                  "InitiativeRunner")
     departments = _service("department loop", "app.services.departments.loop",
                            "DepartmentLoop")
+    lead_replies = _service("lead replies", "app.services.departments.lead_replies",
+                            "LeadReplies")
     promise_reminders = _service("promise reminders",
                                  "app.services.inbox.promise_reminder_service",
                                  "PromiseReminder")
@@ -366,6 +368,14 @@ async def _heartbeat_loop():
             sched = await _step("scheduling replies", scheduling_replies, "sweep") or {}
             if any(v for k, v in sched.items() if k != "unread"):
                 log.info(f"Scheduling reply sweep: {sched}")
+
+            # A lead answering Sales - after the scheduler (an answer to offered times is
+            # its), before the generic lane, which would hold a two-line "send pricing?"
+            # from an unknown address and never answer it. Sales marks what it takes.
+            leads = await _step("lead replies", lead_replies, "run_for_all_companies",
+                                timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if any(v for k, v in leads.items() if k != "linked"):
+                log.info(f"Lead replies: {leads}")
 
             # ── What the mail leaves behind ───────────────────────────────────
             # Everything above handles one message and forgets it, so the fifteenth email

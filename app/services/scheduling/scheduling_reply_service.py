@@ -375,6 +375,7 @@ class SchedulingReplyService:
                     "customer_wrote": req.get("purpose") or "",
                 },
                 risk_level="high",
+                **self._raised_by(req),
             )
         except Exception as e:
             log.warning(f"scheduling: could not raise an offer approval: {e}")
@@ -386,6 +387,21 @@ class SchedulingReplyService:
         # question nobody has been asked yet.
         return {"type": "tool_action_pending_approval",
                 "approval_id": str(approval.get("id") or "")}
+
+    @staticmethod
+    def _raised_by(req: dict) -> dict:
+        """Whose offer this is, on the approval. One Sales opened for a lead belongs to
+        Sales - shown under its department, where a Sales teammate can see it too."""
+        if req.get("created_by") != "sales":
+            return {"created_by": "Alex"}
+        try:
+            from app.services.departments.lead_replies import LeadReplies
+            _company, dept, director = LeadReplies._sales(req["company_id"])
+            return {"created_by": f"{(director or {}).get('name') or 'Sales'} (Sales)",
+                    "department_id": str(dept["id"]) if dept else None}
+        except Exception as e:
+            log.debug(f"scheduling: offer not attributed to Sales: {e}")
+            return {"created_by": "Sales"}
 
     def _confirm_booking(self, req: dict, chosen: datetime, created: dict) -> bool:
         """Answer them in words, not only with a calendar invitation.
@@ -815,7 +831,36 @@ class SchedulingReplyService:
         self._requests.book(str(req["id"]), chosen_slot=_iso(chosen),
                             calendar_item_id=item_id,
                             external_event_id=created.get("id"))
+        self._onto_the_pipeline(req, chosen, created)
         return created
+
+    @staticmethod
+    def _onto_the_pipeline(req: dict, chosen: datetime, created: dict) -> None:
+        """A meeting with a lead is a pipeline fact too: the meeting, and the stage.
+
+        Every booking passes here, so a call a lead arranged by answering Sales counts in
+        the funnel the moment it is in the diary - not when somebody remembers to move the
+        card. Never raises: the meeting is booked whatever the pipeline says.
+        """
+        try:
+            from app.repositories.deal_repository import MeetingRepository
+            from app.repositories.lead_repository import LeadRepository
+
+            leads = LeadRepository()
+            lead = leads.find_by_email(req["company_id"], req.get("contact_email") or "")
+            if not lead:
+                return
+            MeetingRepository().book(
+                req["company_id"], lead_id=str(lead["id"]), scheduled_for=_iso(chosen),
+                provider="google_calendar" if created.get("id") else "manual",
+                provider_event_ref=created.get("id"), notes=req.get("purpose"))
+            moved = leads.advance_stage(str(lead["id"]), req["company_id"], "meeting",
+                                        by="scheduling", note=str(req.get("purpose") or "")[:120])
+            if not moved.get("ok"):
+                log.info(f"scheduling: meeting with lead {lead['id']} booked, stage not "
+                         f"moved: {moved.get('reason')}")
+        except Exception as e:
+            log.warning(f"scheduling: meeting booked, pipeline not updated: {e}")
 
     #: "8th sept", "8 September", "sept 8" - a day and a month, written out. Deliberately
     #: NOT a general date parser: no bare "8th" (which month?), no "next Friday" (that is
