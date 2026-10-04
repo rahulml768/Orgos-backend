@@ -754,11 +754,13 @@ class OutreachSpecialist(ContentBaseAgent):
                     "never claims - they assert nothing about the product.\n"
                     "List each CLAIM in the EMAIL that the SOURCES do not support, with the "
                     "fact it asserts written out. If you cannot write out a fact about the "
-                    "product, it is not a claim - leave it out. Say whether the sentence "
-                    "states that fact as TRUE (stated_as_true: true), or only names the topic "
-                    "- mentions it, asks about it, or says someone will check it "
-                    "(stated_as_true: false). Copy each sentence exactly. Return ONLY JSON: "
-                    '{"claims": [{"sentence": "...", "asserts": "...", "stated_as_true": true}]}')},
+                    "product, it is not a claim - leave it out. For each, say how the sentence "
+                    "treats that fact: \"states\" - a recipient would take it as true of the "
+                    "sender's product; \"checks\" - it says someone will confirm or find out; "
+                    "\"mentions\" - it only refers to the topic or to what the recipient "
+                    "asked. Copy each "
+                    "sentence exactly. Return ONLY JSON: "
+                    '{"claims": [{"sentence": "...", "asserts": "...", "treats_it_as": "states"}]}')},
                 {"role": "user", "content": f"SOURCES:\n{sources}\n\nEMAIL:\n{email}"},
             ], None, 0.0, max_tokens=700)
             raw = (resp.choices[0].message.content or "").strip()
@@ -767,7 +769,11 @@ class OutreachSpecialist(ContentBaseAgent):
         except Exception as e:
             log.warning(f"product claim check skipped: {e}")
             return []
-        flat = " ".join(email.split()).lower()
+        # Typography is not wording: a judge that copies "Zavorik’s" back as "Zavorik's"
+        # quoted the email exactly.
+        plain = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"',
+                               "—": "-", "–": "-", "‑": "-"})
+        flat = " ".join(email.split()).lower().translate(plain)
         said = data.get("claims") if isinstance(data, dict) else None
         out = []
         for c in said or []:
@@ -776,11 +782,14 @@ class OutreachSpecialist(ContentBaseAgent):
             sentence = " ".join(str(c.get("sentence") or "").split())
             # No fact written out means the judge could not say what it claims - which
             # was every offer and every "I'll confirm" it flagged before this was asked.
-            # And only what it states as true: "you asked whether it works with HubSpot -
-            # I'll confirm" names the topic and was blocked as if it had answered it.
+            # And only a sentence that states it: "you asked whether it works with HubSpot -
+            # I'll confirm" names the topic and was blocked as if it had answered it. Asked
+            # that as a yes/no ("stated as true?", "would the reader believe it?") the judge
+            # listed "Zavorik can sync with HubSpot" as a claim and answered no - 3/3 on a
+            # live draft. Named choices, it does not contradict itself.
             if (len(sentence.split()) >= 3 and len(str(c.get("asserts") or "").split()) >= 2
-                    and c.get("stated_as_true") is True
-                    and sentence.lower().rstrip(".") in flat):
+                    and str(c.get("treats_it_as") or "").strip().lower() == "states"
+                    and sentence.lower().translate(plain).rstrip(".") in flat):
                 out.append(sentence)
         return out
 

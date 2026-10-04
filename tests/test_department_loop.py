@@ -121,6 +121,74 @@ def test_ignore_and_escalate_are_followed_as_they_are():
     assert decide({"decision": "escalate", "reason": "needs budget"})["decision"] == "escalate"
 
 
+# ── a call for each lead ────────────────────────────────────────────────────
+
+def test_each_lead_gets_its_own_call_and_an_unanswered_lead_waits():
+    from app.services.departments.loop import normalize_triage
+    raw = normalize_triage({"leads": [
+        {"id": "a", "action": "act", "why": "asked for a call"},
+        {"id": "b", "action": "ask_alex", "why": "wants 40% off"},
+        {"id": "zz", "action": "act", "why": "not a lead we found"},
+        {"id": "c", "action": "ACT", "why": "case does not matter"},
+        {"id": "a", "action": "wait", "why": "a second call for the same lead is ignored"}],
+        "home": "new", "name": "Recover"}, ["a", "b", "c", "d"])
+    assert raw["decision"] == "new" and raw["lead_ids"] == ["a", "c"]
+    assert raw["ask"] == [{"id": "b", "why": "wants 40% off"}]
+    assert raw["wait"] == [{"id": "d", "why": "not answered for"}]
+    out = decide(raw)
+    assert out["acted_on"] == ["a", "c"] and out["ask"] == raw["ask"]
+
+
+def test_only_questions_for_alex_is_a_request_naming_each_lead():
+    from app.services.departments.loop import normalize_triage
+    found = [{"id": "a", "company": "Adatum"}, {"id": "b", "company": "Beta"}]
+    raw = normalize_triage({"leads": [{"id": "a", "action": "ask_alex", "why": "wants 40% off"},
+                                      {"id": "b", "action": "wait", "why": "back on the 20th"}],
+                            "question_for_alex": "May we discount?"}, ["a", "b"])
+    out = validated_decision(raw, found, {}, max_leads=3, new_left=2, active_count=0, max_active=5)
+    assert out["decision"] == "escalate" and out["acted_on"] == ["a"]
+    assert out["reason"] == "May we discount? - Adatum: wants 40% off"
+
+
+def test_nothing_to_act_on_and_nothing_to_ask_is_ignore_with_the_reasons():
+    from app.services.departments.loop import normalize_triage
+    raw = normalize_triage({"leads": [{"id": "a", "action": "wait", "why": "back on the 20th"}]}, ["a"])
+    assert raw["decision"] == "ignore" and raw["reason"] == "back on the 20th"
+
+
+def test_a_lead_for_alex_beside_work_is_its_own_request_and_not_another_wake(wired, monkeypatch):
+    wired["found"] = [{"id": "a", "company": "Acme"}, {"id": "b", "company": "Adatum"}]
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_decide", lambda self, *a, **k: {
+        "leads": [{"id": "a", "action": "act", "why": "asked for a call"},
+                  {"id": "b", "action": "ask_alex", "why": "wants 40% off"}],
+        "home": "new", "name": "Recover", "recheck_in_days": 4})
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_open_step", staticmethod(
+        lambda cid, dept, decision, found, now: {"id": "s1", "initiative_id": "i1"}))
+    worked = []
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_work",
+                        lambda self, *a: worked.append(a[4]["acted_on"]))
+    loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co"}, now=NOW)
+    main, request = wired["store"].recorded
+    assert main["decision"] == "new" and main["acted_on"] == ["a"] and worked == [["a"]]
+    assert request["decision"] == "escalate" and request["acted_on"] == ["b"]
+    assert request["reason"] == "Adatum: wants 40% off" and request["payload"]["beside"] is True
+    assert request["recheck_after"] == (NOW + timedelta(days=4)).isoformat()
+
+
+def test_the_director_sees_what_the_founder_said_about_the_last_follow_up(wired, monkeypatch):
+    seen = {}
+    wired["follow_ups"] = {"a": {"status": "turned down by the founder", "founder_said": "too pushy"}}
+
+    def capture(self, company, dept, charter, director, found, *a, **k):
+        seen["found"] = found
+        return {}
+
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_decide", capture)
+    loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co"}, now=NOW)
+    assert seen["found"][0]["last_follow_up"]["founder_said"] == "too pushy"
+    assert "last_follow_up" not in seen["found"][1]
+
+
 def test_the_team_is_handed_the_leads_exactly_as_the_pipeline_has_them():
     found = quiet_leads([lead("x", touched=ago(9), email="jo@x.example", email_verified=None,
                               name="Jo Park", contact_title="Head of Ops")], NOW, 5)
@@ -176,6 +244,9 @@ class FakeStore:
     def set_outcome(self, *a, **k):
         pass
 
+    def open_requests(self, company_id):
+        return getattr(self, "requests", [])
+
 
 @pytest.fixture
 def wired(monkeypatch):
@@ -195,6 +266,7 @@ def wired(monkeypatch):
                         lambda: state["store"])
     monkeypatch.setattr(loop_mod, "stale_pipeline", lambda cid, now, days: state["found"])
     monkeypatch.setattr(loop_mod, "waiting_on_founder", lambda cid: state.get("waiting", set()))
+    monkeypatch.setattr(loop_mod, "last_follow_ups", lambda cid, ids: state.get("follow_ups", {}))
     monkeypatch.setattr(loop_mod.DepartmentLoop, "_director",
                         staticmethod(lambda dept, charter: {"name": "Dana", "role": "sales_director"}))
 
@@ -443,12 +515,12 @@ def _casey(judge_says):
 def test_a_product_claim_nobody_made_is_caught(monkeypatch):
     casey, resp = _casey([
         {"sentence": "Zavorik's AI OS can sync with HubSpot's CRM and marketing tools.",
-         "asserts": "Zavorik integrates with HubSpot", "stated_as_true": True},
+         "asserts": "Zavorik integrates with HubSpot", "treats_it_as": "states"},
         # Names the topic, answers nothing: not blocked.
         {"sentence": "You asked about HubSpot and I will confirm.",
-         "asserts": "Zavorik integrates with HubSpot", "stated_as_true": False},
+         "asserts": "Zavorik integrates with HubSpot", "treats_it_as": "checks"},
         # No fact written out: not a claim, whatever it was called.
-        {"sentence": "Happy to send the details over.", "asserts": "", "stated_as_true": True}])
+        {"sentence": "Happy to send the details over.", "asserts": "", "treats_it_as": "states"}])
     monkeypatch.setattr("app.agents.base.llm", lambda *a, **k: resp)
     out = casey._unsupported_product_claims(
         "HubSpot", "Hi Dev, Zavorik's AI OS can sync with HubSpot's CRM and marketing tools. "
@@ -459,7 +531,7 @@ def test_a_product_claim_nobody_made_is_caught(monkeypatch):
 
 def test_a_judge_that_misquotes_or_fails_cannot_block_a_draft(monkeypatch):
     casey, resp = _casey([{"sentence": "Zavorik guarantees 3x pipeline growth.",   # not in the email
-                           "asserts": "3x growth", "stated_as_true": True}])
+                           "asserts": "3x growth", "treats_it_as": "states"}])
     monkeypatch.setattr("app.agents.base.llm", lambda *a, **k: resp)
     assert casey._unsupported_product_claims("Hi", "Hi Dev, I'll confirm and come back. Rahul") == []
     monkeypatch.setattr("app.agents.base.llm",
@@ -545,3 +617,93 @@ def test_the_work_runs_research_then_writing_and_reports_flagged_claims(monkeypa
     assert status == "blocked" and marked[0][1] == "No email on file for Beta"
     assert told["to_check"] == [("Acme", ["We integrate with X."])]
     assert told["makers"] == ["Jordan", "Casey"]
+
+
+def test_a_lead_the_writer_skipped_gets_a_pass_of_its_own(monkeypatch):
+    from app.repositories import agent_repository, department_signal_repository, initiative_repository
+    from app.services.company import initiative_runner
+
+    base = {"status": "contacted", "days_quiet": 9, "contact": "", "contact_title": "",
+            "email_verified": True, "source": "agent", "last_stage_by": "", "notes": "", "domain": ""}
+    leads = [{**base, "id": i, "company": c, "email": f"x@{i}.example"}
+             for i, c in (("a", "Acme"), ("b", "Beta"), ("c", "Proseware"))]
+    monkeypatch.setattr(agent_repository.AgentRepository, "__init__", lambda self: None)
+    monkeypatch.setattr(agent_repository.AgentRepository, "get_by_department", lambda self, d: [
+        {"role": "outreach_specialist", "name": "Casey"}])
+    marked, briefs, queued = [], [], ["a"]
+    monkeypatch.setattr(initiative_repository.InitiativeRepository, "__init__", lambda self: None)
+    monkeypatch.setattr(initiative_repository.InitiativeRepository, "set_step_status",
+                        lambda self, sid, cid, status, why=None: marked.append(status))
+    monkeypatch.setattr(department_signal_repository, "DepartmentSignalRepository",
+                        lambda: type("S", (), {"set_outcome": lambda *a, **k: None})())
+    monkeypatch.setattr(initiative_runner.InitiativeRunner, "_approvals_since", staticmethod(
+        lambda cid, since: [{"type": "outreach_email", "payload": {"lead_id": i}} for i in queued]))
+
+    def write(company, dept, charter, node, task):
+        briefs.append([l["id"] for l in leads if f"lead_id {l['id']} " in task])
+        if len(briefs) > 1:
+            queued.extend(briefs[-1])           # handed one lead, the writer queues it
+        return "queued", []
+
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_specialist", staticmethod(write))
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_sender", staticmethod(lambda c: "Rahul, Zavorik"))
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_tell", staticmethod(lambda *a, **k: None))
+    status = loop_mod.DepartmentLoop()._work(
+        {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {"name": "Dana"},
+        {"acted_on": ["a", "b", "c"], "reason": "r"}, leads,
+        {"id": "s", "brief": "", "initiative_name": "Recover"}, {"id": "sig"})
+    assert briefs == [["a", "b", "c"], ["b"], ["c"]] and status == "done" and marked == ["done"]
+
+
+def test_curly_typography_in_the_draft_still_matches_the_judges_quote(monkeypatch):
+    casey, resp = _casey([{"sentence": "Zavorik's AI OS can sync with HubSpot's CRM - today.",
+                           "asserts": "Zavorik integrates with HubSpot", "treats_it_as": "states"}])
+    monkeypatch.setattr("app.agents.base.llm", lambda *a, **k: resp)
+    out = casey._unsupported_product_claims(
+        "Re", "Hi Dev, Zavorik’s AI OS can sync with HubSpot’s CRM — today. Rahul")
+    assert out == ["Zavorik's AI OS can sync with HubSpot's CRM - today."]
+
+
+def test_a_lead_waiting_on_alex_is_not_raised_again(wired, monkeypatch):
+    seen = {}
+    wired["store"].requests = [{"department": "Sales", "acted_on": ["b"]},
+                               {"department": "Marketing", "acted_on": ["a"]}]
+
+    def capture(self, company, dept, charter, director, found, *a, **k):
+        seen["found"] = [f["id"] for f in found]
+        return {}
+
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_decide", capture)
+    loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co"}, now=NOW)
+    assert seen["found"] == ["a"]          # another department's request does not hold Sales back
+
+
+def test_rejecting_a_department_request_as_an_approval_reports_nothing_reviewed(monkeypatch):
+    """Live: Alex 'rejected' a Sales request three times through review_approval; each was
+    shown to the founder as an approval rejected, and Sales never got the answer."""
+    from app.agents.ceo.agent import CeoAgent
+    from app.repositories import department_signal_repository
+    from app.services.workflow import approval_service
+
+    alex = CeoAgent.__new__(CeoAgent)
+    alex.company_id = "co"
+    monkeypatch.setattr(approval_service.ApprovalService, "__init__", lambda self: None)
+    monkeypatch.setattr(approval_service.ApprovalService, "review_approval", lambda self, *a, **k: None)
+    monkeypatch.setattr(department_signal_repository, "DepartmentSignalRepository", lambda: type(
+        "S", (), {"open_requests": lambda self, cid: [
+            {"id": "req-1", "department": "Sales", "reason": "Adatum wants 40% off"}]})())
+    result, action = alex._not_an_approval("req-1")
+    assert action["type"] == "error" and result["success"] is False
+    assert "resolve(kind=department_request" in result["error"] and "Adatum" in result["error"]
+    result, action = alex._not_an_approval("nope")
+    assert "Nothing was approved or rejected" in result["error"] and action["type"] == "error"
+
+
+def test_an_answer_from_alex_since_the_last_decision_wakes_them():
+    last = {"subject_ids": ["a", "b"], "created_at": ago(1),
+            "recheck_after": (NOW + timedelta(days=3)).isoformat()}
+    answered_now = {"recheck_after": NOW.isoformat()}
+    assert should_wake(["a", "b"], last, NOW, answered_now) == (True, "Alex answered what they raised")
+    # Already decided with it in front of them: the same answer does not wake them again.
+    answered_before = {"recheck_after": ago(2)}
+    assert should_wake(["a", "b"], last, NOW, answered_before)[0] is False

@@ -86,3 +86,58 @@ def test_the_established_shapes_still_win():
     """A named call must keep taking precedence - this new shape is the last resort."""
     calls = parse_embedded_tool_calls('(check_integration){"provider": "slack"}')
     assert calls == [("check_integration", {"provider": "slack"})]
+
+
+# ── matched against the tools the agent actually has ─────────────────────────
+#
+# The fixed signature list was written one leak at a time, so the next leak was always a
+# tool it did not list. Live, after the founder answered a Sales request, Alex wrote
+# resolve's arguments as text - {"kind": "department_request", "id": ..., "note": ...} -
+# and the answer was printed instead of recorded.
+
+def _tool(name, required, props):
+    return {"type": "function", "function": {"name": name, "parameters": {
+        "type": "object", "required": required, "properties": props}}}
+
+
+TOOLS = [
+    _tool("resolve", ["kind"], {"kind": {"type": "string", "enum": ["commitment", "department_request"]},
+                                "id": {"type": "string"}, "note": {"type": "string"},
+                                "outcome": {"type": "string"}, "_why": {"type": "string"}}),
+    _tool("delegate_to_specialist", ["department", "role", "task"],
+          {"department": {}, "role": {}, "task": {}, "_why": {}}),
+    _tool("create_task", ["title"], {"title": {}, "note": {}}),
+]
+ANSWER = '{"kind":"department_request","id":"9428787d","note":"40% no; max 15% if signed this month"}'
+
+
+def test_arguments_that_fit_one_of_the_agents_tools_are_that_call():
+    assert parse_embedded_tool_calls(ANSWER, TOOLS) == [(
+        "resolve", {"kind": "department_request", "id": "9428787d",
+                    "note": "40% no; max 15% if signed this month"})]
+    assert strip_embedded_tool_markup(ANSWER + "Done.") == "Done."
+
+
+def test_an_envelope_naming_a_tool_is_that_call_once():
+    text = ('{"tool":"delegate_to_specialist","args":{"department":"Sales","role":"sdr",'
+            '"task":"Find 10 leads"}}')
+    assert parse_embedded_tool_calls(text, TOOLS) == [
+        ("delegate_to_specialist", {"department": "Sales", "role": "sdr", "task": "Find 10 leads"})]
+
+
+def test_what_fits_no_tool_or_more_than_one_is_not_run():
+    # an enum value the tool does not allow
+    assert parse_embedded_tool_calls('{"kind":"payment","id":"x"}', TOOLS) == []
+    # a key no tool takes
+    assert parse_embedded_tool_calls('{"kind":"commitment","colour":"red"}', TOOLS) == []
+    # a lone key fits too many things to be sure of
+    assert parse_embedded_tool_calls('{"title":"Q4"}', TOOLS) == []
+    # an envelope naming a tool the agent does not have
+    assert parse_embedded_tool_calls('{"tool":"wire_money","args":{"to":"x"}}', TOOLS) == []
+    # two tools fit
+    both = TOOLS + [_tool("annotate", ["note"], {"note": {}, "title": {}})]
+    assert parse_embedded_tool_calls('{"title":"Q4","note":"n"}', both) == []
+
+
+def test_without_the_agents_tools_only_the_known_signatures_are_run():
+    assert parse_embedded_tool_calls(ANSWER) == []

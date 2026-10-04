@@ -1472,6 +1472,24 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         except Exception:
             return []
 
+    def _not_an_approval(self, some_id: str) -> tuple[dict, dict]:
+        """review_approval was given an id that is not a reviewable approval."""
+        message = (f"No approval waiting for review has the id {some_id}. Nothing was "
+                   "approved or rejected - do not tell the founder anything was.")
+        try:
+            from app.repositories.department_signal_repository import DepartmentSignalRepository
+            request = next((r for r in DepartmentSignalRepository().open_requests(self.company_id)
+                            if str(r.get("id")) == str(some_id)), None)
+        except Exception:
+            request = None
+        if request:
+            message = (f"{some_id} is not an approval - it is an open request from "
+                       f"{request.get('department')}: {str(request.get('reason') or '')[:200]}. "
+                       "Answer it with resolve(kind=department_request, id, note=the answer). "
+                       "Nothing was approved or rejected.")
+        return ({"success": False, "error": message},
+                {"type": "error", "tool": "review_approval", "message": "not an approval"})
+
     def _open_department_requests_line(self) -> str:
         """The requests departments are waiting on, named, for a turn that captures an
         answer. Measured: told in general that an answer closes an open item, Alex filed
@@ -2316,6 +2334,12 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     args["status"],
                     args.get("feedback"),
                 )
+                if not reviewed:
+                    # Nothing was reviewed, so nothing may be reported as reviewed. Measured:
+                    # given a Sales request's id, Alex "rejected" it three times - each
+                    # shown to the founder as an approval rejected - and Sales never got
+                    # the answer. Say what the id is when we know.
+                    return self._not_an_approval(args["approval_id"])
                 # An approved gate must not dead-end at "green light" - but the NEXT step
                 # depends on the type. Measured live: Instagram copy approve ran the
                 # publisher (badly), then Alex still said "Marketing is moving forward"
@@ -7151,7 +7175,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             if not msg.tool_calls:
                 if msg.content:
                     # DeepSeek V4 sometimes prints DSML tool markup in text - salvage it.
-                    salvaged = parse_embedded_tool_calls(msg.content)
+                    salvaged = parse_embedded_tool_calls(msg.content, tools)
                     if salvaged:
                         fn_name, fn_args = salvaged[0]
                         log.warning(f"CeoAgent DSML salvage -> {fn_name}({list(fn_args.keys())})")
@@ -7890,7 +7914,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     phase2_reply).strip():
                 import json as _json
 
-                salvaged = parse_embedded_tool_calls(phase2_reply)
+                # Matched against the tools this turn had - a chat turn's small set, or
+                # Phase 1's - so a salvaged call can never do more than the turn could.
+                salvaged = parse_embedded_tool_calls(
+                    phase2_reply, chat_tools if chat_tools else (None if skip_phase1 else tools))
                 for _i, (_name, _args) in enumerate(salvaged):
                     asked_for[_i] = {"id": f"written-{_i}", "name": _name,
                                      "args": _json.dumps(_args or {})}

@@ -34,12 +34,13 @@ class DepartmentSignalRepository(BaseRepository):
 
     def count_since(self, company_id: str, department: str, since: datetime,
                     *, decision: str | None = None) -> int:
-        q = (self._db.table(self._table).select("id")
+        q = (self._db.table(self._table).select("id,payload")
              .eq("company_id", company_id).eq("department", department)
              .gte("created_at", since.isoformat()))
         if decision:
             q = q.eq("decision", decision)
-        return len(self._run(q))
+        # A request to Alex raised in the same wake as the work is not a wake of its own.
+        return sum(1 for r in self._run(q) if not (r.get("payload") or {}).get("beside"))
 
     def record(self, row: dict) -> dict | None:
         rows = self._run(self._db.table(self._table).insert(row))
@@ -70,11 +71,13 @@ class DepartmentSignalRepository(BaseRepository):
             q = q.eq("department", department)
         return self._run(q.order("created_at", desc=True).limit(20))
 
-    def answered(self, company_id: str, department: str, kind: str) -> dict | None:
-        """The latest escalation from this department that Alex has answered."""
+    def answered(self, company_id: str, department: str, kind: str,
+                 days: int = 14) -> dict | None:
+        """The latest escalation from this department that Alex has answered lately."""
         rows = self._run(self._db.table(self._table).select("*")
                          .eq("company_id", company_id).eq("department", department)
                          .eq("kind", kind).eq("decision", "escalate").eq("outcome", "answered")
+                         .gte("created_at", self.since(days).isoformat())
                          .order("created_at", desc=True).limit(1))
         return rows[0] if rows else None
 

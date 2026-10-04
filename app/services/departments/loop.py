@@ -17,7 +17,10 @@ ones that exist), and what the run may touch (restricted - drafts and approvals 
 department only). A decision outside those limits is not followed; it is recorded as what it
 was turned into, with the reason.
 
-Escalations are recorded but not yet read by Alex - that is the next piece.
+The director decides per lead - act, wait, or ask Alex - so one lead that needs a decision
+above Sales does not get swept into the follow-ups for the rest. A lead for Alex becomes a
+request Alex reads in his context and answers with resolve(kind=department_request); the
+answer wakes the director again.
 """
 from __future__ import annotations
 
@@ -38,28 +41,89 @@ _MAX_RECHECK_DAYS = 30
 
 # ── what code decides ───────────────────────────────────────────────────────
 
-def should_wake(found_ids: list[str], last: dict | None, now: datetime) -> tuple[bool, str]:
+def _when(value) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")) if value else None
+    except ValueError:
+        return None
+
+
+def should_wake(found_ids: list[str], last: dict | None, now: datetime,
+                answer: dict | None = None) -> tuple[bool, str]:
     """Is there anything the director has not already decided about?
 
     Yes when nothing was ever decided, when a lead appears that the last decision never saw,
-    or when the director's own date for looking again has come. Otherwise the last decision
-    stands, however many times the watcher runs.
+    when Alex has answered something they raised since they last decided, or when the
+    director's own date for looking again has come. Otherwise the last decision stands,
+    however many times the watcher runs.
     """
     if not found_ids:
         return False, "nothing found"
     if not last:
         return True, "first time this was seen"
+    # Answering sets the request's recheck date to the moment of the answer. Read off
+    # the request itself, not the latest row: measured, a decision recorded after the
+    # request was raised hid Alex's answer, and the director slept on it.
+    answered_at = _when((answer or {}).get("recheck_after"))
+    last_at = _when(last.get("created_at"))
+    if answered_at and last_at and answered_at > last_at:
+        return True, "Alex answered what they raised"
     unseen = set(found_ids) - set(last.get("subject_ids") or [])
     if unseen:
         return True, f"{len(unseen)} not seen by the last decision"
-    recheck = last.get("recheck_after")
-    try:
-        due = datetime.fromisoformat(str(recheck).replace("Z", "+00:00")) if recheck else None
-    except ValueError:
-        due = None
+    due = _when(last.get("recheck_after"))
     if due and now >= due:
         return True, "the director's own recheck date has come"
     return False, "already decided, nothing new"
+
+
+LEAD_ACTIONS = ("act", "wait", "ask_alex")
+
+
+def normalize_triage(raw: dict, found_ids: list[str]) -> dict:
+    """The director's per-lead calls, turned into one decision code can bound.
+
+    WHY PER LEAD. Asked for one decision about the whole list, the director took a lead
+    asking for 40% off into its own follow-up three times out of three - the charter said
+    money was Alex's, and a single verdict for seven leads had no place to say so for one
+    of them. Asked lead by lead, "this one needs Alex" is one of three answers for each.
+
+    act      - Sales moves now          -> the work (new or existing initiative)
+    wait     - not now, and why         -> recorded, nothing done
+    ask_alex - needs a decision above Sales -> a request to Alex, nothing drafted
+    A lead it did not answer for is a wait, said so.
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    per: dict[str, dict] = {}
+    for item in raw.get("leads") or []:
+        if not isinstance(item, dict):
+            continue
+        lead_id = str(item.get("id") or "")
+        action = str(item.get("action") or "").strip().lower()
+        if lead_id in found_ids and action in LEAD_ACTIONS and lead_id not in per:
+            per[lead_id] = {"action": action,
+                            "why": " ".join(str(item.get("why") or "").split())[:300]}
+    act = [i for i in found_ids if per.get(i, {}).get("action") == "act"]
+    ask = [{"id": i, "why": per[i]["why"]} for i in found_ids
+           if per.get(i, {}).get("action") == "ask_alex"]
+    wait = [{"id": i, "why": per[i]["why"] if i in per else "not answered for"}
+            for i in found_ids if per.get(i, {}).get("action", "wait") == "wait"]
+    home = str(raw.get("home") or "").strip().lower()
+    decision = ("existing" if home == "existing" else "new") if act else (
+        "escalate" if ask else "ignore")
+    reason = " ".join(str(raw.get("reason") or "").split()) or "; ".join(
+        f"{w['why']}" for w in (ask or wait) if w.get("why"))
+    return {**raw, "decision": decision, "lead_ids": act, "ask": ask, "wait": wait,
+            "reason": reason, "question": " ".join(str(raw.get("question_for_alex") or "").split())}
+
+
+def ask_text(decision: dict, found: list[dict]) -> str:
+    """What a department is asking Alex, lead by lead - the request Alex reads."""
+    by_id = {f["id"]: f for f in found}
+    lines = [f"{(by_id.get(a['id']) or {}).get('company') or a['id']}: {a['why'] or 'needs a decision above Sales'}"
+             for a in decision.get("ask") or []]
+    question = decision.get("question") or ""
+    return ((question + " - " if question else "") + " | ".join(lines))[:1000]
 
 
 def validated_decision(raw: dict, found: list[dict], initiatives: dict[str, dict], *,
@@ -86,7 +150,13 @@ def validated_decision(raw: dict, found: list[dict], initiatives: dict[str, dict
     chosen = list(dict.fromkeys(chosen))[:max(1, max_leads)]
     out = {"decision": decision, "reason": reason, "acted_on": chosen,
            "name": " ".join(str(raw.get("name") or "").split())[:120],
-           "outcome": " ".join(str(raw.get("outcome") or "").split())[:600]}
+           "outcome": " ".join(str(raw.get("outcome") or "").split())[:600],
+           "ask": [a for a in (raw.get("ask") or []) if a.get("id") in found_ids],
+           "wait": [w for w in (raw.get("wait") or []) if w.get("id") in found_ids],
+           "question": str(raw.get("question") or "")[:600]}
+    if decision == "escalate":
+        out["acted_on"] = [a["id"] for a in out["ask"]]
+        out["reason"] = ask_text(out, found) or reason
     try:
         days = float(raw.get("recheck_in_days"))
         out["recheck_in_days"] = max(1.0, min(days, _MAX_RECHECK_DAYS))
@@ -204,6 +274,29 @@ def refusal_note(lead: dict, refusal: dict) -> str:
     return f"\n- {lead['company'] or lead['id']}: it still had {quoted} - write it without the gap."
 
 
+def last_follow_ups(company_id: str, lead_ids: list[str]) -> dict[str, dict]:
+    """The latest decided follow-up to each lead: approved or turned down, and what the
+    founder said when they turned it down."""
+    if not lead_ids:
+        return {}
+    from app.db.client import supabase
+    rows = (supabase.table("approvals").select("status,payload,feedback,reviewed_at,created_at")
+            .eq("company_id", company_id).eq("type", "outreach_email")
+            .in_("status", ["approved", "rejected", "executed", "sent"])
+            .order("created_at").execute().data or [])
+    out: dict[str, dict] = {}
+    wanted = set(lead_ids)
+    for r in rows:
+        lead_id = str((r.get("payload") or {}).get("lead_id") or "")
+        if lead_id in wanted:
+            out[lead_id] = {"status": "turned down by the founder" if r.get("status") == "rejected"
+                            else "approved and sent",
+                            "on": str(r.get("reviewed_at") or r.get("created_at") or "")[:10],
+                            "founder_said": (r.get("feedback") or "")[:300],
+                            "subject": (r.get("payload") or {}).get("subject")}
+    return out
+
+
 def waiting_on_founder(company_id: str) -> set[str]:
     """Leads with a follow-up already waiting for the founder's approval."""
     try:
@@ -314,11 +407,21 @@ class DepartmentLoop:
         # follow-ups for three leads, a new stalled lead woke the director, who picked the
         # three again and queued a second follow-up for each. A draft is not contact, so the
         # lead still looked quiet; what it was waiting on is here, not in the lead row.
-        waiting = waiting_on_founder(company_id)
-        found = [f for f in stale_pipeline(company_id, now, after_days) if f["id"] not in waiting]
+        # The same holds for a lead taken to Alex: until he answers, the next move is his.
+        # Measured: with Adatum's discount question still open, the director raised it a
+        # second time, and Alex had the same request twice.
         store = DepartmentSignalRepository()
+        waiting = waiting_on_founder(company_id) | {
+            i for r in store.open_requests(company_id) if r.get("department") == dept["name"]
+            for i in (r.get("acted_on") or [])}
+        found = [f for f in stale_pipeline(company_id, now, after_days) if f["id"] not in waiting]
         last = store.latest(company_id, dept["name"], STALE_PIPELINE)
-        wake, why = should_wake([f["id"] for f in found], last, now)
+        try:
+            answer = store.answered(company_id, dept["name"], STALE_PIPELINE)
+        except Exception as e:
+            log.warning(f"[{dept['name']}] Alex's answers unavailable: {e}")
+            answer = None
+        wake, why = should_wake([f["id"] for f in found], last, now, answer)
         if not wake:
             return "quiet" if not found else "remembered"
         woken_today = store.count_since(company_id, dept["name"], now - timedelta(days=1))
@@ -344,18 +447,33 @@ class DepartmentLoop:
         try:
             recent = [{**r, "summary": results_line(r)} for r in
                       measure(company_id, store.recent_work(company_id, department=dept["name"]))]
-            answer = store.answered(company_id, dept["name"], STALE_PIPELINE)
         except Exception as e:
             log.warning(f"[{dept['name']}] earlier results unavailable: {e}")
-            recent, answer = [], None
+            recent = []
+        # What became of the last follow-up to each lead - a draft the founder turned down
+        # is something the director has to see before choosing the lead again.
+        try:
+            follow_ups = last_follow_ups(company_id, [f["id"] for f in found])
+            found = [{**f, "last_follow_up": follow_ups[f["id"]]} if f["id"] in follow_ups else f
+                     for f in found]
+        except Exception as e:
+            log.warning(f"[{dept['name']}] last follow-ups unavailable: {e}")
         raw = self._decide(company, dept, charter, director, found, active, after_days,
                            int(caps["max_leads_per_recovery"]), new_left,
                            recent=recent, answer=answer)
+        raw = normalize_triage(raw, [f["id"] for f in found])
         decision = validated_decision(raw, found, initiatives,
                                       max_leads=int(caps["max_leads_per_recovery"]),
                                       new_left=new_left, active_count=len(active),
                                       max_active=MAX_ACTIVE)
 
+        # Alex's answer goes to whoever writes to the leads it was about - the director
+        # read it, but the writer drafting the email is the one who has to stay inside it.
+        if answer and set(answer.get("acted_on") or []) & set(decision["acted_on"]):
+            decision["alex_said"] = {"about": [i for i in decision["acted_on"]
+                                               if i in set(answer["acted_on"])],
+                                     "asked": answer.get("reason") or "",
+                                     "answer": answer.get("outcome_note") or ""}
         step = None
         if decision["decision"] in ("new", "existing"):
             step = self._open_step(company_id, dept, decision, found, now)
@@ -375,6 +493,9 @@ class DepartmentLoop:
         })
         log.info(f"[{dept['name']}] {director.get('name')} decided {decision['decision']}: "
                  f"{decision['reason'][:160]}")
+        # Leads that need Alex get a request of their own, beside whatever work started.
+        if decision["decision"] != "escalate" and decision["ask"]:
+            self._ask_alex(company_id, dept, found, decision, now)
         if step and row:
             try:
                 self._work(company, dept, charter, director, decision, found, step, row)
@@ -390,6 +511,26 @@ class DepartmentLoop:
                     f"The work could not be run: {str(e)[:200]}. It can be run again.")
                 _Signals().set_outcome(row["id"], company_id, "failed", str(e)[:500])
         return decision["decision"]
+
+    @staticmethod
+    def _ask_alex(company_id: str, dept: dict, found: list[dict], decision: dict,
+                  now: datetime) -> None:
+        from app.repositories.department_signal_repository import DepartmentSignalRepository
+
+        by_id = {f["id"]: f for f in found}
+        try:
+            # Recorded last, so it is the department's latest row: when Alex answers it,
+            # its recheck date becomes now and the director wakes with the answer.
+            # "beside" - part of the same wake, not a wake of its own.
+            DepartmentSignalRepository().record({
+                "company_id": company_id, "department": dept["name"], "kind": STALE_PIPELINE,
+                "subject_ids": [f["id"] for f in found],
+                "payload": {"found": [by_id[a["id"]] for a in decision["ask"]], "beside": True},
+                "decision": "escalate", "reason": ask_text(decision, found),
+                "acted_on": [a["id"] for a in decision["ask"]],
+                "recheck_after": (now + timedelta(days=decision["recheck_in_days"])).isoformat()})
+        except Exception as e:
+            log.warning(f"[{dept['name']}] request to Alex not recorded: {e}")
 
     @staticmethod
     def _director(dept: dict, charter: Charter) -> dict | None:
@@ -417,30 +558,32 @@ class DepartmentLoop:
             f"You are {name}, {role} at {company.get('name') or 'the company'}.\n\n"
             f"{charter.text()}\n\n"
             "Nobody asked you to look at this. A check on your department's own numbers found "
-            f"open leads with no activity for {after_days:g} days or more, and you are deciding "
-            "what, if anything, your department does about it. Choose exactly one:\n"
-            "- ignore: nothing here is worth your team's time now. Say why.\n"
-            "- existing: it belongs inside work that is already running - give that "
-            "initiative_id.\n"
-            "- new: it deserves a piece of work of its own - name it, and say what done looks "
-            "like.\n"
-            "- escalate: it needs a decision above your department - money, another "
-            "department, or what the company is trying to achieve.\n"
-            f"Choose the leads worth acting on by their id, at most {max_leads}; leaving a lead "
-            "out is a decision too, so say why in your reason. "
+            f"open leads with no activity for {after_days:g} days or more. Decide, for EACH lead, "
+            "what your department does about it:\n"
+            "- act: it is Sales' move now, and within what Sales may do alone.\n"
+            "- wait: not now - they told us when to come back, the last attempt was turned "
+            "down and there is nothing new to say, or it is not worth the team's time. Say "
+            "why.\n"
+            "- ask_alex: what they are waiting on needs a decision above Sales - money, a "
+            "discount, a promise about the product, another department. Say exactly what has "
+            "to be decided. Nothing is drafted for these until it is.\n"
+            f"At most {max_leads} leads can be acted on. For the leads you act on, say whether "
+            "they belong in work already running (home: existing, with its initiative_id) or "
+            "deserve new work (home: new, with a name and what done looks like). "
             + ("Your department has already started as much new work this week as it may, so "
-               "'new' will not be followed. "
+               "new work will not be followed. "
                if new_left <= 0 else "")
-            + "A lead who told us when to come back is waiting on that date, not on us: "
-            "acting before it goes against what they asked. What your earlier moves led to "
-            "is below - weigh it before repeating one. If Alex has answered something you "
-            "raised, that answer stands; act on it. "
+            + "A follow-up the founder turned down tells you something: do not send the same "
+            "thing again. What your earlier moves led to is below - weigh it before repeating "
+            "one. If Alex has answered something you raised, that answer stands; act on it. "
             "Nothing your team does here can send, publish or spend - every message to a "
             "lead waits for the founder's approval. Say in how many days you want to look "
             "again if nothing new appears. Judge only from the facts below; a fact that is "
             "not there is unknown.\n"
-            'Return ONLY JSON: {"decision": "...", "reason": "...", "lead_ids": ["..."], '
-            '"initiative_id": "...", "name": "...", "outcome": "...", "recheck_in_days": 3}'
+            'Return ONLY JSON: {"leads": [{"id": "...", "action": "act|wait|ask_alex", '
+            '"why": "..."}], "home": "existing|new", "initiative_id": "...", "name": "...", '
+            '"outcome": "...", "question_for_alex": "...", "reason": "one line overall", '
+            '"recheck_in_days": 3}'
         )
         context = {"quiet_leads": found, "work_already_running": running,
                    "what_your_earlier_moves_led_to": [
@@ -523,6 +666,11 @@ class DepartmentLoop:
         no_address = [by_id[i]["company"] or i for i in chosen if not by_id[i]["email"]]
         why_now = (f"{director.get('name')}, your director, decided this needs doing: "
                    f"{decision['reason']}")
+        alex = decision.get("alex_said")
+        if alex:
+            why_now += (f"\n\nSales asked Alex: {alex['asked']}\nALEX DECIDED: {alex['answer']}\n"
+                        "For " + ", ".join(by_id[i]["company"] or i for i in chosen if i in alex["about"])
+                        + ", write within that decision - it is what the company has agreed to.")
         sender = self._sender(company)
 
         outputs, makers, failed = [], [], False
@@ -539,8 +687,12 @@ class DepartmentLoop:
             failed = True
             outputs.append(f"Nobody in {dept['name']} writes outreach ({charter.outreach_role}).")
         elif reachable:
-            todo = list(reachable)
-            for attempt in range(2):
+            # First pass: every lead at once. Then each lead still without a follow-up gets
+            # a pass of its own - a lead skipped in a list of four was skipped again in a
+            # list of two, but a writer handed one lead has nothing else to do.
+            batches, first = [list(reachable)], True
+            while batches:
+                todo = batches.pop(0)
                 why_refused = "".join(refusal_note(by_id[i], refused[i])
                                       for i in todo if i in refused)
                 written, notes = self._specialist(company, dept, charter, writer, (
@@ -564,19 +716,24 @@ class DepartmentLoop:
                     if note.get("lead_id") in by_id:
                         refused[note["lead_id"]] = note
                 if written is None:
-                    failed = True
-                    break
+                    if first:
+                        failed = True
+                        break
+                    continue            # that lead stays uncovered and is reported as such
                 outputs.append(f"## From {writer.get('name')} "
                                f"({(writer.get('role') or '').replace('_', ' ')})"
-                               + (" - second pass" if attempt else "") + f"\n\n{written}")
+                               + ("" if first else f" - again for {by_id[todo[0]]['company'] or todo[0]}")
+                               + f"\n\n{written}")
                 if writer.get("name") not in makers:
                     makers.append(writer.get("name"))
-                approvals = InitiativeRunner._approvals_since(company_id, started)
-                todo = uncovered(reachable, approvals)
-                if not todo:
-                    break
-                log.info(f"[{dept['name']}] {len(todo)} lead(s) still without a follow-up - "
-                         "one more pass with only those")
+                if first:
+                    first = False
+                    approvals = InitiativeRunner._approvals_since(company_id, started)
+                    left = uncovered(reachable, approvals)
+                    if left:
+                        log.info(f"[{dept['name']}] {len(left)} lead(s) still without a "
+                                 "follow-up - one pass for each")
+                    batches = [[i] for i in left]
 
         output = "\n\n".join(outputs).strip()
         approvals = InitiativeRunner._approvals_since(company_id, started)
@@ -702,6 +859,16 @@ class DepartmentLoop:
         if missing and not failed:
             lines += ["", f"*No follow-up prepared for:* {', '.join(missing)}. {who} will look "
                           "at these again when the pipeline is next checked."]
+        by_id = {f["id"]: f for f in found}
+        if decision.get("ask"):
+            lines += ["", "*Taken to Alex* - nothing drafted until it is decided:"]
+            lines += [f"- {(by_id.get(a['id']) or {}).get('company') or a['id']}: {a['why']}"
+                      for a in decision["ask"]]
+        waits = [w for w in decision.get("wait") or [] if w.get("why")]
+        if waits:
+            lines += ["", "*Left for now:*"]
+            lines += [f"- {(by_id.get(w['id']) or {}).get('company') or w['id']}: {w['why']}"
+                      for w in waits[:10]]
         short = "\n".join(lines)
         full = short + (f"\n\n{output}" if output and not failed else "")
         deliver(company["id"], company, short, header="",

@@ -368,12 +368,66 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
     return [(m.start(), m.end()) for m in re.finditer(r"```.*?```", text, re.S)]
 
 
-def _parse_bare_arg_objects(text: str) -> list[tuple[str, dict]]:
+_ENVELOPE_NAME_KEYS = ("tool", "tool_name", "name", "action")
+_ENVELOPE_ARG_KEYS = ("args", "arguments", "parameters", "input")
+
+
+def _schema_match(obj: dict, tools: list[dict] | None) -> tuple[str, dict] | None:
+    """The one tool these arguments can belong to, read from the tools the agent HAS.
+
+    The fixed list above was written one leak at a time, so the next tool to leak was
+    always one it did not list: Alex wrote {"kind": "department_request", "id": ...,
+    "note": ...} - resolve's arguments, exactly - nothing matched, and the founder's answer
+    to Sales was printed instead of recorded. The schemas already say what each tool's
+    arguments look like.
+
+    Two shapes:
+    - an envelope naming a tool the agent has: {"tool": "resolve", "args": {...}}
+    - bare arguments that fit exactly ONE tool: every required key present, no key that
+      tool does not take, every enum value one it allows. Two or more keys - a lone key
+      fits too many things to be sure of.
+    """
+    if not tools:
+        return None
+    schemas = {}
+    for t in tools:
+        fn = (t or {}).get("function") or {}
+        if fn.get("name"):
+            schemas[fn["name"]] = fn.get("parameters") or {}
+
+    for key in _ENVELOPE_NAME_KEYS:
+        name = obj.get(key)
+        if isinstance(name, str) and name in schemas:
+            inner = next((obj[k] for k in _ENVELOPE_ARG_KEYS if isinstance(obj.get(k), dict)), None)
+            args = inner if inner is not None else {
+                k: v for k, v in obj.items() if k != key and k not in _COMMENTARY_KEYS}
+            return name, {k: v for k, v in args.items() if k not in _COMMENTARY_KEYS}
+
+    args = {k: v for k, v in obj.items() if k not in _COMMENTARY_KEYS}
+    if len(args) < 2:
+        return None
+    fits = []
+    for name, params in schemas.items():
+        props = params.get("properties") or {}
+        required = set(params.get("required") or [])
+        if not required <= set(args) or not set(args) <= set(props):
+            continue
+        if any("enum" in (props.get(k) or {}) and v not in props[k]["enum"]
+               for k, v in args.items()):
+            continue
+        fits.append(name)
+    return (fits[0], args) if len(fits) == 1 else None
+
+
+def _parse_bare_arg_objects(text: str, tools: list[dict] | None = None) -> list[tuple[str, dict]]:
     """Calls recovered from a bare argument object sitting in prose."""
     fenced = _fenced_spans(text)
     out: list[tuple[str, dict]] = []
+    cursor = 0
     for match in re.finditer(r"\{", text):
-        if any(a <= match.start() < b for a, b in fenced):
+        # An object inside one already read is part of it - the "args" of an envelope
+        # would otherwise be read a second time as a call of its own.
+        if match.start() < cursor or any(a <= match.start() < b for a, b in fenced):
             continue
         end = _match_object(text, match.start())
         if end is None:
@@ -384,12 +438,16 @@ def _parse_bare_arg_objects(text: str) -> list[tuple[str, dict]]:
             continue
         if not isinstance(obj, dict) or not obj:
             continue
+        cursor = end
         args = {k: v for k, v in obj.items() if k not in _COMMENTARY_KEYS}
         keys = frozenset(args)
-        for name, signature in _LEAKED_SIGNATURES:
-            if keys == signature:
-                out.append((name, args))
-                break
+        named = next((name for name, signature in _LEAKED_SIGNATURES if keys == signature), None)
+        if named:
+            out.append((named, args))
+            continue
+        matched = _schema_match(obj, tools)
+        if matched:
+            out.append(matched)
     return out
 
 
@@ -428,11 +486,14 @@ def _strip_bare_arg_objects(text: str) -> str:
     return "".join(out)
 
 
-def parse_embedded_tool_calls(text: str) -> list[tuple[str, dict]]:
+def parse_embedded_tool_calls(text: str, tools: list[dict] | None = None) -> list[tuple[str, dict]]:
     """
     When the model prints tool markup in content instead of using tool_calls
     (DeepSeek's DSML leak, Gemini's tool_code leak, Grok's "(name){json}" leak),
     salvage (function_name, args) pairs so we can still execute them.
+
+    `tools` - the tools the agent has. With them, a bare argument object or a
+    {"tool": name, ...} envelope is matched against the real schemas (see _schema_match).
     """
     if not text:
         return []
@@ -445,7 +506,7 @@ def parse_embedded_tool_calls(text: str) -> list[tuple[str, dict]]:
     paren = _parse_paren_json_calls(text)
     if paren:
         return paren
-    return _parse_bare_arg_objects(text)
+    return _parse_bare_arg_objects(text, tools)
 
 
 def strip_embedded_tool_markup(text: str) -> str:

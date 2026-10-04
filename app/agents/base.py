@@ -1298,7 +1298,7 @@ class EmployeeAgent:
 
             msg = resp.choices[0].message
             if not msg.tool_calls:
-                salvaged = parse_embedded_tool_calls(msg.content or "")
+                salvaged = parse_embedded_tool_calls(msg.content or "", tools)
                 if salvaged:
                     log.warning(
                         f"Agent[{self.node.get('role')}] DSML salvage -> "
