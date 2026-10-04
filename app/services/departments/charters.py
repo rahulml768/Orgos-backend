@@ -24,6 +24,9 @@ class Charter:
     # Who does the two halves of following up: finding out, and writing to them.
     research_role: str = ""
     outreach_role: str = ""
+    # Who counts the department's numbers each week, and who takes a booked meeting.
+    analyst_role: str = ""
+    closer_role: str = ""
 
     def text(self) -> str:
         def block(title: str, items: tuple[str, ...]) -> str:
@@ -44,6 +47,8 @@ SALES = Charter(
         "approached, is moved toward a decision - theirs or ours.",
         "No conversation the company started is left to go cold without someone choosing "
         "to let it.",
+        "A pipeline that does not run dry: companies that fit who we sell to are found and "
+        "approached every week, without anyone having to ask.",
         "A pipeline that tells the truth: every stage a lead is in is a thing that happened.",
     ),
     measured_by=(
@@ -64,6 +69,8 @@ SALES = Charter(
     ),
     research_role="sales_development_rep",
     outreach_role="outreach_specialist",
+    analyst_role="sales_analyst",
+    closer_role="account_executive",
 )
 
 CHARTERS: dict[str, Charter] = {SALES.department: SALES}

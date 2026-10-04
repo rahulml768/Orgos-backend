@@ -1,0 +1,654 @@
+"""Once a week a department looks at all of itself - not only at what a watcher flagged.
+
+A watcher catches one kind of thing. A week in which nothing stalled but nothing entered the
+pipeline either trips no watcher, and that is the week a pipeline runs dry. So on the first
+tick after the week opens (Monday morning, the company's own time):
+
+    the analyst    counts the pipeline. Code, not a model: what moved, what stalled, which
+                   emails were answered, and what the company's own conversion history says
+                   the open pipeline will turn into.
+    the director   reads it, says what the department will do, and decides whether the
+                   pipeline needs new prospects - and which kind, taken from what the company
+                   says about who it sells to. If that is not written down, they ask Alex.
+    the researcher finds them. Only companies that are in what he actually read reach the
+                   pipeline (build_lead_list drops the rest), up to a weekly limit.
+    the director   chooses which of those are worth writing to now.
+    the researcher finds who to write to at each.
+    the writer     drafts a first email to each one with an address - for approval.
+
+One report goes to the founder, in the department's own standing thread.
+
+WHAT IS COUNTED AND WHAT IS JUDGED. Every number in the report comes from rows: a lead's own
+trail, an approval's status. The forecast is arithmetic over the company's own history, in
+leads and meetings - not money, because no deal size is on file and a guessed one would make
+the forecast confidently wrong. The director's read is a model's and is shown beside the
+numbers it is about, so it can be checked against them.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+from app.core.logger import get_logger
+from app.services.departments.charters import Charter
+from app.services.departments.watchers import lead_facts, quiet_leads
+
+log = get_logger(__name__)
+
+WEEKLY_REVIEW = "SALES_WEEKLY_REVIEW"
+#: The local hour the week opens. A report that lands at midnight is one the founder mutes.
+OPENS_AT_HOUR = 8
+#: And the hour after which a review that is due waits for the next morning.
+CLOSES_AT_HOUR = 20
+#: Fewer leads than this through a stage, and a rate worked out from them is noise.
+MIN_HISTORY = 5
+FUNNEL = ("researched", "qualified", "contacted", "replied", "meeting", "proposal")
+_SENT = ("approved", "executed", "sent")
+_WON, _GONE = ("won", "converted"), ("lost", "disqualified")
+
+
+def _when(value) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00")) if value else None
+    except ValueError:
+        return None
+    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _zone(name: str | None):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name) if name else timezone.utc
+    except Exception:
+        return timezone.utc
+
+
+# ── when ────────────────────────────────────────────────────────────────────
+
+def week_opens(now: datetime, zone: str | None = None) -> datetime:
+    """Monday 08:00 in the company's own time, for the week `now` falls in."""
+    local = now.astimezone(_zone(zone))
+    monday = (local - timedelta(days=local.weekday())).replace(
+        hour=OPENS_AT_HOUR, minute=0, second=0, microsecond=0)
+    if local < monday:                       # Monday before eight still belongs to last week
+        monday -= timedelta(days=7)
+    return monday.astimezone(timezone.utc)
+
+
+def weekly_due(last: dict | None, now: datetime, zone: str | None = None,
+               answer: dict | None = None) -> tuple[bool, str]:
+    """Has this department looked at itself since the week opened?
+
+    Only in the founder's day. Without that, the first review ever ran the minute it was
+    deployed - half past two at night - and again at eight when the new week opened: two
+    reports in six hours, one of them to a sleeping phone. An answer from Alex is the
+    exception: someone is awake and has just said something, and acting on it at once is
+    the point.
+    """
+    last_at = _when((last or {}).get("created_at"))
+    answered_at = _when((answer or {}).get("recheck_after"))
+    if last_at and answered_at and answered_at > last_at:
+        return True, "Alex answered what they raised"
+    if last_at and last_at >= week_opens(now, zone):
+        return False, "already reviewed this week"
+    if not OPENS_AT_HOUR <= now.astimezone(_zone(zone)).hour < CLOSES_AT_HOUR:
+        return False, "waiting for the founder's morning"
+    return True, "a new week" if last_at else "first weekly review"
+
+
+# ── what the analyst counts ─────────────────────────────────────────────────
+
+def week_numbers(leads: list[dict], approvals: list[dict], now: datetime,
+                 after_days: float, *, days: int = 7) -> dict:
+    """The pipeline's week, counted off the rows. Pure - no model, no estimate."""
+    from app.repositories.lead_repository import STAGE_ORDER
+
+    since = now - timedelta(days=days)
+
+    def trail(lead):
+        return [e for e in (lead.get("pipeline") or []) if isinstance(e, dict)]
+
+    def this_week(entry):
+        at = _when(entry.get("at"))
+        return bool(at and at >= since)
+
+    open_leads = [l for l in leads if (l.get("status") or "new") not in _WON + _GONE
+                  and not l.get("do_not_contact")]
+    at_stage = {s: 0 for s in FUNNEL}
+    for l in open_leads:
+        stage = l.get("status") or "new"
+        stage = "researched" if stage == "new" else stage
+        if stage in at_stage:
+            at_stage[stage] += 1
+
+    # Reached, from each lead's own trail - a lead that replied was also contacted, and one
+    # that ended somewhere still got as far as it got.
+    reached = {s: 0 for s in FUNNEL}
+    for l in leads:
+        seen = {e.get("stage") for e in trail(l)}
+        status = l.get("status") or "new"
+        here = FUNNEL.index(status) if status in FUNNEL else -1
+        for i, s in enumerate(FUNNEL):
+            if s in seen or here >= i:
+                reached[s] += 1
+
+    sent_to: dict[str, list[dict]] = {}
+    for a in sorted(approvals or [], key=lambda a: str(a.get("created_at") or "")):
+        lead_id = str((a.get("payload") or {}).get("lead_id") or "")
+        if a.get("type") == "outreach_email" and a.get("status") in _SENT and lead_id:
+            sent_to.setdefault(lead_id, []).append(a)
+
+    week = {"new": 0, "moved_forward": 0, "replied": 0, "meetings": 0, "won": 0, "lost": 0}
+    answered = []
+    for l in leads:
+        steps = trail(l)
+        captured = _when(l.get("captured_at"))
+        if captured and captured >= since:
+            week["new"] += 1
+        stages = {e.get("stage") for e in steps if this_week(e)}
+        # Forward: a step this week that ranks above everything before it. Arriving in the
+        # pipeline is "new", not a move.
+        forward, best = False, 0
+        for e in steps:
+            rank = STAGE_ORDER.get(e.get("stage"))
+            if rank is None:
+                continue
+            if this_week(e) and rank > best:
+                forward = True
+            best = max(best, rank)
+        week["moved_forward"] += forward
+        week["meetings"] += "meeting" in stages
+        week["won"] += bool(stages & set(_WON))
+        week["lost"] += bool(stages & set(_GONE))
+        if "replied" in stages:
+            week["replied"] += 1
+            last = (sent_to.get(str(l.get("id"))) or [None])[-1]
+            answered.append({"company": l.get("company_name") or l.get("target_domain") or "",
+                             "to": ((last or {}).get("payload") or {}).get("subject") or ""})
+
+    emails = {"sent": 0, "turned_down": 0, "waiting": 0}
+    for a in approvals or []:
+        if a.get("type") != "outreach_email":
+            continue
+        made = _when(a.get("created_at"))
+        if not made or made < since:
+            continue
+        status = a.get("status")
+        key = ("sent" if status in _SENT else "turned_down" if status == "rejected"
+               else "waiting" if status == "pending" else None)
+        if key:
+            emails[key] += 1
+
+    stalled = quiet_leads(leads, now, after_days)
+    reply_rate = (reached["replied"] / reached["contacted"]
+                  if reached["contacted"] >= MIN_HISTORY else None)
+    meeting_rate = (reached["meeting"] / reached["replied"]
+                    if reached["replied"] >= MIN_HISTORY else None)
+    replies = at_stage["contacted"] * reply_rate if reply_rate is not None else None
+    if meeting_rate is None:
+        meetings = None
+    else:
+        # Leads who already replied, plus the replies still expected from those contacted.
+        meetings = (at_stage["replied"] + (replies or 0)) * meeting_rate
+    return {
+        "open": len(open_leads), "at_stage": at_stage, "this_week": week,
+        "answered": answered[:8], "emails": emails,
+        "now": {"stalled": len(stalled), "stalled_names": [s["company"] for s in stalled[:5]],
+                "no_address": sum(1 for l in open_leads if not l.get("email")),
+                "never_written_to": at_stage["researched"] + at_stage["qualified"],
+                "waiting_for_founder": sum(1 for a in approvals or []
+                                           if a.get("status") == "pending")},
+        "forecast": {"contacted_ever": reached["contacted"], "replied_ever": reached["replied"],
+                     "meetings_ever": reached["meeting"], "reply_rate": reply_rate,
+                     "meeting_rate": meeting_rate, "expected_replies": replies,
+                     "expected_meetings": meetings},
+    }
+
+
+def _n(count: float, one: str, many: str | None = None) -> str:
+    return f"{count:g} {one if count == 1 else (many or one + 's')}"
+
+
+def numbers_lines(n: dict, after_days: float) -> list[str]:
+    """The counted week, as lines a person reads."""
+    w, e, now, f = n["this_week"], n["emails"], n["now"], n["forecast"]
+    stages = ", ".join(f"{c} {s}" for s, c in n["at_stage"].items() if c)
+    lines = [
+        f"Pipeline: {_n(n['open'], 'open lead')}" + (f" - {stages}" if stages else ""),
+        f"This week: {w['new']} new, {w['moved_forward']} moved forward, {w['replied']} "
+        f"replied, {_n(w['meetings'], 'meeting')} booked, {w['won']} won, {w['lost']} lost",
+        f"Emails this week: {e['sent']} sent after your yes, {e['turned_down']} turned down, "
+        f"{e['waiting']} waiting for you",
+        f"Right now: {now['stalled']} quiet for {after_days:g}+ days"
+        + (f" ({', '.join(x for x in now['stalled_names'] if x)})" if now["stalled_names"] else "")
+        + f", {now['no_address']} with no address, {now['waiting_for_founder']} waiting "
+          "for your yes",
+    ]
+    if n["answered"]:
+        lines.append("Answered this week: " + "; ".join(
+            a["company"] + (f' (to "{a["to"]}")' if a["to"] else "") for a in n["answered"]))
+    if f["reply_rate"] is None:
+        lines.append(f"Forecast: too little history to forecast from - "
+                     f"{_n(f['contacted_ever'], 'lead')} contacted so far, and a rate off "
+                     f"fewer than {MIN_HISTORY} is noise.")
+    else:
+        said = (f"Forecast: about {f['expected_replies']:.1f} more replies from the leads "
+                f"now contacted ({f['replied_ever']} of {f['contacted_ever']} contacted have "
+                "replied so far)")
+        if f["expected_meetings"] is not None:
+            said += (f", and about {f['expected_meetings']:.1f} meetings "
+                     f"({f['meetings_ever']} of {f['replied_ever']} who replied went on to one)")
+        lines.append(said + ". In leads, not money - no deal size is on file.")
+    return lines
+
+
+# ── what code allows of the director's weekly decision ──────────────────────
+
+def validated_weekly(raw: dict, limit_left: int) -> dict:
+    """The director's weekly call, held to the limit. Never raises."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = {"read": " ".join(str(raw.get("read") or "").split())[:900],
+           "question": " ".join(str(raw.get("question_for_alex") or "").split())[:600],
+           "prospect": None, "limit_reached": False, "needs_buyer": False}
+    wanted = raw.get("prospect") if isinstance(raw.get("prospect"), dict) else None
+    segment = " ".join(str((wanted or {}).get("segment") or "").split())[:140]
+    if not wanted or not segment:
+        return out
+    # A search needs to know what the buyers ARE. Measured: the company's site says its
+    # audience is "businesses that want AI employees", the director searched for exactly
+    # that, and every company found was a competitor selling the same thing. Told the
+    # principle in the prompt, it searched for it anyway, 3/3; asked to say what the line
+    # on file does, as a named choice, it says so - and code holds the search until
+    # someone has said who the buyers are.
+    who = raw.get("who_we_sell_to") if isinstance(raw.get("who_we_sell_to"), dict) else {}
+    says = str(who.get("says") or "").strip().lower()
+    if says != "what_they_are":
+        on_file = " ".join(str(who.get("on_file") or "").split())[:240]
+        out["question"] = out["question"] or (
+            "Who do we go after? "
+            + (f"All that is on file is: \"{on_file}\" - that describes buyers by wanting "
+               "what we sell, and a search for it finds the companies selling the same "
+               "thing. " if on_file else "Nothing on file says who buys from us. ")
+            + "Which businesses, by what they are - their business, their size, the "
+              "situation they are in?")
+        out["needs_buyer"] = True
+        return out
+    if limit_left <= 0:
+        out["limit_reached"] = True
+        return out
+    try:
+        how_many = int(wanted.get("how_many"))
+    except (TypeError, ValueError):
+        how_many = limit_left
+    out["prospect"] = {"segment": segment, "how_many": max(1, min(how_many, limit_left)),
+                       "why": " ".join(str(wanted.get("why") or "").split())[:300]}
+    return out
+
+
+# ── the review ──────────────────────────────────────────────────────────────
+
+class WeeklyReview:
+
+    def __init__(self, loop):
+        self.loop = loop                     # the department loop: its team, its play
+
+    def due(self, store, company: dict, dept: dict, now: datetime):
+        last = store.latest(company["id"], dept["name"], WEEKLY_REVIEW)
+        try:
+            answer = store.answered(company["id"], dept["name"], WEEKLY_REVIEW)
+        except Exception as e:
+            log.debug(f"[{dept['name']}] weekly: Alex's answers unavailable: {e}")
+            answer = None
+        ok, why = weekly_due(last, now, company.get("timezone"), answer)
+        return ok, why, answer
+
+    def run(self, company: dict, dept: dict, charter: Charter, guardrails: dict,
+            now: datetime, why: str, answer: dict | None = None) -> str:
+        from app.repositories.department_signal_repository import DepartmentSignalRepository
+        from app.repositories.lead_repository import LeadRepository
+
+        company_id = company["id"]
+        director = self.loop._director(dept, charter)
+        if not director:
+            log.warning(f"[{dept['name']}] weekly: no director to run it")
+            return "no_director"
+        caps = {**{"max_new_prospects_per_week": 15, "max_leads_per_recovery": 10},
+                **(guardrails.get("department_autonomy") or {})}
+        after_days = float(guardrails.get("sales_stale_after_days") or 5)
+        opens = week_opens(now, company.get("timezone"))
+
+        leads = LeadRepository().list_for_company(company_id, limit=2000)
+        numbers = week_numbers(leads, self._approvals(company_id, dept), now, after_days)
+        found_this_week = sum(
+            1 for l in leads if str(l.get("source_detail") or "").startswith("lead list:")
+            and (_when(l.get("captured_at")) or now - timedelta(days=3650)) >= opens)
+        limit_left = int(caps["max_new_prospects_per_week"]) - found_this_week
+
+        store = DepartmentSignalRepository()
+        try:
+            from app.services.departments.loop import measure, results_line
+            recent = [results_line(r) for r in
+                      measure(company_id, store.recent_work(company_id, department=dept["name"]))]
+        except Exception as e:
+            log.warning(f"[{dept['name']}] weekly: earlier results unavailable: {e}")
+            recent = []
+        log.info(f"[{dept['name']}] weekly review - {why}")
+        raw = self._decide(company, dept, charter, director, numbers, recent, limit_left, answer)
+        decision = validated_weekly(raw, limit_left)
+
+        # Recorded before any work starts: a run that is cut short must not be a run that
+        # happens again on the next tick, finding another fifteen companies.
+        row = store.record({
+            "company_id": company_id, "department": dept["name"], "kind": WEEKLY_REVIEW,
+            "subject_ids": [], "acted_on": [],
+            "payload": {"numbers": numbers, "raw_decision": raw, "woke_because": why,
+                        "director": director.get("name")},
+            "decision": "existing" if decision["prospect"] else "ignore",
+            "reason": decision["read"] or None,
+            "recheck_after": (opens + timedelta(days=7)).isoformat()})
+        if decision["question"]:
+            try:
+                store.record({
+                    "company_id": company_id, "department": dept["name"],
+                    "kind": WEEKLY_REVIEW, "subject_ids": [], "acted_on": [],
+                    "payload": {"beside": True}, "decision": "escalate",
+                    "reason": decision["question"],
+                    "recheck_after": (opens + timedelta(days=7)).isoformat()})
+            except Exception as e:
+                log.warning(f"[{dept['name']}] weekly: question for Alex not recorded: {e}")
+
+        prospecting = None
+        if decision["prospect"] and row:
+            try:
+                prospecting = self._prospect(company, dept, charter, director,
+                                             decision["prospect"], caps, now)
+            except Exception as e:
+                log.error(f"[{dept['name']}] weekly: prospecting failed: {e}")
+                prospecting = {"segment": decision["prospect"]["segment"],
+                               "error": f"The search broke before it finished: {str(e)[:160]}"}
+            play = prospecting.get("play") or {}
+            store.amend(row["id"], company_id, {
+                "acted_on": prospecting.get("approached") or [],
+                "payload": {"numbers": numbers, "raw_decision": raw, "woke_because": why,
+                            "director": director.get("name"),
+                            "found": prospecting.get("found") or [],
+                            "prospecting": {k: prospecting.get(k) for k in (
+                                "segment", "asked", "listed", "new", "already_known", "error")}},
+                "outcome": play.get("status") or ("failed" if prospecting.get("error") else "done"),
+                "outcome_note": (play.get("why") or prospecting.get("error") or "")[:1000] or None})
+
+        self._report(company, dept, charter, director, numbers, decision, prospecting,
+                     after_days, opens)
+        return "weekly"
+
+    # ── the pieces ───────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _approvals(company_id: str, dept: dict) -> list[dict]:
+        """What Sales has put in front of the founder: its emails, replies and offers."""
+        from app.db.client import supabase
+
+        rows = (supabase.table("approvals")
+                .select("type,status,payload,department_id,created_at,reviewed_at,title")
+                .eq("company_id", company_id)
+                .in_("type", ["outreach_email", "inbound_reply", "scheduling_offer"])
+                .order("created_at", desc=True).limit(500).execute().data or [])
+        return [r for r in rows if r.get("type") == "outreach_email"
+                or str(r.get("department_id") or "") == str(dept["id"])]
+
+    def _decide(self, company: dict, dept: dict, charter: Charter, director: dict,
+                numbers: dict, recent: list[str], limit_left: int,
+                answer: dict | None) -> dict:
+        name = director.get("name") or "the director"
+        role = (director.get("role") or charter.director_role).replace("_", " ")
+        system = (
+            f"You are {name}, {role} at {company.get('name') or 'the company'}.\n\n"
+            f"{charter.text()}\n\n"
+            "It is the start of the week. Nobody asked for this: looking at your whole "
+            "department once a week is yours to do, because some problems trip no alarm - a "
+            "week where nothing stalled and nothing entered the pipeline either. Below are "
+            "your pipeline's numbers (counted from the rows - they are facts), what your "
+            "earlier moves led to, and what the company says about itself.\n"
+            "Decide two things.\n"
+            "1. Your read: in two to four plain sentences, what moved, what is stuck, and "
+            "what Sales does about it this week. Say only what the numbers below show.\n"
+            "2. Whether the pipeline needs new prospects this week. It does when too few "
+            "open leads are left to work or too few are coming in; it does not when the team "
+            "already has leads nobody has written to yet. If it does, say what kind of "
+            "company to look for and how many - taken only from what the company says about "
+            "who it sells to, or from what Alex has told you. A segment a search can use "
+            "says what the BUYER is: their business, their size, the situation they are in. "
+            "\"Businesses that want what we sell\" does not say who they are - it describes "
+            "them by our product, and a search for it finds the companies that sell the "
+            "same thing, which are our competitors. If that is all that is written about "
+            "who buys, or nothing is, you do not know who to go after: leave prospect null "
+            "and ask Alex which businesses, by what they are. Do not narrow it down "
+            "yourself - that is the company's decision, not a guess to search with.\n"
+            "Before deciding, write down what you are going on: in who_we_sell_to, quote "
+            "what is written below about who buys - the company's own words, or what Alex "
+            "told you - and say what that quote does: \"what_they_are\" (it says what kind "
+            "of business they are), \"only_that_they_want_what_we_sell\" (it describes them "
+            "only by wanting our product), or \"nothing\" (nothing is written).\n"
+            f"At most {max(limit_left, 0)} new companies may be found this week. Everything "
+            "your team writes to them waits for the founder's approval.\n"
+            'Return ONLY JSON: {"read": "...", "who_we_sell_to": {"on_file": "...", '
+            '"says": "what_they_are|only_that_they_want_what_we_sell|nothing"}, '
+            '"prospect": {"segment": "...", "how_many": 10, "why": "..."}, '
+            '"question_for_alex": ""} - prospect is null when none are needed.'
+        )
+        context = {"numbers": numbers, "what_your_earlier_moves_led_to": recent,
+                   "what_the_company_says_about_itself": {
+                       "description": str(company.get("description") or "")[:1500],
+                       "industry": company.get("industry"),
+                       "from_its_site": str(company.get("knowledge") or "")[:2500]}}
+        # Everything Alex has answered for this department, not only the latest: "who do we
+        # go after" is asked once, and the answer has to be there every Monday after.
+        try:
+            from app.repositories.department_signal_repository import DepartmentSignalRepository
+            told = DepartmentSignalRepository().answers(company["id"], dept["name"])
+        except Exception as e:
+            log.debug(f"[{dept['name']}] weekly: Alex's earlier answers unavailable: {e}")
+            told = [answer] if answer else []
+        if told:
+            context["what_alex_has_told_you"] = [
+                {"you_asked": a.get("reason"), "alex_said": a.get("outcome_note"),
+                 "on": str(a.get("created_at") or "")[:10]} for a in told]
+        try:
+            from app.services.outreach.public_contacts import _ask
+            return _ask(system, json.dumps(context, ensure_ascii=False, default=str)[:30000])
+        except Exception as e:
+            log.warning(f"[{dept['name']}] weekly decision call failed: {e}")
+            return {}
+
+    def _prospect(self, company: dict, dept: dict, charter: Charter, director: dict,
+                  wanted: dict, caps: dict, now: datetime) -> dict:
+        """Find them, choose among them, find who to write to, draft the first email."""
+        from app.agents.registry import agent_for
+        from app.repositories.agent_repository import AgentRepository
+        from app.repositories.lead_repository import LeadRepository
+
+        company_id = company["id"]
+        team = {n.get("role"): n for n in AgentRepository().get_by_department(dept["id"]) or []}
+        node = team.get(charter.research_role)
+        out = {"segment": wanted["segment"], "asked": wanted["how_many"],
+               "researcher": (node or {}).get("name")}
+        if not node:
+            return {**out, "error": f"Nobody in {dept['name']} researches prospects "
+                                    f"({charter.research_role})."}
+        agent = agent_for(company_id, {k: v for k, v in node.items() if k != "department"})
+        agent._restricted = True
+        agent._drafts_allowed = True
+        agent._human_departments = [str(dept["id"])]
+
+        repo = LeadRepository()
+        known = {str(l["id"]) for l in repo.list_for_company(company_id, limit=2000)}
+        result, _ = agent._build_lead_list({"segment": wanted["segment"],
+                                            "count": wanted["how_many"]})
+        new = [l for l in repo.list_for_company(company_id, limit=2000)
+               if str(l["id"]) not in known][:wanted["how_many"]]
+        out.update(listed=result.get("lead_count") or 0, new=len(new),
+                   already_known=result.get("already_known") or 0,
+                   error=None if result.get("success") else result.get("error"))
+        if not new:
+            return out
+
+        facts = [lead_facts(l, now) for l in new]
+        chosen, left = self._choose(company, charter, director, facts,
+                                    int(caps["max_leads_per_recovery"]))
+        by_id = {f["id"]: f for f in facts}
+        out["left"] = [{"company": by_id[w["id"]]["company"], "why": w["why"]} for w in left]
+        if not chosen:
+            return {**out, "approached": [], "found": []}
+
+        # Who to write to, per company - the tool, called, not asked for.
+        general: list[str] = []
+        for lead_id in chosen:
+            try:
+                looked, _ = agent._find_contacts({"company": by_id[lead_id]["company"],
+                                                  "limit": 1})
+            except Exception as e:
+                log.warning(f"[{dept['name']}] weekly: contact lookup failed for "
+                            f"{by_id[lead_id]['company']}: {e}")
+                continue
+            if self._use_general_inbox(repo, company_id, lead_id, by_id[lead_id], looked):
+                general.append(by_id[lead_id]["company"])
+        out["general_inbox"] = general
+        fresh = {str(l["id"]): lead_facts(l, now)
+                 for l in repo.list_for_company(company_id, limit=2000)
+                 if str(l["id"]) in set(chosen)}
+        found = [fresh.get(i) or by_id[i] for i in chosen]
+        play = self.loop._play(
+            company, dept, charter, found, chosen,
+            f"{director.get('name')}, your director, chose these new prospects to approach: "
+            f"{wanted['why'] or 'the pipeline needs new companies to work'}",
+            self.loop.FIRST_EMAIL, email="first email")
+        return {**out, "approached": chosen, "found": found, "play": play}
+
+    @staticmethod
+    def _use_general_inbox(repo, company_id: str, lead_id: str, facts: dict,
+                           looked: dict) -> bool:
+        """No person's address is published - write to the inbox their own site prints.
+
+        Without a contact database, a company's pages usually name people and print one
+        shared address. That address was read on their own site, on their own domain, so
+        it is a real way to reach them and not a guess - but it is not a person's, and
+        the lead says so, so whoever approves the email knows where it is going.
+        """
+        from app.repositories.lead_repository import _domain_of
+        from app.services.outreach.prospect_enrichment_service import usable_email
+
+        lead = next((l for l in repo.list_for_company(company_id, limit=2000)
+                     if str(l["id"]) == str(lead_id)), None)
+        if not lead or lead.get("email") or not facts.get("domain"):
+            return False
+        for row in (looked or {}).get("company_addresses") or []:
+            address = str(row[1] if isinstance(row, (list, tuple)) and len(row) > 1 else "").strip()
+            source = str(row[2] if isinstance(row, (list, tuple)) and len(row) > 2 else "")
+            # Their own domain only: a page can print a partner's or an agency's address.
+            if usable_email(address) and _domain_of(address) == _domain_of(facts["domain"]):
+                note = (f"Address is the company's general inbox, printed on their own site"
+                        + (f" ({source})" if source else "") + " - not a named person's.")
+                repo.update(lead_id, company_id, {
+                    "email": address, "email_verified": None,
+                    "notes": (str(lead.get("notes") or "") + "\n" + note).strip()[-1500:]})
+                return True
+        return False
+
+    def _choose(self, company: dict, charter: Charter, director: dict, facts: list[dict],
+                max_leads: int) -> tuple[list[str], list[dict]]:
+        """Which of the companies found are worth a first email now - the director's call."""
+        from app.services.departments.loop import normalize_triage
+
+        name = director.get("name") or "the director"
+        system = (
+            f"You are {name}, running Sales at {company.get('name') or 'the company'}.\n\n"
+            f"{charter.text()}\n\n"
+            "Your researcher found these companies for the kind you asked for. Choose which "
+            "ones Sales writes to now. For EACH: act - worth a first email now; or wait - not "
+            f"now, and why. At most {max_leads} may be approached. Judge only from what is "
+            "written about each one and what the company says about itself; a company whose "
+            "fit the facts do not show is a wait, and so is one that sells what we sell - "
+            "that is a competitor, not a customer.\n"
+            'Return ONLY JSON: {"leads": [{"id": "...", "action": "act|wait", "why": "..."}]}'
+        )
+        context = {"companies_found": [{"id": f["id"], "company": f["company"],
+                                        "site": f["domain"], "why_it_fits": f["notes"]}
+                                       for f in facts],
+                   "what_the_company_says_about_itself":
+                       str(company.get("description") or "")[:1500]}
+        try:
+            from app.services.outreach.public_contacts import _ask
+            raw = _ask(system, json.dumps(context, ensure_ascii=False, default=str)[:20000])
+        except Exception as e:
+            log.warning(f"weekly: choice call failed: {e}")
+            raw = {}
+        triage = normalize_triage(raw, [f["id"] for f in facts])
+        return triage["lead_ids"][:max(1, max_leads)], triage["wait"]
+
+    @staticmethod
+    def _report(company: dict, dept: dict, charter: Charter, director: dict, numbers: dict,
+                decision: dict, prospecting: dict | None, after_days: float,
+                opens: datetime) -> None:
+        """One message, in the department's standing weekly thread."""
+        from app.repositories.agent_repository import AgentRepository
+        from app.services.social.digest_delivery import deliver, titled
+
+        team = {n.get("role"): n for n in AgentRepository().get_by_department(dept["id"]) or []}
+        analyst = (team.get(charter.analyst_role) or {}).get("name")
+        who = director.get("name") or f"{dept['name']} director"
+        lines = [f"*{dept['name']} - week of {opens:%d %b}*",
+                 (f"Counted by {analyst} from the pipeline" if analyst
+                  else "Counted from the pipeline") + " - rows, not estimates:"]
+        lines += [f"- {l}" for l in numbers_lines(numbers, after_days)]
+        if decision["read"]:
+            lines += ["", f"*{who}'s read:* {decision['read']}"]
+
+        p = prospecting
+        if p:
+            finder = p.get("researcher") or "The team"
+            lines += ["", f"*New prospects* - {finder} looked for: {p['segment']}"]
+            if p.get("error") and not p.get("new"):
+                lines.append(f"- Nothing reached the pipeline: {p['error']}")
+            else:
+                lines.append(f"- {p.get('listed', 0)} found in what was actually read; "
+                             f"{p.get('new', 0)} new to the pipeline, "
+                             f"{p.get('already_known', 0)} already there")
+            play = p.get("play") or {}
+            if p.get("approached"):
+                names = [f["company"] for f in p.get("found") or []]
+                lines.append(f"- {who} chose {len(names)} to approach: {', '.join(names)}")
+            if play.get("approvals"):
+                lines += ["", "*First emails waiting for your yes* - nothing goes out until "
+                              "you approve:"]
+                lines += [f"- {a.get('title')}" for a in play["approvals"][:12]]
+            if play.get("to_check"):
+                lines += ["", "*Check before you approve* - these say something about our "
+                              "product that nothing on file supports:"]
+                lines += [f"- {name}: " + "; ".join(f'"{w}"' for w in what)
+                          for name, what in play["to_check"]]
+            if p.get("general_inbox"):
+                lines += ["", "*Going to a general inbox* - their site prints no person's "
+                              "address, so these go to the shared one it does print: "
+                              + ", ".join(p["general_inbox"])]
+            if play.get("missing"):
+                lines += ["", "*No first email prepared for:* " + ", ".join(play["missing"])
+                          + " - no address was found for them, or the draft was not queued."]
+            if p.get("left"):
+                lines += ["", "*Left for now:*"]
+                lines += [f"- {w['company']}: {w['why']}" for w in p["left"][:10] if w.get("why")]
+        elif decision["limit_reached"]:
+            lines += ["", "*New prospects:* this week's limit on new companies is already "
+                          "used, so none were looked for."]
+        elif not decision["question"]:
+            lines += ["", f"*New prospects:* {who} decided the pipeline does not need new "
+                          "companies this week."]
+        if decision["question"]:
+            lines += ["", f"*Taken to Alex:* {decision['question']}"]
+
+        short = "\n".join(lines)
+        output = ((prospecting or {}).get("play") or {}).get("output") or ""
+        deliver(company["id"], company, short, header="",
+                subject=titled(company, f"{dept['name']} - weekly report"),
+                kind="department_report", subject_id=str(dept["id"]),
+                chat_title=f"{dept['name']} - weekly", broadcast=False,
+                chat_body=short + (f"\n\n{output}" if output else ""))

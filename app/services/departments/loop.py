@@ -232,6 +232,7 @@ def results_of(row: dict, leads_now: dict[str, dict], approvals: list[dict]) -> 
         leads.append({"company": before.get("company") or lead_id, "follow_up": follow_up,
                       "stage_then": stage_then, "stage_now": stage_now})
     return {"signal_id": row.get("id"), "department": row.get("department"),
+            "kind": row.get("kind"),
             "decided_on": str(row.get("created_at") or "")[:10],
             "initiative_id": row.get("initiative_id"), "counts": counts, "leads": leads}
 
@@ -240,6 +241,11 @@ def measure(company_id: str, rows: list[dict]) -> list[dict]:
     """results_of for each decision, reading the leads and approvals they touched."""
     from app.db.client import supabase
 
+    # Only work that ends in an email per lead is measured this way: follow-ups and first
+    # emails. A call prep or a proposal draft is work too, but "was its email approved"
+    # is not a question it has an answer to.
+    rows = [r for r in rows if not r.get("kind") or r["kind"] == STALE_PIPELINE
+            or str(r["kind"]).endswith("WEEKLY_REVIEW")]
     ids = sorted({i for r in rows for i in (r.get("acted_on") or [])})
     if not ids:
         return []
@@ -259,8 +265,12 @@ def results_line(result: dict) -> str:
     said = [f"{c[k]} {k}" for k in ("approved", "rejected", "waiting for approval",
                                      "never queued") if c.get(k)]
     moved = [f"{c[k]} {k}" for k in ("moved forward", "replied", "closed") if c.get(k)]
-    return (f"{result['department']} followed up {c['acted_on']} stalled lead"
-            f"{'s' if c['acted_on'] != 1 else ''} on {result['decided_on']}: follow-ups "
+    many = "s" if c["acted_on"] != 1 else ""
+    # The weekly review's work is first emails to companies it found, not follow-ups.
+    did, emails = ((f"approached {c['acted_on']} new prospect{many}", "first emails")
+                   if str(result.get("kind") or "").endswith("WEEKLY_REVIEW")
+                   else (f"followed up {c['acted_on']} stalled lead{many}", "follow-ups"))
+    return (f"{result['department']} {did} on {result['decided_on']}: {emails} "
             + (", ".join(said) or "none")
             + "; in the pipeline since: " + (", ".join(moved) or "no lead has moved yet"))
 
@@ -378,7 +388,7 @@ class DepartmentLoop:
                 continue
             try:
                 company = company or CompanyRepository().get_by_id(company_id)
-                result = self._department(company, dept, charter, guardrails, now)
+                result = self._weekly_or_watch(company, dept, charter, guardrails, now)
             except SignalStoreMissing:
                 # Without a memory a director would be woken by the same leads every tick.
                 # Nothing runs until the table exists; said loudly, because the symptom
@@ -387,9 +397,29 @@ class DepartmentLoop:
                           "has not been run")
                 return {"no_memory": 1}
             out[result] = out.get(result, 0) + 1
+            # Meetings the department has booked: prepared before, followed through after.
+            try:
+                from app.services.departments.meetings import MeetingWork
+                for key, value in MeetingWork(self).run(company, dept, charter, now).items():
+                    out[key] = out.get(key, 0) + value
+            except Exception as e:
+                log.warning(f"[{dept.get('name')}] meeting work failed: {e}")
         return out
 
     # ── one department ───────────────────────────────────────────────────────
+
+    def _weekly_or_watch(self, company: dict, dept: dict, charter: Charter,
+                         guardrails: dict, now: datetime) -> str:
+        """The weekly review when the week has opened and it has not been done; otherwise
+        the watchers. One or the other per tick, so a tick stays one piece of work."""
+        from app.repositories.department_signal_repository import DepartmentSignalRepository
+        from app.services.departments.weekly import WeeklyReview
+
+        weekly = WeeklyReview(self)
+        due, why, answer = weekly.due(DepartmentSignalRepository(), company, dept, now)
+        if due:
+            return weekly.run(company, dept, charter, guardrails, now, why, answer)
+        return self._department(company, dept, charter, guardrails, now)
 
     def _department(self, company: dict, dept: dict, charter: Charter,
                     guardrails: dict, now: datetime) -> str:
@@ -651,19 +681,12 @@ class DepartmentLoop:
         writer drafts with that research in hand; and any lead still without a follow-up
         gets one more pass with only those leads in front of it.
         """
-        from app.repositories.agent_repository import AgentRepository
         from app.repositories.department_signal_repository import DepartmentSignalRepository
         from app.repositories.initiative_repository import InitiativeRepository
-        from app.services.company.initiative_runner import InitiativeRunner
 
         company_id = company["id"]
-        started = datetime.now(timezone.utc)
-        team = {n.get("role"): n for n in AgentRepository().get_by_department(dept["id"]) or []}
-        researcher, writer = team.get(charter.research_role), team.get(charter.outreach_role)
         by_id = {f["id"]: f for f in found}
         chosen = decision["acted_on"]
-        reachable = [i for i in chosen if by_id[i]["email"]]
-        no_address = [by_id[i]["company"] or i for i in chosen if not by_id[i]["email"]]
         why_now = (f"{director.get('name')}, your director, decided this needs doing: "
                    f"{decision['reason']}")
         alex = decision.get("alex_said")
@@ -671,6 +694,47 @@ class DepartmentLoop:
             why_now += (f"\n\nSales asked Alex: {alex['asked']}\nALEX DECIDED: {alex['answer']}\n"
                         "For " + ", ".join(by_id[i]["company"] or i for i in chosen if i in alex["about"])
                         + ", write within that decision - it is what the company has agreed to.")
+        play = self._play(company, dept, charter, found, chosen, why_now, self.FOLLOW_UP)
+        status, why = play["status"], play["why"]
+        InitiativeRepository().set_step_status(step["id"], company_id, status, why)
+        DepartmentSignalRepository().set_outcome(signal["id"], company_id, status,
+                                                 (why + "\n\n" if why else "")
+                                                 + play["output"][:1000])
+        self._tell(company, dept, director, decision, found, step, play["output"],
+                   play["failed"], play["approvals"], missing=play["missing"],
+                   makers=play["makers"], to_check=play["to_check"])
+        return status
+
+    #: What the writer is asked for. The leads, the research and how an email is queued are
+    #: the same for every play; what the email is for is not.
+    FOLLOW_UP = ("write a short follow-up that picks up where things stopped - from the "
+                 "pipeline notes and the research only; nothing they do not say, and nothing "
+                 "that goes against what the lead told us.")
+    FIRST_EMAIL = ("write a short first email - we have never written to them. Why you are "
+                   "writing to THEM, from the research only; the one thing we do that fits "
+                   "it, from what you have about us only; one small, clear ask. Nothing about "
+                   "them the research does not say.")
+
+    def _play(self, company: dict, dept: dict, charter: Charter, found: list[dict],
+              chosen: list[str], why_now: str, ask: str, *,
+              email: str = "follow-up") -> dict:
+        """Research each lead, write to each, and say honestly which got an email.
+
+        Returns {status, why, output, failed, approvals, missing, makers, to_check}. Shared by
+        every play that ends in an email per lead - following up a stalled one, approaching
+        a new one - so the order, the per-lead retry and the coverage check are one piece
+        of code and not a copy that drifts.
+        """
+        from app.repositories.agent_repository import AgentRepository
+        from app.services.company.initiative_runner import InitiativeRunner
+
+        company_id = company["id"]
+        started = datetime.now(timezone.utc)
+        team = {n.get("role"): n for n in AgentRepository().get_by_department(dept["id"]) or []}
+        researcher, writer = team.get(charter.research_role), team.get(charter.outreach_role)
+        by_id = {f["id"]: f for f in found}
+        reachable = [i for i in chosen if by_id[i]["email"]]
+        no_address = [by_id[i]["company"] or i for i in chosen if not by_id[i]["email"]]
         sender = self._sender(company)
 
         outputs, makers, failed = [], [], False
@@ -699,10 +763,8 @@ class DepartmentLoop:
                     f"{why_now}\n\nTHE LEADS, exactly as the pipeline has them:\n"
                     f"{brief_for(found, todo)}"
                     + (f"\n\nWHAT RESEARCH FOUND:\n{research}" if research else "")
-                    + f"\n\nThere are {len(todo)} lead(s) above. For EACH one, write a short "
-                    "follow-up that picks up where things stopped - from the pipeline notes "
-                    "and the research only; nothing they do not say, and nothing that goes "
-                    "against what the lead told us. It goes from the founder's own mailbox, "
+                    + f"\n\nThere are {len(todo)} lead(s) above. For EACH one, {ask} "
+                    "It goes from the founder's own mailbox, "
                     f"so it is signed {sender}. Mention no link, file, attachment or document "
                     "you do not actually have - offer to send it instead. Queue each with its "
                     "own "
@@ -732,7 +794,7 @@ class DepartmentLoop:
                     left = uncovered(reachable, approvals)
                     if left:
                         log.info(f"[{dept['name']}] {len(left)} lead(s) still without a "
-                                 "follow-up - one pass for each")
+                                 f"{email} - one pass for each")
                     batches = [[i] for i in left]
 
         output = "\n\n".join(outputs).strip()
@@ -751,7 +813,7 @@ class DepartmentLoop:
             status = "blocked"
             parts = []
             if missing:
-                parts.append(f"no follow-up is waiting for {len(missing)} of {len(reachable)}: "
+                parts.append(f"no {email} is waiting for {len(missing)} of {len(reachable)}: "
                              + ", ".join(by_id[m]["company"] or m for m in missing))
             if no_address:
                 parts.append("no email on file for " + ", ".join(no_address))
@@ -759,13 +821,10 @@ class DepartmentLoop:
             why = why[0].upper() + why[1:]
         else:
             status, why = "done", None
-        InitiativeRepository().set_step_status(step["id"], company_id, status, why)
-        DepartmentSignalRepository().set_outcome(signal["id"], company_id, status,
-                                                 (why + "\n\n" if why else "") + output[:1000])
-        self._tell(company, dept, director, decision, found, step, output, failed, approvals,
-                   missing=[by_id[m]["company"] or m for m in missing] + no_address,
-                   makers=makers, to_check=to_check)
-        return status
+        return {"status": status, "why": why, "output": output, "failed": failed,
+                "approvals": approvals, "makers": makers, "to_check": to_check,
+                "missing": [by_id[m]["company"] or m for m in missing] + no_address,
+                "queued": [i for i in reachable if i not in missing]}
 
     @staticmethod
     def _sender(company: dict) -> str:

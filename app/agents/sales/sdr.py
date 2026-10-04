@@ -363,6 +363,9 @@ class SalesDevelopmentRep(ContentBaseAgent):
             f"(target ~{count} leads){self._opt_list('prioritise signals', signals)}.\n"
             "STRICT: only companies actually present in the evidence. Skip any you can't "
             "ground. Do NOT fabricate contact names or emails - give the likely buyer ROLE.\n"
+            "A LEAD IS A COMPANY THAT COULD BUY FROM US. A company that sells what we sell "
+            "is a competitor, not a lead - leave it out, however well it matches the words "
+            "of the segment. why_fit says why they would buy, from the evidence.\n"
             "Frame entry_angle as a discovery question. Do not promise integrations or "
             "capabilities of our product that the supplied context does not establish.\n"
             "Include the company's own website domain where the evidence shows it - it is "
@@ -712,7 +715,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         if not data.get("summary"):
             return self._empty_llm("research_prospect")
 
-        self._primary_deliverable = (
+        piece = self._add_deliverable(
             f"# Account research - {company}\n\n{data.get('summary')}\n\n"
             "## Recent news\n" + "\n".join(f"- {n}" for n in data.get("recent_news") or []) +
             "\n\n## Likely pains\n" + "\n".join(f"- {p}" for p in data.get("likely_pains") or []) +
@@ -721,7 +724,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         )
         self._auto_save(f"Prospect research '{company}': {(data.get('summary') or '')[:120]}")
         return (
-            {"success": True, "company": company, "content": self._primary_deliverable,
+            {"success": True, "company": company, "content": piece,
              "instruction": "Show this full account research to the user."},
             {"type": "prospect_researched", "company": company, "agent": self.ROLE},
         )

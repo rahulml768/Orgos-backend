@@ -52,23 +52,29 @@ def quiet_leads(rows: list[dict], now: datetime, after_days: float) -> list[dict
         days = (now - last).total_seconds() / 86400
         if days < after_days:
             continue
-        trail = lead.get("pipeline") if isinstance(lead.get("pipeline"), list) else []
-        out.append({
-            "id": str(lead["id"]),
-            "company": lead.get("company_name") or "",
-            "domain": lead.get("target_domain") or "",
-            "status": lead.get("status") or "new",
-            "days_quiet": int(days),
-            "contact": lead.get("name") or "",
-            "contact_title": lead.get("contact_title") or "",
-            "email": lead.get("email") or "",
-            "email_verified": lead.get("email_verified"),
-            "source": lead.get("source") or "",
-            "last_stage_by": (trail[-1].get("by") if trail and isinstance(trail[-1], dict) else ""),
-            "notes": (lead.get("notes") or lead.get("message") or "")[:240],
-        })
+        out.append(lead_facts(lead, now))
     out.sort(key=lambda f: -f["days_quiet"])
     return out
+
+
+def lead_facts(lead: dict, now: datetime) -> dict:
+    """One lead as the team is handed it - the same shape whether it stalled or is new."""
+    last = last_activity(lead)
+    trail = lead.get("pipeline") if isinstance(lead.get("pipeline"), list) else []
+    return {
+        "id": str(lead["id"]),
+        "company": lead.get("company_name") or "",
+        "domain": lead.get("target_domain") or "",
+        "status": lead.get("status") or "new",
+        "days_quiet": int((now - last).total_seconds() / 86400) if last else 0,
+        "contact": lead.get("name") or "",
+        "contact_title": lead.get("contact_title") or "",
+        "email": lead.get("email") or "",
+        "email_verified": lead.get("email_verified"),
+        "source": lead.get("source") or "",
+        "last_stage_by": (trail[-1].get("by") if trail and isinstance(trail[-1], dict) else ""),
+        "notes": (lead.get("notes") or lead.get("message") or "")[:240],
+    }
 
 
 def stale_pipeline(company_id: str, now: datetime, after_days: float) -> list[dict]:

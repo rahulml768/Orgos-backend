@@ -95,6 +95,17 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
         pieces = self.__dict__.get("_deliverables") or []
         return "\n\n---\n\n".join(p for p in pieces if p)
 
+    def _add_deliverable(self, text: str) -> str:
+        """Add a piece to what this run shows, and hand back THAT piece.
+
+        Reading `_primary_deliverable` gives every piece so far. A tool that set its piece
+        and then returned the property handed its caller the earlier calls' output too:
+        asked to research a second company, it returned the first company's research under
+        the second one's name - and a writer would have read it as that company's.
+        """
+        self._primary_deliverable = text
+        return (text or "").strip()
+
     @_primary_deliverable.setter
     def _primary_deliverable(self, value: str) -> None:
         """Adds a piece; a new version of a piece already here (same first line - its

@@ -228,10 +228,13 @@ class FakeStore:
     def __init__(self, last=None, wakes=0, new=0, missing=False):
         self.last, self.wakes, self.new, self.missing, self.recorded = last, wakes, new, missing, []
 
-    def latest(self, *a):
+    def latest(self, company_id, department, kind):
         if self.missing:
             from app.repositories.department_signal_repository import SignalStoreMissing
             raise SignalStoreMissing("run migration 124")
+        if kind.endswith("WEEKLY_REVIEW"):
+            # Reviewed this week already, so these tests are about the watchers.
+            return getattr(self, "weekly", {"created_at": NOW.isoformat()})
         return self.last
 
     def count_since(self, company_id, dept, since, decision=None):
@@ -267,6 +270,8 @@ def wired(monkeypatch):
     monkeypatch.setattr(loop_mod, "stale_pipeline", lambda cid, now, days: state["found"])
     monkeypatch.setattr(loop_mod, "waiting_on_founder", lambda cid: state.get("waiting", set()))
     monkeypatch.setattr(loop_mod, "last_follow_ups", lambda cid, ids: state.get("follow_ups", {}))
+    from app.services.departments import meetings
+    monkeypatch.setattr(meetings.MeetingWork, "run", lambda self, *a: state.get("meetings", {}))
     monkeypatch.setattr(loop_mod.DepartmentLoop, "_director",
                         staticmethod(lambda dept, charter: {"name": "Dana", "role": "sales_director"}))
 

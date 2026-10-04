@@ -182,14 +182,26 @@ class AccountExecutive(ContentBaseAgent):
         if not prospect:
             return self._err("discovery_call_plan", "prospect required")
         goal = args.get("call_goal") or "qualify the opportunity"
+        # `prospect` is who they are plus everything known about them; its first line is
+        # the name. Cut at sixty characters it titled a plan "Orbit Dental Company: Orbit
+        # Dental | site orbitdental.examp".
+        who = prospect.split("\n", 1)[0].strip()[:60]
 
         data = self._llm_json_ctx(
             f"Build a discovery call plan.\nProspect: {prospect}\nCall goal: {goal}\n"
             "Questions must be SPECIFIC to this prospect's context - no generic checklists.\n"
+            "The agenda and the closing ask may not assume something about our product that "
+            "is not on file. What we do not know we can do is a thing to find out or to "
+            "confirm before the call - not a thing to demonstrate or to offer.\n"
+            "OBJECTIONS: only ones that follow from what this prospect has said, or from "
+            "what is known about them above - not a stock list. For each, the answer comes "
+            "only from what is on file about us; where that does not answer it, the answer "
+            "is 'Needs your input' - never a price, a feature or a result nobody recorded.\n"
             "Return JSON: {\"agenda\": [str], \"questions\": [{\"theme\": str, "
-            "\"question\": str, \"listening_for\": str}], \"red_flags\": [str], "
+            "\"question\": str, \"listening_for\": str}], \"objections\": [{\"objection\": "
+            "str, \"why_likely\": str, \"answer\": str}], \"red_flags\": [str], "
             "\"closing_ask\": str}",
-            recall_query=f"discovery call {prospect[:60]}",
+            recall_query=f"discovery call {who}",
             max_tokens=2000,
         )
         questions = data.get("questions") or []
@@ -197,23 +209,29 @@ class AccountExecutive(ContentBaseAgent):
             return self._empty_llm("discovery_call_plan")
 
         rows = [[q.get("theme"), q.get("question"), q.get("listening_for")] for q in questions]
-        self._publish_table(f"Discovery plan - {prospect[:40]}",
+        self._publish_table(f"Discovery plan - {who[:40]}",
                             ["theme", "question", "listening_for"], rows)
-        self._primary_deliverable = (
-            f"# Discovery call plan - {prospect[:60]}\n\n"
+        objections = [o for o in (data.get("objections") or []) if isinstance(o, dict)
+                      and str(o.get("objection") or "").strip()]
+        piece = self._add_deliverable(
+            f"# Discovery call plan - {who}\n\n"
             "## Agenda\n" + "\n".join(f"- {a}" for a in data.get("agenda") or []) +
             "\n\n## Questions\n" + "\n".join(
                 f"- **{q.get('theme')}**: {q.get('question')} _(listen for: {q.get('listening_for')})_"
                 for q in questions) +
+            ("\n\n## Objections to expect\n" + "\n".join(
+                f"- **{o.get('objection')}** _(why: {o.get('why_likely') or 'not stated'})_ - "
+                f"{o.get('answer') or 'Needs your input'}" for o in objections)
+             if objections else "") +
             "\n\n## Red flags\n" + "\n".join(f"- {r}" for r in data.get("red_flags") or []) +
             f"\n\n## Close-of-call ask\n{data.get('closing_ask') or ''}"
         )
-        self._auto_save(f"Discovery plan for '{prospect[:60]}', goal: {goal[:60]}")
+        self._auto_save(f"Discovery plan for '{who}', goal: {goal[:60]}")
         return (
             {"success": True, "questions_count": len(questions),
-             "content": self._primary_deliverable,
+             "content": piece,
              "instruction": "Show this full discovery plan to the user."},
-            {"type": "discovery_planned", "prospect": prospect[:60], "agent": self.ROLE},
+            {"type": "discovery_planned", "prospect": who, "agent": self.ROLE},
         )
 
     def _demo_script(self, args: dict):
@@ -265,6 +283,13 @@ class AccountExecutive(ContentBaseAgent):
             "\"assumptions\": [str]}",
             recall_query=f"pricing plans proposal {client}",
             max_tokens=3200,
+            # Not put through the copy critic. That critic is for posts under our own
+            # brand: it names what a post is "missing" and fetches it from the web. On a
+            # proposal the missing thing is the client's price, and the web's answer was
+            # another company's - measured, a draft for one client came back with
+            # "a starting estimate of $3,000" written into its summary. What a proposal
+            # does not know stays [TO CONFIRM]; the fabrication gate below still runs.
+            critique_copy=False,
         )
         sections = data.get("sections") or []
         if not sections:
@@ -281,7 +306,7 @@ class AccountExecutive(ContentBaseAgent):
         report = self._check_and_publish(f"Proposal - {client}", body,
                                          target_words=self._target_words(args.get("word_count")))
         final_md = report["final"] if report else body
-        self._primary_deliverable = f"# Proposal - {client}\n\n{final_md}"
+        piece = self._add_deliverable(f"# Proposal - {client}\n\n{final_md}")
         self._auto_save(f"Proposal for '{client}': {len(sections)} sections, "
                         f"{len(pricing)} pricing options")
         # A proposal that is not attached to anything is a document. Attached, it is the
@@ -290,7 +315,7 @@ class AccountExecutive(ContentBaseAgent):
         deal = self._open_deal_for(args.get("lead_id"), client)
 
         result = {"success": True, "client": client, "sections": len(sections),
-                  "content": self._primary_deliverable,
+                  "content": piece,
                   "instruction": "Show this full proposal to the user. Flag any [TO CONFIRM] pricing."}
         if deal:
             result["deal_id"] = deal.get("id")
