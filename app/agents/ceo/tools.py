@@ -168,8 +168,9 @@ _HANDLER_TOOLS = [
           ["name", "provider", "action_name", "template"]),
     _tool("start_initiative",
           "Start tracking something the company is now in the middle of - a launch, a "
-          "raise, a hire, a migration. Use when the founder commits to an effort that runs "
-          "over WEEKS and has a finish line, not for a single piece of work (that is a "
+          "raise, a hire, a migration. Use when the founder commits to an effort that takes "
+          "several pieces of work and has a finish line, whether that is days away or "
+          "weeks, not for a single piece of work (that is a "
           "task) and not for a number they want to move (that is an objective). `outcome` "
           "is what finished actually looks like, in their words - without it nobody can "
           "ever say it is done. `steps` are the real pieces of it as far as anyone knows "
@@ -195,6 +196,10 @@ _HANDLER_TOOLS = [
                    "title": {"type": "string"},
                    "due_date": {"type": "string",
                                 "description": "YYYY-MM-DD, only if it genuinely has one"},
+                   "owner": {"type": "string",
+                             "description": "Who does it: the exact name of one of your "
+                                            "teams, or 'founder'. A team's step is handed "
+                                            "to that team automatically on its date."},
                    "after": {"type": "array", "items": {"type": "string"},
                              "description": "Exact titles of steps this cannot start "
                                             "until, e.g. [\"Landing page\"]"},
@@ -747,7 +752,20 @@ _FAMILY_TOOLS = [
            "name": {"type": "string", "description": "start only"},
            "outcome": {"type": "string", "description": "start only - what done looks like"},
            "target_date": {"type": "string", "description": "Optional YYYY-MM-DD"},
-           "steps": {"type": "array", "items": {"type": "string"}, "description": "start only"},
+           # Objects, so a step can carry the day it is due. The handler and the table
+           # always took dated steps; this schema offered bare names only, so an
+           # initiative with a deadline was recorded as a list with no dates in it.
+           "steps": {"type": "array", "description": "start only",
+                     "items": {"type": "object", "properties": {
+                         "title": {"type": "string"},
+                         "due_date": {"type": "string",
+                                      "description": "YYYY-MM-DD, where the step has one"},
+                         "owner": {"type": "string",
+                                   "description": "Who does it: the exact name of one of "
+                                                  "your teams, or 'founder'. A team's step "
+                                                  "is handed to that team automatically on "
+                                                  "its date - you do not delegate it."}},
+                         "required": ["title"]}},
            "initiative_id": {"type": "string"},
            "initiative_status": {"type": "string"},
            "step_id": {"type": "string", "description": "update only"},

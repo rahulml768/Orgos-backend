@@ -1163,6 +1163,7 @@ class EmployeeAgent:
         self._call_cache = {}
         self._plan: list[str] = []
         self._plan_nudged = False
+        self._run_failed = False
         # How many rounds this agent gets is NOT a fixed number. The loop already ends the
         # instant the agent stops asking for tools, so the WORK sets the real budget: a
         # one-tool ask finishes in one round; an audit -> analyse -> report -> recommend
@@ -1196,6 +1197,7 @@ class EmployeeAgent:
             {"role": "system", "content": self._system_prompt(context, memory_block)},
             {"role": "user", "content": user_task},
         ]
+        self._run_messages = messages
 
         for iteration in range(max_iters):
             if iteration:
@@ -1287,9 +1289,11 @@ class EmployeeAgent:
                                    tool_choice="required" if force_tool else "auto")
                     except Exception as e2:
                         log.error(f"Agent[{self.node.get('role')}] LLM error after retry: {e2}")
+                        self._run_failed = True
                         return self._result("I hit an error and couldn't complete the task.", actions, delegations)
                 else:
                     log.error(f"Agent[{self.node.get('role')}] LLM error: {e}")
+                    self._run_failed = True
                     return self._result("I hit an error and couldn't complete the task.", actions, delegations)
 
             msg = resp.choices[0].message
@@ -1751,6 +1755,24 @@ class EmployeeAgent:
         "campaign", "ads", "approval", "invite", "message",
     )
 
+    #: Tools that only ever produce a DRAFT or ASK A HUMAN. Checked handler by handler on
+    #: 2026-10-04: the writing ones touch nothing outside the company, and the rest end in
+    #: ApprovalService.request_approval - which is the gate itself (a queued post is only
+    #: published by due_posts once a person approved it). The fragment filter above
+    #: withholds every one of them purely for its NAME ("write_social_posts" contains
+    #: "post", "write_email_sequence" contains "email"), so a restricted run could not
+    #: draft a launch at all. A run marked `_drafts_allowed` gets these back and nothing
+    #: else: use_external_tool, the ads launch / budget tools and anything not listed here
+    #: stay withheld. Add a tool only after reading its handler to the end.
+    _DRAFTING_TOOLS = frozenset({
+        "write_blog_post", "write_email_sequence", "write_social_posts",
+        "write_cold_email_sequence", "write_linkedin_outreach",
+        "adapt_posts_for_platforms", "posting_queue", "social_publishing_calendar",
+        "plan_campaign", "email_cadence_plan", "campaign_creative_set",
+        "publish_blog_post", "publish_landing_page", "schedule_email_send",
+        "schedule_social_post", "submit_campaign_for_approval", "request_approval",
+    })
+
     #: What THIS agent can do that only reads. Declared per agent, and empty by default.
     #:
     #: The alternative - and what this replaces - was matching tool NAMES against fragments
@@ -1767,6 +1789,8 @@ class EmployeeAgent:
     _READ_ONLY_TOOLS: tuple = ()
 
     def _restricted_tool_allowed(self, name: str) -> bool:
+        if getattr(self, "_drafts_allowed", False) and name in self._DRAFTING_TOOLS:
+            return True
         declared = set(self._READ_ONLY_TOOLS)
         if declared:
             # Explicit research capabilities may contain 'ads' or 'campaign'. The
@@ -1802,7 +1826,7 @@ class EmployeeAgent:
         kept = []
         for t in tools:
             name = (t.get("function", {}).get("name") or "").lower()
-            if any(frag in name for frag in self._OUTBOUND_FRAGMENTS):
+            if not self._restricted_tool_allowed(name):
                 continue
             kept.append(t)
         log.warning(
@@ -1811,6 +1835,144 @@ class EmployeeAgent:
             f"to name matching, which is NOT a capability boundary. "
             f"{len(tools) - len(kept)} withheld, {len(kept)} allowed.")
         return kept
+
+    # ── People have to come from somewhere ────────────────────────────────────
+
+    #: Set on an agent whose work NAMES PEOPLE TO REACH - a prospect, a lead, a contact.
+    #: For those, a person or a contact detail in the result must appear in something the
+    #: agent read during the run (see services/content/people_checks). Asked for a
+    #: prospect list with no tool that finds one, the sales analyst returned ten companies
+    #: each with a founder's name, an email and a LinkedIn profile - none of them in
+    #: anything it had read. The prompt already forbade that; so this is checked.
+    _NAMES_PEOPLE: bool = False
+
+    def _read_this_run(self) -> str:
+        """Everything this agent was GIVEN or FOUND: its instructions, the task, the
+        memory it was handed and every tool result. Its own words are not in here - what
+        the model wrote is the thing being checked, not evidence for itself."""
+        parts = []
+        for m in getattr(self, "_run_messages", None) or []:
+            if m.get("role") == "assistant":
+                continue
+            content = m.get("content")
+            if isinstance(content, str) and content:
+                parts.append(content)
+        return "\n".join(parts)
+
+    def _people_named(self, text: str) -> list[str]:
+        """The individual people a text names. The model only LISTS them - whether each
+        was really read is decided by comparing strings, never by asking it."""
+        import json as _json
+        try:
+            resp = llm([
+                {"role": "system", "content": (
+                    "You list the individual human beings a text names. A person - not a "
+                    "company, a product, a team, a job title, a place or one of the AI "
+                    "teammates. Copy each name exactly as the text writes it. Return ONLY "
+                    'JSON: {"people": ["..."]} - an empty list when it names nobody.')},
+                {"role": "user", "content": text[:12000]},
+            ], None, 0.0, max_tokens=900)
+            raw = (resp.choices[0].message.content or "").strip()
+            start, end = raw.find("{"), raw.rfind("}")
+            data = _json.loads(raw[start:end + 1]) if 0 <= start < end else {}
+            people = data.get("people") if isinstance(data, dict) else None
+            return [str(p).strip() for p in people if str(p).strip()] if isinstance(people, list) else []
+        except Exception as e:
+            log.warning(f"people listing skipped: {e}")
+            return []
+
+    def _prospects_named(self, text: str) -> list[str]:
+        """The companies a text puts forward as ones to pursue. Listed by the model,
+        checked by comparison - the same division as `_people_named`."""
+        import json as _json
+        try:
+            resp = llm([
+                {"role": "system", "content": (
+                    "You list the organisations a text puts forward as ones to PURSUE - a "
+                    "prospect, a lead, a target account, a company to reach out to. Not "
+                    "the company the text is written for, not a tool or a vendor it "
+                    "mentions, not a customer it already has. Copy each name exactly as "
+                    'the text writes it. Return ONLY JSON: {"organisations": ["..."]} - an '
+                    "empty list when it puts none forward.")},
+                {"role": "user", "content": text[:12000]},
+            ], None, 0.0, max_tokens=900)
+            raw = (resp.choices[0].message.content or "").strip()
+            start, end = raw.find("{"), raw.rfind("}")
+            data = _json.loads(raw[start:end + 1]) if 0 <= start < end else {}
+            orgs = data.get("organisations") if isinstance(data, dict) else None
+            return [str(o).strip() for o in orgs if str(o).strip()] if isinstance(orgs, list) else []
+        except Exception as e:
+            log.warning(f"prospect listing skipped: {e}")
+            return []
+
+    def _ground_people(self, output: str) -> str:
+        """Take out of the result any person, contact detail or prospect company that
+        appears in nothing this agent read."""
+        if not self._NAMES_PEOPLE or not (output or "").strip():
+            return output
+        from app.services.content.people_checks import (
+            unsourced_contacts, unsourced_organisations, unsourced_people, without,
+            without_lines,
+        )
+        read = self._read_this_run()
+        contacts = unsourced_contacts(output, read)
+        people = unsourced_people(self._people_named(output), read)
+        # A director was measured turning three researched companies into a list of eight:
+        # the five it added had descriptions, locations and funding rounds, and one was
+        # labelled "(example)". A prospect nobody found is the same invention as a person.
+        orgs = unsourced_organisations(self._prospects_named(output), read)
+        if not contacts and not people and not orgs:
+            return output
+        log.warning(
+            f"Agent[{self.node.get('role')}] named {len(people)} person(s), "
+            f"{len(orgs)} prospect company(ies) and {len(contacts)} contact detail(s) "
+            f"found in nothing it read - removing them: {(people + orgs + contacts)[:8]}")
+        fixed = output
+        try:
+            resp = llm([
+                {"role": "system", "content": (
+                    "The text below gives people, contact details or prospect companies "
+                    "that appear in nothing its author read - they were filled in, not "
+                    "found. They are listed. Rewrite the text with them taken out. Where "
+                    "a person or a contact detail stood, say in the text's own language "
+                    "that the contact is still to be found. Where a company is listed, "
+                    "remove its whole entry - its row or its bullet - and if that changes "
+                    "how many there are, say the true number. Do not replace anything "
+                    "with anyone or anything else. Change nothing else - every other "
+                    "word, row, heading and figure stays exactly as it is. Return only "
+                    "the rewritten text.")},
+                {"role": "user", "content":
+                    "NOT FOUND IN ANYTHING READ:\n- " + "\n- ".join(people + orgs + contacts)
+                    + "\n\nTEXT:\n" + output},
+            ], None, 0.0, max_tokens=4096)
+            rewritten = (resp.choices[0].message.content or "").strip()
+            # A rewrite that lost most of the work is worse than the blunt removal below.
+            if len(rewritten) >= 0.5 * len(output):
+                fixed = rewritten
+        except Exception as e:
+            log.warning(f"rewrite without unsourced people failed: {e}")
+        # The guarantee is the comparison, not the request: whatever survived the rewrite
+        # is taken out by string.
+        left = unsourced_contacts(fixed, read)
+        still = [p for p in people if p.lower() in fixed.lower()]
+        if left or still:
+            fixed = without(fixed, left, still, missing="(still to be found)")
+        still_orgs = [o for o in orgs if o.lower() in fixed.lower()]
+        if still_orgs:
+            fixed = without_lines(fixed, still_orgs)
+        return fixed
+
+    def _unread_contacts_in(self, args: dict) -> list[str]:
+        """Contact details in a tool call's arguments that this agent never read."""
+        if not self._NAMES_PEOPLE:
+            return []
+        import json as _json
+        from app.services.content.people_checks import unsourced_contacts
+        try:
+            given = _json.dumps(args, ensure_ascii=False, default=str)
+        except Exception:
+            return []
+        return unsourced_contacts(given, self._read_this_run())
 
     def _emit_tool_activity(self, name: str, args: dict) -> None:
         if not self._orch_emit:
@@ -1961,6 +2123,16 @@ class EmployeeAgent:
             log.info(f"Agent[{self.node.get('role')}] repeat call to {name} with identical "
                      "arguments - returning the first result instead of re-running it")
             return cache[key]
+        unread = self._unread_contacts_in(args)
+        if unread:
+            log.warning(f"Agent[{self.node.get('role')}] passed {name} contact details it "
+                        f"never read: {unread[:4]} - refused")
+            return ({"error": "These contact details appear in nothing you have read: "
+                              + ", ".join(unread[:6]) + ". A contact has to be found, not "
+                              "filled in. Leave it out, or get it from a tool that looks "
+                              "people up, and say plainly which contacts are still to be "
+                              "found."},
+                    {"type": "error", "tool": name, "message": "unread contact details"})
         result = self._dispatch_call(name, args, delegations)
         if key and not result[1].get("deferred"):
             cache[key] = result
@@ -2182,6 +2354,7 @@ class EmployeeAgent:
             from app.agents.base import MAX_DELEGATION_DEPTH as _MAX
             consulted = agent_for(self.company_id, node, depth=_MAX)
             consulted._restricted = getattr(self, "_restricted", False)
+            consulted._drafts_allowed = getattr(self, "_drafts_allowed", False)
             consulted._human_departments = getattr(self, "_human_departments", None)
             # The teammate answers INTO this job, so they read the same file. Without it
             # they are answering a bare question with no idea what it is for.
@@ -2268,6 +2441,7 @@ class EmployeeAgent:
             from app.agents.registry import agent_for
             consulted = agent_for(self.company_id, node, depth=MAX_DELEGATION_DEPTH)
             consulted._restricted = getattr(self, "_restricted", False)
+            consulted._drafts_allowed = getattr(self, "_drafts_allowed", False)
             consulted._human_departments = getattr(self, "_human_departments", None)
             # Cross-team is exactly where a bare question goes wrong: the other department
             # cannot tell what the answer is for, so it answers the general case. Same file,
@@ -2842,6 +3016,62 @@ class EmployeeAgent:
         except Exception as e:
             log.warning(f"job file assign failed: {e}")
 
+    #: A director whose hand-offs are checked once more before the work starts.
+    #:
+    #: Off by default, on where it was measured to matter. The Sales director's own brief
+    #: says a list of companies to work is always the SDR's and never the analyst's - and
+    #: twice out of two it handed "compile a prospect list" to the analyst, who owns no
+    #: tool that finds a company and so wrote one from nothing. The SDR's tool keeps only
+    #: companies the research names and resolves their domains; the analyst's free text
+    #: has neither check. The instruction was already there. So the choice is looked at
+    #: again, by something asked only that question.
+    _SECOND_LOOK_AT_HANDOFFS: bool = False
+
+    def _owner_on_second_look(self, child: dict, subtask: str) -> dict | None:
+        """The teammate this piece of work belongs to, when it is not the one chosen.
+
+        Returns None to leave the choice alone - which is what happens unless the second
+        look says plainly that the chosen teammate's remit does not cover the work AND
+        names a different teammate who exists. A doubt, an error or a name that matches
+        nobody changes nothing: this can only ever move work to a real colleague.
+        """
+        brief = getattr(self, "_build_team_brief", None)
+        if not self._SECOND_LOOK_AT_HANDOFFS or not callable(brief) or not (subtask or "").strip():
+            return None
+        import json as _json
+        chosen = child.get("role") or ""
+        try:
+            resp = llm([
+                {"role": "system", "content": (
+                    "A director is about to hand one piece of work to one teammate. You are "
+                    "given the team, each with what they do, the work, and who was chosen. "
+                    "Judge from those remits alone: is this work what the chosen teammate "
+                    "does? If it is plainly a different teammate's work, name them by the "
+                    "role written in square brackets. When the chosen teammate's remit "
+                    "covers it, they fit - even if someone else could also do it. Return "
+                    'ONLY JSON: {"chosen_fits": true|false, "owner": "role"}')},
+                {"role": "user", "content": (
+                    f"TEAM:\n{brief()}\n\nWORK:\n{subtask[:1500]}\n\nCHOSEN: {chosen}")},
+            ], None, 0.0, max_tokens=200)
+            raw = (resp.choices[0].message.content or "").strip()
+            start, end = raw.find("{"), raw.rfind("}")
+            data = _json.loads(raw[start:end + 1]) if 0 <= start < end else {}
+        except Exception as e:
+            log.debug(f"second look at the hand-off skipped: {e}")
+            return None
+        if not isinstance(data, dict) or data.get("chosen_fits") is not False:
+            return None
+        named = str(data.get("owner") or "").strip().lower()
+        if not named or named == chosen.lower():
+            return None
+        other = self._agents.find_in_department(self.node.get("department_id"), named)
+        if (not other or other.get("id") in (child.get("id"), self.node.get("id"))
+                or (other.get("role") or "").lower() != named):
+            return None
+        log.info(f"[{self.node.get('role')}] hand-off moved on a second look: "
+                 f"{chosen} -> {other.get('role')} for '{subtask[:60]}'")
+        return other
+
     def _delegate(self, args: dict, delegations: list) -> tuple[dict, dict]:
         from app.agents.registry import agent_for
         target = args.get("target") or ""
@@ -2850,6 +3080,9 @@ class EmployeeAgent:
         if not child:
             return ({"error": f"no team member matching '{target}'"},
                     {"type": "error", "tool": "delegate_to", "message": "target not found"})
+        owner = self._owner_on_second_look(child, subtask)
+        if owner:
+            child, target = owner, owner.get("role") or target
 
         # The same-turn merge above only covers delegate_to calls issued together. A
         # director that delegates, sees the result, then re-plans (e.g. decompose_task
@@ -2902,6 +3135,7 @@ class EmployeeAgent:
         # Carried down, always. A boundary that stops at the first hop is not a boundary:
         # the restricted caller would simply delegate the forbidden thing one level deeper.
         sub._restricted = getattr(self, "_restricted", False)
+        sub._drafts_allowed = getattr(self, "_drafts_allowed", False)
         # Same rule for the departments the person may direct: carried to every hop.
         sub._human_departments = getattr(self, "_human_departments", None)
         sub._founder_register = getattr(self, "_founder_register", "")
@@ -3546,7 +3780,21 @@ class EmployeeAgent:
             single = strip_embedded_tool_markup(delegations[0].get("output") or "").strip()
             if len(single) >= 80:
                 clean_output = single
+        elif self._children and self._NAMES_PEOPLE and len(delegations) >= 2:
+            # Where the work names people to reach, the director does not retell it at
+            # all. Measured: the SDR came back with three researched companies, and the
+            # director's write-up dropped all three and listed five of its own - which the
+            # check below then removed, so the founder was handed an empty table and the
+            # real leads never reached them. What each specialist delivered is what is
+            # true; it is presented as they wrote it, each under their name.
+            whole = "\n\n".join(
+                f"**{d.get('name') or (d.get('to') or '').replace('_', ' ').title() or 'A specialist'}:**\n"
+                + strip_embedded_tool_markup(d.get("output") or "").strip()
+                for d in delegations if (d.get("output") or "").strip())
+            if len(whole) >= 80:
+                clean_output = whole
         clean_output = _unwrap_json_deliverable(clean_output)
+        clean_output = self._ground_people(clean_output)
         self._save_memory(getattr(self, "_task", ""), clean_output)
         result = {
             "agent": self.node.get("name"),
@@ -3561,6 +3809,11 @@ class EmployeeAgent:
             # never created passed every check that only counted.
             "tools_used": self._tools_used_described(),
             "delegations": delegations,
+            # The run broke before it could do the work. Carried as a fact rather than
+            # left in the sentence: an apology reads as a deliverable to anything that only
+            # checks whether text came back, which is how a step whose team could not
+            # reach its model was reported to the founder as done.
+            "failed": bool(getattr(self, "_run_failed", False)),
         }
         # Surface any images this agent generated (via the generic image_generation
         # capability) so they're harvested and shown in the chat.

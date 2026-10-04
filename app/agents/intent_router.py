@@ -593,6 +593,13 @@ class RouteDecision:
     # a clean one-line question and forbid any tool call, rather than a free "chat" turn
     # where the model wanders (it tried to deep_research the URL and leaked its reasoning).
     ask_report_window: bool = False
+    # The founder named where the company has to BE by a date, and getting there takes
+    # several kinds of work. No single role owns that, so it is neither chat to be talked
+    # about nor a deliverable to hand to one specialist: Alex runs it - puts it on record
+    # with its date and briefs each team on its part. Measured on "I have to launch my
+    # product next week": one run filed the deadline and asked three questions, the next
+    # sent it to the campaign manager, who built a Meta ads campaign and asked for a budget.
+    dated_outcome: bool = False
 
     @property
     def force_first_tool(self) -> bool:
@@ -1223,7 +1230,8 @@ class IntentRouter:
 
         log.info(
             f"IntentRouter[{decision.source}] action={decision.action} "
-            f"dept={decision.department} role={decision.role} - {decision.reason}"
+            f"dept={decision.department} role={decision.role}"
+            f"{' dated_outcome' if decision.dated_outcome else ''} - {decision.reason}"
         )
         self._memo[key] = deepcopy(decision)
         # Only LLM-judged decisions are worth reusing; keyword fallbacks are what we
@@ -1273,9 +1281,17 @@ class IntentRouter:
         """
         if decision.action != "chat" or _chat_verdict_is_safe_to_cache(message):
             return decision
+        if decision.dated_outcome:
+            # Already work, and already owned - by Alex. The re-ask exists to catch real
+            # requests answered from nothing; this one keeps every tool and is steered to
+            # start. Challenging it only invites the single-specialist verdict back.
+            return decision
         second = self._route_llm(message, history, dept_names, roles_table,
                                  has_pending_approval=has_pending_approval,
                                  role_homes=role_homes, chat_challenge=True)
+        if second is not None and second.dated_outcome:
+            log.info("IntentRouter: second pass read a dated outcome - Alex runs it")
+            return second
         if second is None or second.action == "chat":
             # AGREED CHAT. Whether the tool loop stays on depends on what was asked.
             #
@@ -1765,10 +1781,22 @@ class IntentRouter:
             "not the topic, it's honesty: if a confident answer would force her to invent "
             "something, she needs a tool. Set false only when the answer truly is in the "
             "conversation or that thin snapshot, or it's a greeting or small talk.\n\n"
+            "\"dated_outcome\": true when the user names an END STATE their company has to reach "
+            "by a date - where things must stand by then, not a piece of work to hand over - "
+            "and reaching it takes several different kinds of work. Nobody on the roster owns "
+            "an outcome like that. Handed to one specialist it becomes whatever that specialist "
+            "makes and the rest is never started; left as conversation it is discussed and "
+            "nothing begins while the days run out. It is Alex's to run across the teams, so "
+            "whenever this is true the action is \"chat\" with needs_tools true. Judge it by what "
+            "would have to exist by the date, never by the words used. false for a single "
+            "deliverable with a deadline (one specialist owns that - delegate it), for a date "
+            "with no outcome attached (a meeting, a trip, a day off), and for a question about "
+            "a date.\n\n"
             "Return ONLY JSON: "
             '{"action": "...", "department": "..."|null, "role": "..."|null, '
             '"task": "..."|null, "user_named_team": true|false, "wants_visual": true|false, '
             '"needs_capture": true|false, "needs_tools": true|false, '
+            '"dated_outcome": true|false, '
             '"ask_report_window": true|false, '
             '"options": ["team/role", ...]|null, "departments": ["team", ...]|null, '
             '"approval_decision": "approved"|"rejected"|null, "reason": "short"}'
@@ -1818,6 +1846,9 @@ class IntentRouter:
                 "coordinate and select the real owner. Choose chat only when the founder wants "
                 "an explanation, opinion, or discussion and is not reporting an undesirable "
                 "condition in their own company. Message length is irrelevant. "
+                "One kind of work is NOT handed to a specialist however clearly it is work: an "
+                "outcome the company must reach by a date that takes several kinds of work to "
+                "reach. Mark that dated_outcome - Alex runs it across the teams. "
                 "When they want something to GO OUT soon and said 'you decide', that is one "
                 "organic social deliverable for social_media_manager (she picks the topic from "
                 "company context and asks the designer for the image) - not a paid campaign, "
@@ -2735,6 +2766,15 @@ class IntentRouter:
                                      reason="Approval choice missing or invalid; inspect the pending request and ask for an explicit choice.")
             return RouteDecision(action="review_approval", approval_decision=decision,
                                  source="llm", reason=reason or f"owner {decision} pending gate")
+
+        if _json_bool(data.get("dated_outcome")):
+            # The flag IS the route: the model was told so, and it still sometimes pairs it
+            # with delegate or coordinate - which is the one-specialist failure the flag
+            # exists to prevent. Here before any team is resolved, so no later branch can
+            # turn it back into a hand-off.
+            return RouteDecision(action="chat", needs_tools=True, dated_outcome=True,
+                                 task=(data.get("task") or "").strip() or None,
+                                 source="llm", reason=reason or "dated outcome - Alex runs it")
 
         if action == "coordinate":
             # Keep only installed teams; need 2+ to genuinely coordinate.

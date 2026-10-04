@@ -264,6 +264,144 @@ def report_window_question(route) -> str | None:
     return REPORT_WINDOW_QUESTION if getattr(route, "ask_report_window", False) else None
 
 
+def dated_outcome_brief(route, company_id: str | None,
+                        teams: list[str] | None = None) -> str | None:
+    """What a turn is told when the router read the message as an outcome due by a date.
+
+    The standing rule lives in the prompt (A DATE IS THE BRIEF). This carries the three
+    things only the turn knows. One is that the router judged THIS message to be such an
+    outcome - without that, the same prompt read the same sentence as a fact to file and
+    answered it with three questions. Another is the calendar: the days are listed so
+    each step's date is looked up, not counted, because a model working back from "next
+    week" lands on plausible wrong days and nothing downstream can tell them from right
+    ones. In the company's own timezone, for the reason company_clock gives. The third is
+    who the teams are: a step's owner has to be one of these names exactly, or the runner
+    that hands steps to their teams has nobody to hand it to.
+    """
+    if not getattr(route, "dated_outcome", False):
+        return None
+    from datetime import datetime, timedelta, timezone
+
+    try:
+        from app.services.company.company_clock import local_now
+        now = local_now(company_id) if company_id else datetime.now(timezone.utc)
+    except Exception as e:
+        log.warning(f"company clock unavailable for the dated calendar: {e}")
+        now = datetime.now(timezone.utc)
+    days = [f"{now + timedelta(days=n):%A %Y-%m-%d}" for n in range(22)]
+    names = ", ".join(t for t in (teams or []) if t) or "none installed"
+    return (
+        "[SYSTEM - A DATE IS THE BRIEF: SET IT RUNNING THIS TURN] They named an outcome and "
+        "when it is due. Record it with initiative, action=start: the date, and every real "
+        "step between today and then. Each step gets the day it is due - counted back from "
+        "the deadline, leaving them a day to look at anything that needs their yes before "
+        "it has to go out - and its owner. An owner is the exact name of one of your teams "
+        f"({names}) or 'founder' for what only they can do; every part of the work that a "
+        "team can do belongs to that team, not just the first one that comes to mind.\n"
+        "That is all the starting it needs. A team's step is handed to that team "
+        "automatically on its date, today's begins the moment the plan is recorded, and "
+        "each result is posted in this conversation. So do NOT call a delegate tool for "
+        "those steps in this turn: the work would be done twice, and they would sit "
+        "waiting for it instead of reading the plan.\n"
+        "If they gave a window rather than a day, the deadline is the last working day in "
+        "that window - the reading that leaves the work the most room, and one they can "
+        "pull in - and you say that you chose it. What the company profile and memory "
+        "already hold is never the question; at most one question, beside the plan and "
+        "never instead of it.\n"
+        f"TODAY is {days[0]}. The days that follow - read dates from this list rather than "
+        "working them out:\n" + "\n".join(days[1:])
+    )
+
+
+def plan_card(initiative: dict, steps: list[dict]) -> str:
+    """The plan exactly as it was recorded, written by code.
+
+    Asked to restate it, the model shortened it: one run listed five steps of six, another
+    left the owners out, and a third gave a date to a step that had none. The record is
+    right there, so the founder is shown the record - every step, its day and who has it -
+    and the model is left to say only what the record cannot (see dated_outcome_reply).
+    Labels are kept to dates and names so it reads the same in any language.
+    """
+    from datetime import date
+
+    def day(value) -> str:
+        try:
+            return f"{date.fromisoformat(str(value)[:10]):%a %d %b}"
+        except (ValueError, TypeError):
+            return ""
+
+    head = f"**{(initiative.get('name') or 'Plan').strip()}**"
+    target = day(initiative.get("target_date"))
+    if target:
+        head += f" - {target}"
+    lines = [head]
+    if (initiative.get("outcome") or "").strip():
+        lines.append(initiative["outcome"].strip())
+    lines.append("")
+    for step in sorted(steps or [], key=lambda s: (str(s.get("due_date") or "9999"),
+                                                   s.get("position") or 0)):
+        when = day(step.get("due_date")) or "-"
+        who = (step.get("owner") or "").strip() or "-"
+        lines.append(f"- **{when}** | {step.get('title')} | {who}")
+    return "\n".join(lines)
+
+
+def dated_outcome_reply(route, actions: list[dict], *, plan_shown: bool = False) -> str | None:
+    """How the closing reply of a dated-outcome turn is shaped.
+
+    Left to the ordinary hand-back rule - a department finished, show its output, keep it
+    short - the reply to "I have to launch next week" was one LinkedIn post and a Connect
+    button, with the plan itself nowhere in it.
+
+    `plan_shown` means the recorded plan is already on screen (plan_card). Then the model
+    adds only what a record cannot hold: how the plan moves, what was assumed, and the one
+    question. Measured before that split: a short reply kept the plan and the question and
+    dropped the assumptions - including that the launch day itself had been its own pick.
+    """
+    if not getattr(route, "dated_outcome", False):
+        return None
+    if any(a.get("type") == "needs_clarification" for a in actions):
+        return None
+    grounding = (
+        "Nothing here may be a fact the tool calls and results above do not contain. Name "
+        "things the way the founder would say them: never an internal id, a file format "
+        "list or a storage path."
+    )
+    if plan_shown:
+        return (
+            "[SYSTEM - AFTER THE PLAN] The plan is already on their screen exactly as "
+            "recorded - every step, its day and its owner. Do NOT list it again, and do not "
+            "restate its dates: a date you do mention is copied exactly as the card writes "
+            "it, never with a weekday you worked out yourself. Write only what the card "
+            "cannot say, in this order, in their language, and leave none of the three "
+            "out:\n"
+            "1. HOW IT MOVES, in a sentence or two: each team's step starts by itself on "
+            "its day and its result arrives in this conversation; whatever would publish, "
+            "send or spend waits for their yes. What has begun today is exactly what the "
+            "tool result lists under started_today - name those, or say that nothing "
+            "starts today when it is empty. A step owned by the founder never starts by "
+            "itself: name those as theirs to do.\n"
+            "2. WHAT YOU ASSUMED in order to start, each one marked as an assumption they "
+            "can overturn. If they gave a window rather than a day and you chose the day, "
+            "that is the first one.\n"
+            "3. At most ONE question - the single unknown that would change the plan "
+            "most.\n" + grounding
+        )
+    return (
+        "[SYSTEM - THE PLAN IS THE REPLY] This turn was about an outcome with a date, so "
+        "the founder needs the whole picture, not one deliverable. In this order, leaving "
+        "none of it out:\n"
+        "1. THE PLAN AS IT NOW STANDS - the date, then every step with the day it is due "
+        "and who has it. A step nobody has started is still part of the plan: list it as "
+        "not started rather than dropping it. A step with no date on record has none.\n"
+        "2. WHAT EXISTS NOW - one line for each piece a team actually produced this turn. "
+        "If nothing was produced, say so plainly.\n"
+        "3. WHAT YOU ASSUMED in order to start, each marked as an assumption they can "
+        "overturn - and at most one question, the one whose answer would change the plan "
+        "most.\n" + grounding + " This replaces the instruction to keep the reply short."
+    )
+
+
 def opening_move(route, user_message: str) -> tuple[str, dict] | None:
     """The tool this turn should START with, decided before the model is asked anything.
 

@@ -57,6 +57,10 @@ class InitiativeRepository(BaseRepository):
                 "title": title,
                 "position": i,
                 "due_date": _iso_date(step.get("due_date")),
+                # Who does it: a team's name, or the founder. A step owned by a team is
+                # one the runner can hand to that team on its day (initiative_runner);
+                # one with no owner is a line in a list that waits to be asked about.
+                "owner": str(step.get("owner") or "").strip()[:80] or None,
             })
         if not rows:
             return 0
@@ -121,6 +125,36 @@ class InitiativeRepository(BaseRepository):
         except Exception as e:
             log.warning(f"initiative step update failed: {e}")
             return None
+
+    def claim_step(self, step_id: str, company_id: str, *,
+                   stale_before: str | None = None) -> dict | None:
+        """Take a step to work on it, or learn that someone else already has.
+
+        The claim is the update itself: it only matches a step that is still pending, so
+        of two callers - the heartbeat and the run started the moment a plan is made -
+        exactly one gets a row back. Reading the status and then writing it would let both
+        through, and the same landing page would be built twice.
+
+        `stale_before` also takes a step left in_progress since before that moment: a
+        run that died with the server would otherwise hold its step for ever.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            res = (self._db.table("initiative_steps")
+                   .update({"status": "in_progress", "updated_at": now, "blocked_reason": None})
+                   .eq("id", step_id).eq("company_id", company_id)
+                   .eq("status", "pending").execute())
+            if res.data:
+                return res.data[0]
+            if stale_before:
+                res = (self._db.table("initiative_steps")
+                       .update({"status": "in_progress", "updated_at": now})
+                       .eq("id", step_id).eq("company_id", company_id)
+                       .eq("status", "in_progress").lt("updated_at", stale_before).execute())
+                return res.data[0] if res.data else None
+        except Exception as e:
+            log.warning(f"initiative step claim failed: {e}")
+        return None
 
     def set_status(self, initiative_id: str, company_id: str, status: str) -> dict | None:
         try:

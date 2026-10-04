@@ -169,6 +169,8 @@ async def _heartbeat_loop():
                              "SentCommitmentReader")
     proactive_work = _service("proactive work", "app.services.company.proactive_work_service",
                                "ProactiveWorkService")
+    initiative_runner = _service("initiative steps", "app.services.company.initiative_runner",
+                                 "InitiativeRunner")
     promise_reminders = _service("promise reminders",
                                  "app.services.inbox.promise_reminder_service",
                                  "PromiseReminder")
@@ -389,6 +391,15 @@ async def _heartbeat_loop():
                                timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if any(work.values()):
                 log.info(f"Proactive work: {work}")
+
+            # A plan's steps, each handed to its team on the day the plan gave it. One
+            # step per company per tick: it is a department's worth of work, and the plan
+            # is the schedule - nothing here decides a date of its own.
+            moved = await _step("initiative steps", initiative_runner,
+                                "run_for_all_companies",
+                                timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if any(moved.values()):
+                log.info(f"Initiative steps: {moved}")
 
             # After preparation, so a reminder can say "the draft is ready" about work
             # finished in this same tick. No model call: it reads states and says them.

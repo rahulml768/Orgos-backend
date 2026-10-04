@@ -30,6 +30,8 @@ _EYEBROWS = {
     # The pass that uses tools: what Alex handled + what still needs you.
     "proactive": "Alex's update",
     "proactive_work": "Alex prepared this for you",
+    # A step of a plan the founder set, done on its day (initiative_runner).
+    "initiative": "Your plan moved",
     "weekly": "Weekly review",
     "meeting_prep": "Before your meeting",
     "meeting_followup": "After your meeting",

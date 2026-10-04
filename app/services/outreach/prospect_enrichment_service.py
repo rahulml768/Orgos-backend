@@ -47,9 +47,11 @@ class ProspectEnrichmentService:
         """Find people at one company. Returns what was found and how it was found."""
         provider = self.available_provider(company_id)
         if not provider:
-            return {"success": False, "reason": "no_enrichment_connected",
-                    "message": "Neither Apollo nor Hunter is connected, so there is no way to "
-                               "turn a company into a contactable person. Connect one first."}
+            # Nothing connected is not nothing to read: a company's own About and Team
+            # pages name its people, and that is theirs to publish. No address is ever
+            # built from a name there - see public_contacts.
+            from app.services.outreach.public_contacts import read_company_people
+            return read_company_people(company_name, domain, limit=limit)
 
         from app.services.integrations.integration_action_service import IntegrationActionService
         actions = IntegrationActionService()
@@ -174,6 +176,34 @@ class ProspectEnrichmentService:
             return {"ok": False, "reason": "the lead could not be updated"}
         return {"ok": True, "lead_id": lead["id"], "email": email,
                 "verified": verified, "provider": provider}
+
+    def attach_person(self, company_id: str, *, domain: str, contact: dict,
+                      lead_id: str | None = None) -> dict:
+        """A named person with no address yet, onto the company's existing lead.
+
+        What a company's own site gives more often than an address is a name and a role.
+        That is worth keeping - it is who the outreach is for, and it is what an address
+        lookup needs later - and it is kept as exactly that: the email stays empty, so
+        nothing downstream can mistake a name for someone we are able to write to.
+        """
+        lead = (self._leads.find_one(id=lead_id, company_id=company_id) if lead_id
+                else self._leads.find_by_domain(company_id, domain) if domain else None)
+        if not lead:
+            return {"ok": False, "reason": f"no lead on file for {domain}"}
+        if lead.get('do_not_contact') or lead.get('status') in (
+                'contacted', 'replied', 'meeting', 'proposal', 'won', 'converted', 'lost', 'disqualified'):
+            return {'ok': False, 'reason': 'lead is suppressed, closed or already in outreach'}
+        name = " ".join(str(contact.get("name") or "").split())
+        if not name:
+            return {"ok": False, "reason": "no name to record"}
+        if lead.get("name") and lead["name"].strip().lower() != name.lower():
+            return {'ok': False, 'reason': 'lead already has a different contact; refusing to overwrite it'}
+        patch = {"name": name}
+        if (contact.get("title") or "").strip():
+            patch["contact_title"] = contact["title"].strip()
+        if not self._leads.update(lead["id"], company_id, patch):
+            return {"ok": False, "reason": "the lead could not be updated"}
+        return {"ok": True, "lead_id": lead["id"], "name": name}
 
     # ── Provider response shapes ────────────────────────────────────────────
 

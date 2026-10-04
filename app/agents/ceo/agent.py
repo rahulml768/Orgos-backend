@@ -46,7 +46,8 @@ from app.agents.brief_checks import (
 )
 from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
 from app.agents.ceo.turn_steering import (
-    correct_tool_call, is_a_stall, needs_a_lookup, opening_move,
+    correct_tool_call, dated_outcome_brief, dated_outcome_reply, is_a_stall,
+    needs_a_lookup, opening_move, plan_card,
     report_window_question,
 )
 from app.utils.provider_utils import normalize_provider, resolve_connected_integration, is_email_provider, is_provider_connected
@@ -2898,11 +2899,73 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     {"type": "error", "tool": "start_initiative"})
 
         _invalidate_snapshot(self.company_id)
+        self._adopt_chat_for_initiative(row["id"])
+        runs = {"team_steps": 0, "today": []}
+        runs_itself = False
+        # Only a plan the founder made in conversation starts work by itself. An unattended
+        # pass that records one (it should not) must not also set a department going.
+        if getattr(self, "_tools_override", None) is None:
+            try:
+                from app.services.company.initiative_runner import InitiativeRunner, what_runs
+                runs = what_runs(self.company_id, row["id"])
+                if runs["team_steps"]:
+                    runs_itself = True
+                    if runs["today"]:
+                        InitiativeRunner().start_now(self.company_id)
+            except Exception as e:
+                log.warning(f"initiative kickoff not started: {e}")
         return (
-            {"success": True, "initiative_id": row["id"], "steps": len(steps)},
+            {"success": True, "initiative_id": row["id"], "steps": len(steps),
+             "runs_itself": runs_itself,
+             # Named, so the reply cannot say a step has begun that has not: a step that
+             # is the founder's own never "starts", whatever day it is dated.
+             "started_today": runs["today"],
+             "note": ("Each step owned by a team is handed to that team on its date and "
+                      "its result is posted in this conversation. The steps in "
+                      "started_today have begun now; if it is empty, nothing starts "
+                      "today. Do NOT delegate any of them yourself: they would be done "
+                      "twice. A step owned by the founder is theirs to do."
+                      if runs_itself else
+                      "No step names one of your teams as its owner, so nothing will run "
+                      "by itself.")},
             {"type": "initiative_started", "initiative_id": row["id"],
-             "name": name, "target_date": row.get("target_date"), "steps": len(steps)},
+             "name": name, "target_date": row.get("target_date"), "steps": len(steps),
+             "runs_itself": runs_itself},
         )
+
+    def _plan_card(self, initiative_id: str | None) -> str:
+        """The recorded plan as text, or "" when it cannot be read - never a guess at it."""
+        if not initiative_id:
+            return ""
+        try:
+            from app.repositories.initiative_repository import InitiativeRepository
+            for row in InitiativeRepository().with_steps(self.company_id):
+                if str(row.get("id")) == str(initiative_id):
+                    return plan_card(row, row.get("steps") or [])
+        except Exception as e:
+            log.warning(f"plan card unavailable for initiative {initiative_id}: {e}")
+        return ""
+
+    def _adopt_chat_for_initiative(self, initiative_id: str) -> None:
+        """Make the conversation the plan was made in the place its progress is reported.
+
+        Step results are delivered to the chat whose ref is this initiative (see
+        initiative_runner._tell). Without the ref each update opens a new thread, and the
+        founder ends up with the plan in one chat and its results scattered across five.
+        """
+        session_id = getattr(self, "_thread_id", None)
+        if not session_id:
+            return
+        try:
+            from app.repositories.chat_repository import ChatSessionRepository
+
+            repo = ChatSessionRepository()
+            existing = repo.get_session(str(session_id), self.company_id) or {}
+            # Never steal a chat that already stands for something else.
+            if existing and not (existing.get("external_ref") or "").strip():
+                repo.update(str(session_id), {"external_ref": f"initiative:{initiative_id}"})
+        except Exception as e:
+            log.debug(f"could not attach the chat to initiative {initiative_id}: {e}")
 
     def _update_initiative(self, args: dict) -> tuple[dict, dict]:
         from app.repositories.initiative_repository import InitiativeRepository
@@ -6587,6 +6650,13 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "you and ask your question in the same reply - never withhold the save until "
                 "they answer. If the fact is already recorded and unchanged, don't duplicate it."
             )})
+        # An outcome due by a date is run, not discussed - see turn_steering.
+        dated_brief = dated_outcome_brief(
+            route_decision, self.company_id,
+            teams=[d.get("name") for d in (self._cached_departments() or [])
+                   if isinstance(d, dict) and not d.get("is_temporary")])
+        if dated_brief and not skip_phase1:
+            messages.append({"role": "system", "content": dated_brief})
         if (route_decision.action == "chat" and route_decision.needs_tools
                 and "diary" in (route_decision.reason or "") and not skip_phase1):
             messages.append({"role": "system", "content": (
@@ -6832,6 +6902,14 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             job_message["content"] = self._job.render(viewer="Alex")
             if skip_phase1:
                 break
+            # A plan that has just been recorded ends this turn's tool work: its steps run
+            # themselves, so what the founder needs next is the plan in front of them.
+            # Left to run, the next round streams the model's own retelling of it live -
+            # which is how a recorded Sunday reached the founder as "Tuesday" - and
+            # Phase 2, which shows the record itself, was never reached.
+            if (route_decision.dated_outcome
+                    and any(a.get("type") == "initiative_started" for a in actions)):
+                break
             msg = None
             live_streamed = ""
             # The turn where Alex writes her answer used to be generated in full and only
@@ -6904,6 +6982,11 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 and iteration == 0
                 and spec_task is not None
                 and not dept_nudge
+                # The same disqualification: this brief is steering too, and it carries
+                # the calendar the guess never saw. Measured - the unsteered guess opened
+                # with create_plan, which spent one of the turn's three tool rounds and
+                # left none for the second team.
+                and not dated_brief
                 and not _force_first_tool
                 and not force_tool_next
             ):
@@ -7305,8 +7388,12 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
         # A written article — stream the writer's exact words. Phase-2 retyped one as
         # "Action:" bullets and dropped its FAQ, bio and call to action.
+        # A turn about a dated outcome reports the PLAN. Every shortcut below streams one
+        # card and returns - right when that card was the ask, and on a launch it would
+        # hand back a single article in place of everything the turn set in motion.
+        plan_turn = dated_outcome_reply(route_decision, actions) is not None
         art_card = _article_card_from_actions(actions)
-        if art_card and not has_clarification:
+        if art_card and not has_clarification and not plan_turn:
             _drop_speculation()
             reply = (f"{lead_in}\n\n{art_card}") if lead_in else art_card
             yield {"type": "status", "message": "Writing response"}
@@ -7323,7 +7410,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # Evergreen library — stream the card. Phase-2 invented six recycled posts
         # around an empty calendar.
         ev_card = _evergreen_card_from_actions(actions)
-        if ev_card and not has_clarification:
+        if ev_card and not has_clarification and not plan_turn:
             _drop_speculation()
             reply = (f"{lead_in}\n\n{ev_card}") if lead_in else ev_card
             yield {"type": "status", "message": "Writing response"}
@@ -7340,7 +7427,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # Honest posting times — stream the card on cadence. Phase-2 invented
         # "Tuesday 10am is best for LinkedIn" around an unknown basis.
         times_card = _best_times_card_from_actions(actions)
-        if times_card and not has_clarification:
+        if times_card and not has_clarification and not plan_turn:
             _drop_speculation()
             reply = (f"{lead_in}\n\n{times_card}") if lead_in else times_card
             yield {"type": "status", "message": "Writing response"}
@@ -7357,7 +7444,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # Sprout inbox — stream the bucket counts as-is. Phase-2 invented comments
         # around an empty sweep, or quoted a stray community_reply as the inbox.
         inbox_card = _community_inbox_card_from_actions(actions)
-        if inbox_card and not has_clarification:
+        if inbox_card and not has_clarification and not plan_turn:
             _drop_speculation()
             reply = (f"{lead_in}\n\n{inbox_card}") if lead_in else inbox_card
             yield {"type": "status", "message": "Writing response"}
@@ -7375,7 +7462,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # into "Absolutely! Zavorik integrates natively with Slack via OAuth".
         cr_card = _community_reply_card_from_actions(
             actions, plain=getattr(self, "_reply_output_only", False))
-        if cr_card and not has_clarification:
+        if cr_card and not has_clarification and not plan_turn:
             _drop_speculation()
             reply = (f"{lead_in}\n\n{cr_card}") if lead_in else cr_card
             yield {"type": "status", "message": "Writing response"}
@@ -7416,7 +7503,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # deterministic text, skip asking an LLM to reproduce it and use it directly -
         # the same fix already applied at the specialist/director layer, one level up.
         det_deliverable = None
-        if has_delegation and not has_clarification:
+        if has_delegation and not has_clarification and not plan_turn:
             for a in actions:
                 if a.get("type") != "department_delegated":
                     continue
@@ -7539,6 +7626,29 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "Brief intro ('Here's the joint plan:') then the full content, then ask if they "
                 "want any changes."
             })
+
+        # After the hand-back rules above, so it is the one the model reads last: a turn
+        # about a dated outcome reports the plan, not just whichever deliverable came back.
+        #
+        # The plan itself is not left to the model to restate. It is read back from the
+        # record and streamed now - a few seconds into the turn, complete - and what the
+        # model writes underneath is only what a record cannot hold.
+        plan_shown = False
+        if plan_turn:
+            started = next((a for a in actions if a.get("type") == "initiative_started"), None)
+            card = self._plan_card(started.get("initiative_id")) if started else ""
+            if card:
+                yield {"type": "status", "message": "Writing response"}
+                await asyncio.sleep(0)
+                for part in _stream_chunks(card + "\n\n"):
+                    yield {"type": "token", "content": part}
+                    await asyncio.sleep(0)
+                lead_in = f"{lead_in}\n\n{card}" if lead_in else card
+                plan_shown = True
+        dated_reply = (dated_outcome_reply(route_decision, actions, plan_shown=plan_shown)
+                       if plan_turn else None)
+        if dated_reply:
+            messages.append({"role": "system", "content": dated_reply})
 
         # Carry the streamed lead-in into the persisted reply so the saved message
         # matches what the user saw (lead-in + deliverable). phase2_reply tracks

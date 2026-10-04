@@ -36,6 +36,7 @@ KIND_LABELS = {
     "meeting_prep": "Meeting prep",
     "meeting_followup": "After meeting",
     "scheduling": "Scheduling",
+    "initiative": "Plan update",
 }
 
 

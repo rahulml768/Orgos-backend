@@ -21,6 +21,8 @@ log = get_logger(__name__)
 class OutreachSpecialist(ContentBaseAgent):
 
     ROLE = "outreach_specialist"
+    # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
+    _NAMES_PEOPLE = True
 
     def _specialty_brief(self) -> str:
         return (

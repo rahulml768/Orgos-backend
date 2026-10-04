@@ -762,6 +762,10 @@ def _delegation_outcome(
 ) -> str:
     if connect_suggestions and not _has_real_deliverable(result, artifacts, generated_assets):
         return "awaiting_connection"
+    # The team's run broke (see EmployeeAgent._result). Nothing was delivered, whatever
+    # sentence came back, and nobody downstream should read it as work.
+    if (result or {}).get("failed"):
+        return "failed"
     return "delivered"
 
 

@@ -25,6 +25,8 @@ _CRM_PROVIDERS = ("hubspot", "salesforce", "zoho_crm")
 
 class ResearchAnalyst(EmployeeAgent):
     ROLE = "research_analyst"
+    # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
+    _NAMES_PEOPLE = True
 
     def __init__(self, company_id: str, node: dict, *, depth: int = 0):
         super().__init__(company_id, node, depth=depth)

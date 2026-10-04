@@ -58,12 +58,23 @@ def test_enrichment_runs_on_qualified_leads_only():
     assert 'do_not_contact' in src
 
 
-def test_no_provider_means_no_contacts_rather_than_invented_ones():
+def test_no_provider_means_reading_their_own_site_rather_than_inventing():
     """The failure this whole system is built to avoid: firstname@company.com looks exactly
-    like an address somebody gave us."""
+    like an address somebody gave us.
+
+    No provider used to mean a refusal. It now means the company's own public pages are
+    read (public_contacts) - which is still not inventing: a person is kept only if the
+    page names them, and an address only if the page prints it."""
+    from app.services.outreach.public_contacts import people_on
+
     src = inspect.getsource(SalesDevelopmentRep._find_contacts)
-    assert "available_provider" in src
-    assert "Nothing was invented" in src.replace('"\n                "', "")
+    assert "available_provider" in src and '"website"' in src
+    page = {"url": "https://acme.io/team", "text": "Priya Nair, Chief Executive Officer",
+            "links": [], "addresses": []}
+    kept = people_on([page], [{"name": "Priya Nair", "title": "", "email": "priya.nair@acme.io"},
+                              {"name": "Sam Carter", "title": "", "email": ""}])
+    assert [c["name"] for c in kept["contacts"]] == ["Priya Nair"]
+    assert kept["contacts"][0]["email"] == ""       # the page printed no address: none is given
 
 
 def test_nobody_listed_is_reported_as_itself():

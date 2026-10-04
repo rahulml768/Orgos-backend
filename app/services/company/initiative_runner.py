@@ -1,0 +1,384 @@
+"""An initiative's steps run themselves, each on its day.
+
+Until this existed an initiative was a list Alex kept. The founder said "we launch next
+week", the plan was recorded with its dates, and then nothing moved unless they came back
+and asked for each piece - between turns nothing happens at all. The plan knew the launch
+was on the 12th; nobody acted on knowing it. A plan that waits to be asked is a reminder,
+and the founder already had the reminder.
+
+So a step that belongs to a TEAM is handed to that team when its day comes, exactly as Alex
+would hand it over in chat, and the founder is told what came back - in the conversation
+where they asked, so "change the headline" lands where the context already is.
+
+WHAT IT MAY DO: PREPARE. Nobody is watching this run, so it is restricted (see
+EmployeeAgent._apply_restriction) with drafting allowed: teammates research, write, design
+and raise approvals. Nothing is published, sent or spent here - the approval is where that
+happens, and it waits for the founder as it always does.
+
+WHAT DECIDES WHEN: THE PLAN. A step runs on the date the plan gave it (or as soon as it can,
+if it has none), once everything it waits on is done. The dates the founder was shown are
+the dates things happen - there is no second schedule to disagree with the first.
+"""
+from __future__ import annotations
+
+import json
+import threading
+from datetime import date, datetime, timedelta, timezone
+
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+#: A step left in_progress this long was being run by something that died (a deploy, a
+#: crash). Four times the longest a real run takes, so a slow one is never run twice.
+STALE_AFTER_MINUTES = 60
+
+#: Background ticks do one step per company: each is a department's worth of work, and
+#: the next tick is thirty minutes away. The run started the moment a plan is made does
+#: today's steps in one go (see `start_now`), bounded by this.
+MAX_STEPS_AT_KICKOFF = 3
+
+#: What Alex holds in this run: the hand-off, and enough reading to brief it properly.
+#: Passing an override is also what marks the run restricted, and that travels.
+STEP_TOOLS = frozenset({
+    "delegate_to_department", "delegate_to_specialist",
+    "search_memory", "find_deliverable", "get_brand_strategy",
+})
+
+STEP_BRIEF = """[A STEP OF THE PLAN IS DUE - nobody asked just now; the founder asked when the plan was made]
+You are Alex. The founder set an outcome with a date, the plan below was agreed, and today
+one step of it belongs to one of your teams. Get that step done by them, now.
+
+Hand it to the team named as its owner with ONE delegate_to_department call. Brief them the
+way you would in chat: what has to exist when they finish, what it is for, the date it
+serves, and what the steps before it already produced. Use what the company profile and
+memory hold; do not ask the founder anything first.
+
+This run prepares. The team may research, write, design and raise an approval for anything
+that would publish, send or spend - they cannot do those things themselves here, and
+neither can you. If the step is itself a publish or a send, what "done" means today is
+that it is ready and its approval is waiting for the founder.
+
+Nobody reads this work before the founder does, so say in the brief what you would catch
+if you were watching: nothing in it may be invented. A person, a contact detail, a
+customer, a price or a figure that did not come from something the team actually read is
+left out, or written down as still to be found - never filled in to make the work look
+complete. A short list of real things is worth more than a full one nobody can trust.
+
+Then reply with ONLY a JSON object:
+{"status": "done" | "blocked", "summary": "one or two sentences: what now exists",
+ "needs_founder": "what only they can do next, or empty"}
+"blocked" is for a step that genuinely could not be done - a tool that is not connected,
+something only the founder knows. Say exactly what is missing in "summary".
+"""
+
+
+def due_steps(steps: list[dict], team_names: list[str], today: date,
+              *, stale_before: datetime | None = None) -> list[dict]:
+    """The steps to work on now, in the order to do them. Pure: no clock, no database.
+
+    A step is due when it is a team's (its owner names an installed team), it has not been
+    started (or was started by a run that died), everything it waits on is done, and its
+    day has come - a step with no date of its own is due as soon as it is unblocked.
+    """
+    teams = {t.strip().lower(): t for t in team_names if (t or "").strip()}
+    done = {s["id"] for s in steps if s.get("status") == "done"}
+    known = {s["id"] for s in steps}
+    out = []
+    for step in steps:
+        team = owning_team(step.get("owner"), teams)
+        if not team:
+            continue
+        status = step.get("status")
+        if status == "in_progress":
+            if not (stale_before and _moment(step.get("updated_at")) < stale_before):
+                continue
+        elif status != "pending":
+            continue
+        # A dependency that is no longer among the live steps belonged to an initiative
+        # that has since closed. It cannot be waited on, so it does not hold this one up.
+        if any(d in known and d not in done for d in (step.get("depends_on") or [])):
+            continue
+        due = _day(step.get("due_date"))
+        if due and due > today:
+            continue
+        out.append({**step, "team": team})
+    out.sort(key=lambda s: (_day(s.get("due_date")) or today, s.get("position") or 0))
+    return out
+
+
+def owning_team(owner: str | None, teams: dict[str, str]) -> str | None:
+    """The installed team an owner names, or None when it is the founder's or nobody's."""
+    text = (owner or "").strip().lower()
+    if not text:
+        return None
+    if text in teams:
+        return teams[text]
+    # "Marketing team" and "the Sales department" still mean the team.
+    for key, name in teams.items():
+        if text.startswith(key + " ") or text.endswith(" " + key) or f" {key} " in f" {text} ":
+            return name
+    return None
+
+
+def _day(value) -> date | None:
+    try:
+        return date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return None
+
+
+def _moment(value) -> datetime:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def what_runs(company_id: str, initiative_id: str) -> dict:
+    """For one plan: how many steps a team owns, and which of them start today.
+
+    Asked by the turn that records the plan, so its reply says exactly what the runner is
+    about to do - the same `due_steps` decides both. {"team_steps": int, "today": [titles]}
+    """
+    from app.repositories.department_repository import DepartmentRepository
+    from app.repositories.initiative_repository import InitiativeRepository
+    from app.services.company.company_clock import local_now
+
+    steps = [s for s in InitiativeRepository().all_active_steps(company_id)
+             if str(s.get("initiative_id")) == str(initiative_id)]
+    names = [d.get("name") or "" for d in DepartmentRepository().get_by_company(company_id) or []]
+    teams = {t.strip().lower(): t for t in names if t.strip()}
+    return {
+        "team_steps": sum(1 for s in steps if owning_team(s.get("owner"), teams)),
+        "today": [str(s.get("title")) for s in due_steps(steps, names, local_now(company_id).date())],
+    }
+
+
+class InitiativeRunner:
+
+    def run_for_all_companies(self) -> dict:
+        from app.repositories.company_repository import CompanyRepository
+        counts = {"done": 0, "blocked": 0, "failed": 0}
+        for company in CompanyRepository().get_all():
+            try:
+                result = self.run_for_company(company["id"], company=company)
+                for key in counts:
+                    counts[key] += int(result.get(key, 0))
+            except Exception as exc:
+                counts["failed"] += 1
+                log.warning(f"initiative runner failed for {company.get('id')}: {exc}")
+        return counts
+
+    def run_for_company(self, company_id: str, *, company: dict | None = None,
+                        limit: int = 1) -> dict:
+        from app.repositories.company_repository import CompanyRepository
+        from app.repositories.department_repository import DepartmentRepository
+        from app.repositories.initiative_repository import InitiativeRepository
+        from app.services.company.company_clock import local_now
+        from app.services.company.guardrail_service import GuardrailService
+
+        counts = {"done": 0, "blocked": 0, "failed": 0}
+        repo = InitiativeRepository()
+        steps = repo.all_active_steps(company_id)
+        if not steps:
+            return counts
+        # The same switch that turns the rest of the background work off. A settings read
+        # that fails must not quietly turn this on.
+        if not GuardrailService().get_guardrails(company_id).get("monitoring_enabled", True):
+            return {**counts, "skipped": True}
+        company = company or CompanyRepository().get_by_id(company_id)
+        if not company:
+            return {**counts, "skipped": True}
+
+        teams = [d.get("name") or "" for d in DepartmentRepository().get_by_company(company_id) or []]
+        stale = datetime.now(timezone.utc) - timedelta(minutes=STALE_AFTER_MINUTES)
+        todo = due_steps(steps, teams, local_now(company_id, company=company).date(),
+                         stale_before=stale)
+        for step in todo[:max(1, limit)]:
+            if not repo.claim_step(step["id"], company_id, stale_before=stale.isoformat()):
+                continue          # someone else has it
+            outcome = self._work(company, step, steps)
+            counts[outcome] = counts.get(outcome, 0) + 1
+        return counts
+
+    def start_now(self, company_id: str) -> None:
+        """Do today's steps without waiting for the next tick, off the caller's thread.
+
+        Called when a plan is made: the founder has just been told the first step starts
+        today, and "today" should not mean "within half an hour, when the clock comes
+        round". A daemon thread, so a restart is never held up by it - a step it leaves
+        half-done is picked up again by the stale claim.
+        """
+        def _go():
+            try:
+                self.run_for_company(company_id, limit=MAX_STEPS_AT_KICKOFF)
+            except Exception as e:
+                log.warning(f"initiative kickoff run failed for {company_id}: {e}")
+
+        threading.Thread(target=_go, name="initiative-kickoff", daemon=True).start()
+
+    # ── one step ─────────────────────────────────────────────────────────────
+
+    def _work(self, company: dict, step: dict, all_steps: list[dict]) -> str:
+        from app.repositories.initiative_repository import InitiativeRepository
+        repo = InitiativeRepository()
+        company_id = company["id"]
+        started = datetime.now(timezone.utc)
+        log.info(f"initiative step starting: '{step.get('title')}' "
+                 f"({step.get('initiative_name')}) -> {step['team']}")
+        try:
+            result = self._run_team(company, step, all_steps)
+        except Exception as e:
+            log.warning(f"initiative step run failed: {e}")
+            # Blocked, with the reason, rather than back to pending: a step that fails
+            # the same way every thirty minutes would spend a department's work each
+            # time and say nothing. Blocked is visible in every review until someone
+            # looks at it.
+            repo.set_step_status(step["id"], company_id, "blocked",
+                                 f"Could not be run automatically: {str(e)[:300]}")
+            self._tell(company, step, {"status": "blocked", "summary": str(e)[:300]}, [], all_steps)
+            return "failed"
+
+        status = "done" if result["status"] == "done" else "blocked"
+        repo.set_step_status(step["id"], company_id, status,
+                             result.get("summary") if status == "blocked" else None)
+        self._tell(company, step, result, self._approvals_since(company_id, started), all_steps)
+        return status
+
+    def _run_team(self, company: dict, step: dict, all_steps: list[dict]) -> dict:
+        """Alex hands the step to its team. Returns {status, summary, needs_founder, team}."""
+        from app.agents.ceo.agent import CeoAgent
+        from app.services.company.promise_work import team_work
+
+        siblings = [s for s in all_steps if s.get("initiative_id") == step.get("initiative_id")]
+        plan = {
+            "initiative": step.get("initiative_name"),
+            "target_date": str(step.get("effective_due") or ""),
+            "step_due_today": {"title": step.get("title"), "owner": step["team"],
+                               "due_date": step.get("due_date")},
+            "whole_plan": [{"title": s.get("title"), "owner": s.get("owner"),
+                            "due_date": s.get("due_date"), "status": s.get("status")}
+                           for s in sorted(siblings, key=lambda s: s.get("position") or 0)],
+        }
+        agent = CeoAgent(company["id"])
+        agent._response_contract = STEP_BRIEF
+        agent._tools_override = STEP_TOOLS
+        agent._drafts_allowed = True
+        agent._max_iterations_override = 6
+        agent._max_autonomous_actions = 0
+        agent._max_delegations = 1
+        prompt = STEP_BRIEF + "\nTHE PLAN (JSON):\n" + json.dumps(plan, ensure_ascii=False, default=str)
+        reply, actions = agent.run(company, history=[], user_message=prompt)
+
+        team = team_work(actions)
+        parsed = _json_object(reply)
+        delegated = [a for a in actions or [] if isinstance(a, dict)
+                     and a.get("type") == "department_delegated"]
+        if any(a.get("outcome") == "failed" for a in delegated):
+            # Raised, so `_work` marks the step blocked with this as the reason and says
+            # so. A run that broke is not a result, and "done" here would be a lie the
+            # founder has no way to catch.
+            raise RuntimeError(f"{step['team']} could not complete the run - it broke "
+                               "before producing the work. It can be run again.")
+        waiting = [a for a in delegated if a.get("outcome") == "awaiting_connection"]
+        if waiting:
+            tools = ", ".join((p or "").replace("_", " ")
+                              for p in (waiting[0].get("connect_providers") or [])) or "a tool"
+            return {"status": "blocked", "team": team, "needs_founder": f"Connect {tools}.",
+                    "summary": f"{step['team']} could not finish: {tools} is not connected."}
+        if not team["sections"]:
+            # No work came back. Whatever Alex wrote, the step is not done.
+            return {"status": "blocked", "team": team,
+                    "needs_founder": str(parsed.get("needs_founder") or ""),
+                    "summary": str(parsed.get("summary") or "").strip()
+                               or f"{step['team']} produced nothing for this step."}
+        return {"status": "blocked" if parsed.get("status") == "blocked" else "done",
+                "team": team,
+                "summary": str(parsed.get("summary") or "").strip(),
+                "needs_founder": str(parsed.get("needs_founder") or "").strip()}
+
+    @staticmethod
+    def _approvals_since(company_id: str, since: datetime) -> list[dict]:
+        """What this run left waiting for the founder's yes."""
+        try:
+            from app.repositories.approval_repository import ApprovalRepository
+            rows = ApprovalRepository().get_by_company(company_id, status="pending") or []
+            return [r for r in rows if _moment(r.get("created_at")) >= since]
+        except Exception as e:
+            log.debug(f"approvals for the step update unavailable: {e}")
+            return []
+
+    # ── telling the founder ──────────────────────────────────────────────────
+
+    def _tell(self, company: dict, step: dict, result: dict, approvals: list[dict],
+              all_steps: list[dict]) -> dict:
+        from app.services.social.digest_delivery import deliver, titled
+
+        body, chat_body = message(step, result, approvals, all_steps)
+        name = step.get("initiative_name") or "Plan"
+        return deliver(
+            company["id"], company, body, header="",
+            subject=titled(company, f"{name}: {step.get('title')}"),
+            # One conversation per initiative - the one it was started in, when it was
+            # started from a chat (CeoAgent._start_initiative gives that chat this ref).
+            kind="initiative", subject_id=str(step.get("initiative_id")),
+            chat_title=name, broadcast=False, chat_body=chat_body)
+
+
+def message(step: dict, result: dict, approvals: list[dict],
+            all_steps: list[dict]) -> tuple[str, str]:
+    """(short, full). The short one goes everywhere; the full one, with the team's own
+    work, goes in the chat where the founder can answer it."""
+    name = step.get("initiative_name") or "the plan"
+    team = result.get("team") or {}
+    makers = ", ".join(team.get("makers") or []) or step.get("team") or "The team"
+    if result.get("status") == "done":
+        lines = [f"*{name}: \"{step.get('title')}\" is done*", f"Made by {makers}."]
+        if result.get("summary"):
+            lines.append(result["summary"])
+    else:
+        lines = [f"*{name}: \"{step.get('title')}\" is stuck*",
+                 result.get("summary") or "It could not be done automatically."]
+    if approvals:
+        lines += ["", "*Waiting for your yes* - nothing goes out until you approve:"]
+        lines += [f"- {a.get('title')}" for a in approvals[:6]]
+    if result.get("needs_founder"):
+        lines += ["", f"*Needs you:* {result['needs_founder']}"]
+
+    upcoming = _next_step(step, all_steps)
+    if upcoming:
+        when = f" on {upcoming['due_date']}" if upcoming.get("due_date") else ""
+        who = upcoming.get("owner") or "nobody yet"
+        lines += ["", f"Next: \"{upcoming.get('title')}\"{when} ({who})."]
+    short = "\n".join(lines)
+    full = short + ("\n\n" + team["sections"] if team.get("sections") else "")
+    return short, full
+
+
+def _next_step(step: dict, all_steps: list[dict]) -> dict | None:
+    rest = [s for s in all_steps
+            if s.get("initiative_id") == step.get("initiative_id")
+            and s.get("id") != step.get("id") and s.get("status") in ("pending", "in_progress")]
+    rest.sort(key=lambda s: (str(s.get("due_date") or "9999"), s.get("position") or 0))
+    return rest[0] if rest else None
+
+
+def _json_object(text: str | None) -> dict:
+    """Alex's status line, or {} - never a guess at what a broken one meant."""
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = raw.strip("`")
+        raw = raw[4:].strip() if raw.lower().startswith("json") else raw.strip()
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        start, end = raw.find("{"), raw.rfind("}")
+        if 0 <= start < end:
+            try:
+                value = json.loads(raw[start:end + 1])
+                return value if isinstance(value, dict) else {}
+            except ValueError:
+                return {}
+        return {}

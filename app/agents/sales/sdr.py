@@ -153,6 +153,8 @@ def _band(total: int) -> str:
 class SalesDevelopmentRep(ContentBaseAgent):
 
     ROLE = "sales_development_rep"
+    # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
+    _NAMES_PEOPLE = True
 
     def _tools(self):
         # Research/qualification is internal work. Missing evidence is a tool result,
@@ -234,11 +236,14 @@ class SalesDevelopmentRep(ContentBaseAgent):
             ),
             tool(
                 "find_contacts",
-                "Turn qualified companies into people you can actually email - a named "
-                "buyer and a verified address, attached to the lead already in the "
-                "pipeline. Needs Apollo or Hunter connected. Run it after qualification: "
-                "every lookup costs, and a company already disqualified is not worth "
-                "buying a contact for.",
+                "Turn qualified companies into the people to reach, attached to the lead "
+                "already in the pipeline. With Apollo or Hunter connected that is a named "
+                "buyer and a verified address. With neither, it reads each company's own "
+                "public pages and returns who they name there - an address only where the "
+                "page prints one, never one built from a name. This is the ONLY way a "
+                "person or an address gets onto a lead: never write one in yourself. Run "
+                "it after qualification: a company already disqualified is not worth "
+                "finding a contact for.",
                 {
                     "company": {"type": "string", "description":
                                 "One company by name. OMIT to work the qualified leads "
@@ -989,14 +994,10 @@ class SalesDevelopmentRep(ContentBaseAgent):
         from app.services.outreach.prospect_enrichment_service import ProspectEnrichmentService, usable_email
 
         svc = ProspectEnrichmentService()
-        provider = svc.available_provider(self.company_id)
-        if not provider:
-            return self._err(
-                "find_contacts",
-                "Neither Apollo nor Hunter is connected, so there is no way to turn a "
-                "company into a contactable person. Nothing was invented - connect one in "
-                "Integrations and run this again.",
-            )
+        # With neither Apollo nor Hunter connected, the people are read off each company's
+        # own public pages instead. That finds who they are far more often than how to
+        # write to them, and the result says so - it never fills the gap with a guess.
+        provider = svc.available_provider(self.company_id) or "website"
 
         repo = LeadRepository()
         named = (args.get("company") or "").strip()
@@ -1032,6 +1033,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 )
 
         found, no_listing, failed, rows_out = 0, [], [], []
+        named_only, company_rows = 0, []
         for lead in targets:
             domain = lead.get("target_domain") or ""
             name = lead.get("company_name") or domain
@@ -1047,6 +1049,8 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 failed.append(f"{name} ({res.get('reason')})")
                 continue
             contacts = res.get("contacts") or []
+            for a in res.get("company_addresses") or []:
+                company_rows.append([name, a.get("email"), a.get("source_url")])
             if not contacts:
                 # A provider having nobody listed is not the company having nobody, and the
                 # difference is worth reporting rather than smoothing over.
@@ -1070,6 +1074,21 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 if verified is True:
                     break
             if best is None:
+                person = next((c for c in contacts if isinstance(c, dict)
+                               and (c.get("name") or "").strip()), None)
+                if res.get("provider") == "website" and person:
+                    # Their site names the person and prints no address for them. The
+                    # name goes on the lead; the address column says what is true.
+                    kept = svc.attach_person(self.company_id, domain=domain,
+                                             contact=person, lead_id=lead['id'])
+                    if kept.get("ok"):
+                        named_only += 1
+                        rows_out.append([name, person.get("name"), person.get("title"),
+                                         "not published on their site", "-",
+                                         person.get("source_url") or "-"])
+                        continue
+                    failed.append(f"{name} ({kept.get('reason')})")
+                    continue
                 failed.append(f'{name} (no usable contact email returned)')
                 continue
             out = svc.attach_to_lead(self.company_id, domain=domain, contact=best,
@@ -1082,19 +1101,32 @@ class SalesDevelopmentRep(ContentBaseAgent):
             rows_out.append([name, best.get("name"), best.get("title"), best["email"],
                              {True: "verified", False: "undeliverable"}.get(verified,
                                                                             "not checked"),
-                             len(contacts) - 1])
+                             best.get("source_url") or res.get("provider") or provider])
 
         if rows_out:
             self._publish_table(
                 "Contacts found",
-                ["company", "contact", "title", "email", "address", "others at this company"],
+                ["company", "contact", "title", "email", "address", "found on"],
                 rows_out)
-        self._auto_save(f"Contacts found for {found} companies via {provider}")
+        self._auto_save(f"Contacts found for {found + named_only} companies via {provider}")
 
         result = {"success": True, "provider": provider, "attached": found,
+                  "named_without_address": named_only,
                   "no_listing": len(no_listing), "failed": len(failed),
                   "contacts": self._sample(rows_out)}
         notes = []
+        if provider == "website":
+            notes.append("these people were read off each company's own public pages - "
+                         "nothing was looked up in a contact database and no address was "
+                         "built from a name")
+        if named_only:
+            notes.append(f"{named_only} company(ies) name the person but print no address "
+                         "for them - Hunter or Apollo is what finds and verifies one, so "
+                         "they cannot be emailed yet")
+        if company_rows:
+            result["company_addresses"] = self._sample(company_rows)
+            notes.append("the company_addresses are general inboxes printed on those "
+                         "sites, not a person's address - say which is which")
         if no_listing:
             notes.append(f"{len(no_listing)} company(ies) had nobody listed with this "
                          f"provider - that is not the same as having nobody: "

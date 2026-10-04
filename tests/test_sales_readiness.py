@@ -21,8 +21,9 @@ def _director(connected=()):
 def test_a_company_with_nothing_connected_still_has_most_of_the_team():
     res, _ = _director()._sales_readiness({})
     assert res["working_now"] >= 25
-    assert set(res["blocked"]) == {"find_contacts", "launch_campaign",
-                                   "add_to_outreach_campaign"}
+    # Finding people no longer waits on a paid finder: with none connected it reads each
+    # company's own site (public_contacts). Only sending at volume is still blocked.
+    assert set(res["blocked"]) == {"launch_campaign", "add_to_outreach_campaign"}
     assert res["connected"] == []
 
 
@@ -36,9 +37,9 @@ def test_the_count_is_asked_of_the_department_not_written_down():
                    .split("\n")[0])
 
 
-def test_connecting_the_free_thing_unblocks_the_paid_looking_thing():
-    """Hunter has a free tier and unblocks contact finding - a founder told to buy a $97/mo
-    sender first will do neither."""
+def test_connecting_a_finder_does_not_unblock_sending():
+    """Hunter turns a name into a verified address; it is not a sender, and a founder told
+    it unlocked campaigns would connect it and find nothing changed."""
     res, _ = _director(connected=("hunter",))._sales_readiness({})
     assert "find_contacts" not in res["blocked"]
     assert "launch_campaign" in res["blocked"]      # still needs a sender

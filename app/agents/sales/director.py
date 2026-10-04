@@ -18,6 +18,10 @@ log = get_logger(__name__)
 class SalesDirector(EmployeeAgent):
 
     ROLE = "sales_director"
+    # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
+    _NAMES_PEOPLE = True
+    # Measured sending prospect lists to the analyst - see EmployeeAgent.
+    _SECOND_LOOK_AT_HANDOFFS = True
 
     # ── Dynamic team brief ────────────────────────────────────────────────────
 
@@ -272,8 +276,9 @@ class SalesDirector(EmployeeAgent):
          "the team can actually send the emails it writes, and a lead moves to contacted "
          "on its own"),
         ("hunter", "Hunter", "has a free tier",
-         "a researched company becomes a named person with an address we verified, instead "
-         "of a company and a job title you look up yourself"),
+         "a researched company becomes a named person with an address we verified. Without "
+         "it the team reads who they are off the company's own site, which finds the name "
+         "far more often than a way to write to them"),
         ("apollo", "Apollo", "paid",
          "the same, plus finding people by role at scale"),
         ("instantly", "Instantly or Lemlist", "around $97/mo",
@@ -286,8 +291,11 @@ class SalesDirector(EmployeeAgent):
     #: Tools that cannot run without one of the above. Everything else in the department -
     #: research, ICP, lead lists, qualification, every piece of copy, proposals, the pipeline
     #: and the forecast - runs on our own research and models, so it works from day one.
+    #:
+    #: find_contacts is no longer here. With neither finder connected it reads each
+    #: company's own public pages (services/outreach/public_contacts), so it runs - it just
+    #: returns names more often than addresses, and says so.
     BLOCKED_WITHOUT = {
-        "find_contacts": ("hunter", "apollo"),
         "launch_campaign": ("instantly", "lemlist", "reply_io", "apollo"),
         "add_to_outreach_campaign": ("instantly", "lemlist", "reply_io", "apollo"),
     }
