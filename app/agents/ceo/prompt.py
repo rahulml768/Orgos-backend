@@ -143,6 +143,7 @@ def build_system_prompt(
     scheduling_holds: list | None = None,
     playbooks: list | None = None,
     initiatives: list | None = None,
+    department_report: dict | None = None,
     refused_suggestions: list | None = None,
     open_suggestions: list | None = None,
     pending_approvals_count: int = 0,
@@ -386,6 +387,28 @@ def build_system_prompt(
         )
     else:
         initiatives_str = ""
+
+    # What the departments are doing on their own, and what they have taken to Alex. They
+    # run themselves (app/services/departments); this is how their work reaches the one
+    # who answers for the whole company, instead of each of them messaging the founder.
+    report = department_report or {}
+    d_lines = []
+    for r in report.get("requests") or []:
+        found = (r.get("payload") or {}).get("found") or []
+        d_lines.append(f"  ? [{r.get('id')}] {r.get('department')} asks you "
+                       f"({str(r.get('created_at'))[:10]}, it was looking at {len(found)} "
+                       f"stalled lead(s)): {str(r.get('reason') or '')[:300]}")
+    for line in report.get("results") or []:
+        d_lines.append(f"  · {line}")
+    if d_lines:
+        initiatives_str += (
+            "\n\n── WHAT YOUR DEPARTMENTS NEED FROM YOU, AND WHAT THEIR OWN WORK LED TO ──\n"
+            + "\n".join(d_lines) + "\n"
+            "  A ? is a decision above that department. Answer it with resolve "
+            "(kind=department_request, id, note=your decision and why) - they act on it at "
+            "their next check. Settle what the company's direction already answers; what only "
+            "the founder can decide (spending, direction) you raise with them first. Results "
+            "are counts, not verdicts: read them before you praise or push a department.")
 
     # What Alex put forward and how it landed. Memory keeps what was DISCUSSED, which is
     # why the same idea could be turned down on Monday and raised again word-for-word on

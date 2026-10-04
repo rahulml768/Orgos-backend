@@ -240,6 +240,17 @@ _HANDLER_TOOLS = [
           {"suggestion": {"type": "string",
                           "description": "What you are proposing, in one line"}},
           ["suggestion"]),
+    _tool("resolve_department_request",
+          "Answer something a department took to you - a decision above its own remit "
+          "(money, another department's work, the company's direction). `answer` is your "
+          "call and the reason, in a sentence or two; the department acts on it at its next "
+          "check. Settle what the company's direction already answers. What only the "
+          "founder can decide - spending, a change of direction - you ask them, and record "
+          "THEIR answer here, not your guess at it. Ids come from the WHAT YOUR DEPARTMENTS "
+          "NEED FROM YOU block in your context.",
+          {"signal_id": {"type": "string"},
+           "answer": {"type": "string", "description": "The decision and why"}},
+          ["signal_id", "answer"]),
     _tool("resolve_suggestion",
           "Record what the founder decided about something you proposed. `accepted` when "
           "they agree or act on it, `rejected` when they turn it down. Put their REASON in "
@@ -535,7 +546,7 @@ _FAMILY_MEMBERS = {
     "record_decision", "record_observation", "remember_preference", "track_commitment",
     "record_suggestion", "search_memory", "recall_decisions", "recall_timeline",
     "recall_conversations", "resolve_commitment", "resolve_open_question",
-    "resolve_meeting_hold",
+    "resolve_meeting_hold", "resolve_department_request",
     "resolve_suggestion", "social_pending_replies", "social_send_reply",
     "social_dismiss_reply", "accept_dynamic_team", "discard_dynamic_team",
     "analyze_website", "analyze_competitor", "refresh_company_knowledge",
@@ -691,9 +702,12 @@ _FAMILY_TOOLS = [
           "other times instead). Use meeting_time the moment the founder says yes or no "
           "to one of the held times listed in your context - that answer reaches the "
           "contact nowhere else. `id` is optional for meeting_time when only one is held. "
+          "'department_request' (something a department took to you - put your decision "
+          "and the reason in `note`; they act on it at their next check). "
           "Get the id from the lists in your context.",
           {"kind": {"type": "string",
-                    "enum": ["commitment", "question", "suggestion", "meeting_time"]},
+                    "enum": ["commitment", "question", "suggestion", "meeting_time",
+                             "department_request"]},
            "id": {"type": "string"},
            "outcome": {"type": "string",
                        "description": "done / cancelled for a commitment, accepted / "

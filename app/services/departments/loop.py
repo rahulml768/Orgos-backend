@@ -118,6 +118,92 @@ def validated_decision(raw: dict, found: list[dict], initiatives: dict[str, dict
     return out
 
 
+_FOLLOW_UP_STATE = {"approved": "approved", "executed": "approved", "sent": "approved",
+                    "rejected": "rejected", "pending": "waiting for approval"}
+_CLOSED = ("won", "converted", "lost", "disqualified")
+
+
+def results_of(row: dict, leads_now: dict[str, dict], approvals: list[dict]) -> dict:
+    """What happened to the leads one decision acted on. Pure - rows in, counts out.
+
+    Per lead: what became of its follow-up (approved, rejected by the founder, still
+    waiting, or never queued) and where it stands in the pipeline now against where it was
+    when the director picked it. Counted, never judged: whether a reply was a good one is
+    the director's call the next time they look.
+    """
+    from app.repositories.lead_repository import STAGE_ORDER
+
+    then = {f["id"]: f for f in ((row.get("payload") or {}).get("found") or [])
+            if isinstance(f, dict) and f.get("id")}
+    latest: dict[str, dict] = {}
+    for a in sorted(approvals or [], key=lambda a: str(a.get("created_at") or "")):
+        lead_id = str((a.get("payload") or {}).get("lead_id") or "")
+        if a.get("type") == "outreach_email" and lead_id:
+            latest[lead_id] = a
+    replied_at = STAGE_ORDER["replied"]
+    counts = {"acted_on": 0, "approved": 0, "rejected": 0, "waiting for approval": 0,
+              "never queued": 0, "moved forward": 0, "replied": 0, "closed": 0}
+    leads = []
+    for lead_id in row.get("acted_on") or []:
+        before = then.get(lead_id, {})
+        now = leads_now.get(lead_id)
+        a = latest.get(lead_id)
+        follow_up = _FOLLOW_UP_STATE.get(str((a or {}).get("status") or ""), "never queued")
+        stage_then = before.get("status") or "new"
+        stage_now = (now or {}).get("status") or ("gone" if now is None else "new")
+        counts["acted_on"] += 1
+        counts[follow_up] = counts.get(follow_up, 0) + 1
+        if STAGE_ORDER.get(stage_now, -1) > STAGE_ORDER.get(stage_then, -1):
+            counts["moved forward"] += 1
+        if (STAGE_ORDER.get(stage_now, -1) >= replied_at > STAGE_ORDER.get(stage_then, -1)):
+            counts["replied"] += 1
+        if stage_now in _CLOSED:
+            counts["closed"] += 1
+        leads.append({"company": before.get("company") or lead_id, "follow_up": follow_up,
+                      "stage_then": stage_then, "stage_now": stage_now})
+    return {"signal_id": row.get("id"), "department": row.get("department"),
+            "decided_on": str(row.get("created_at") or "")[:10],
+            "initiative_id": row.get("initiative_id"), "counts": counts, "leads": leads}
+
+
+def measure(company_id: str, rows: list[dict]) -> list[dict]:
+    """results_of for each decision, reading the leads and approvals they touched."""
+    from app.db.client import supabase
+
+    ids = sorted({i for r in rows for i in (r.get("acted_on") or [])})
+    if not ids:
+        return []
+    leads = {str(l["id"]): l for l in (supabase.table("leads").select("id,status")
+                                       .eq("company_id", company_id).in_("id", ids)
+                                       .execute().data or [])}
+    oldest = min(str(r.get("created_at") or "") for r in rows)
+    approvals = (supabase.table("approvals").select("type,status,payload,created_at")
+                 .eq("company_id", company_id).eq("type", "outreach_email")
+                 .gte("created_at", oldest).execute().data or [])
+    return [results_of(r, leads, approvals) for r in rows]
+
+
+def results_line(result: dict) -> str:
+    """One line a person can read: what a department did and what came of it."""
+    c = result["counts"]
+    said = [f"{c[k]} {k}" for k in ("approved", "rejected", "waiting for approval",
+                                     "never queued") if c.get(k)]
+    moved = [f"{c[k]} {k}" for k in ("moved forward", "replied", "closed") if c.get(k)]
+    return (f"{result['department']} followed up {c['acted_on']} stalled lead"
+            f"{'s' if c['acted_on'] != 1 else ''} on {result['decided_on']}: follow-ups "
+            + (", ".join(said) or "none")
+            + "; in the pipeline since: " + (", ".join(moved) or "no lead has moved yet"))
+
+
+def refusal_note(lead: dict, refusal: dict) -> str:
+    """Why a lead's last draft was not queued, said to the writer trying again."""
+    quoted = "; ".join(f'"{w}"' for w in refusal.get("what") or [])
+    if refusal.get("kind") == "claims":
+        return (f"\n- {lead['company'] or lead['id']}: it said {quoted} - nothing we have says "
+                "that. Do not say it; say you will confirm and come back to them.")
+    return f"\n- {lead['company'] or lead['id']}: it still had {quoted} - write it without the gap."
+
+
 def waiting_on_founder(company_id: str) -> set[str]:
     """Leads with a follow-up already waiting for the founder's approval."""
     try:
@@ -253,8 +339,18 @@ class DepartmentLoop:
         new_left = int(caps["max_new_initiatives_per_week"]) - new_used
         log.info(f"[{dept['name']}] waking {director.get('name')}: {len(found)} quiet lead(s) - {why}")
 
+        # What came of their earlier moves, and what Alex said to anything they raised -
+        # so a director deciding again is deciding with the results in front of them.
+        try:
+            recent = [{**r, "summary": results_line(r)} for r in
+                      measure(company_id, store.recent_work(company_id, department=dept["name"]))]
+            answer = store.answered(company_id, dept["name"], STALE_PIPELINE)
+        except Exception as e:
+            log.warning(f"[{dept['name']}] earlier results unavailable: {e}")
+            recent, answer = [], None
         raw = self._decide(company, dept, charter, director, found, active, after_days,
-                           int(caps["max_leads_per_recovery"]), new_left)
+                           int(caps["max_leads_per_recovery"]), new_left,
+                           recent=recent, answer=answer)
         decision = validated_decision(raw, found, initiatives,
                                       max_leads=int(caps["max_leads_per_recovery"]),
                                       new_left=new_left, active_count=len(active),
@@ -280,7 +376,19 @@ class DepartmentLoop:
         log.info(f"[{dept['name']}] {director.get('name')} decided {decision['decision']}: "
                  f"{decision['reason'][:160]}")
         if step and row:
-            self._work(company, dept, charter, director, decision, found, step, row)
+            try:
+                self._work(company, dept, charter, director, decision, found, step, row)
+            except Exception as e:
+                # Never left in progress: the initiative runner re-claims a step stuck that
+                # way after an hour and would run it a second time through Alex.
+                log.error(f"[{dept['name']}] work failed: {e}")
+                from app.repositories.department_signal_repository import (
+                    DepartmentSignalRepository as _Signals)
+                from app.repositories.initiative_repository import InitiativeRepository
+                InitiativeRepository().set_step_status(
+                    step["id"], company_id, "blocked",
+                    f"The work could not be run: {str(e)[:200]}. It can be run again.")
+                _Signals().set_outcome(row["id"], company_id, "failed", str(e)[:500])
         return decision["decision"]
 
     @staticmethod
@@ -295,7 +403,8 @@ class DepartmentLoop:
 
     def _decide(self, company: dict, dept: dict, charter: Charter, director: dict,
                 found: list[dict], active: list[dict], after_days: float,
-                max_leads: int, new_left: int) -> dict:
+                max_leads: int, new_left: int, *, recent: list[dict] | None = None,
+                answer: dict | None = None) -> dict:
         running = [{"initiative_id": str(i["id"]), "name": i.get("name"),
                     "target_date": i.get("target_date"), "outcome": i.get("outcome"),
                     "steps": [{"title": s.get("title"), "owner": s.get("owner"),
@@ -322,15 +431,25 @@ class DepartmentLoop:
             + ("Your department has already started as much new work this week as it may, so "
                "'new' will not be followed. "
                if new_left <= 0 else "")
-            + "Nothing your team does here can send, publish or spend - every message to a "
+            + "A lead who told us when to come back is waiting on that date, not on us: "
+            "acting before it goes against what they asked. What your earlier moves led to "
+            "is below - weigh it before repeating one. If Alex has answered something you "
+            "raised, that answer stands; act on it. "
+            "Nothing your team does here can send, publish or spend - every message to a "
             "lead waits for the founder's approval. Say in how many days you want to look "
             "again if nothing new appears. Judge only from the facts below; a fact that is "
             "not there is unknown.\n"
             'Return ONLY JSON: {"decision": "...", "reason": "...", "lead_ids": ["..."], '
             '"initiative_id": "...", "name": "...", "outcome": "...", "recheck_in_days": 3}'
         )
-        user = json.dumps({"quiet_leads": found, "work_already_running": running},
-                          ensure_ascii=False, default=str)
+        context = {"quiet_leads": found, "work_already_running": running,
+                   "what_your_earlier_moves_led_to": [
+                       {"summary": r["summary"], "leads": r["leads"]} for r in (recent or [])]}
+        if answer:
+            context["alex_answered_what_you_raised"] = {
+                "you_raised": answer.get("reason"), "on": str(answer.get("created_at"))[:10],
+                "alex_said": answer.get("outcome_note")}
+        user = json.dumps(context, ensure_ascii=False, default=str)
         try:
             from app.services.outreach.public_contacts import _ask
             return _ask(system, user[:30000])
@@ -415,13 +534,16 @@ class DepartmentLoop:
             makers.append(researcher.get("name"))
 
         approvals: list[dict] = []
+        refused: dict[str, dict] = {}            # lead_id -> the last refusal of its draft
         if not writer:
             failed = True
             outputs.append(f"Nobody in {dept['name']} writes outreach ({charter.outreach_role}).")
         elif reachable:
             todo = list(reachable)
             for attempt in range(2):
-                written = self._specialist(company, dept, charter, writer, (
+                why_refused = "".join(refusal_note(by_id[i], refused[i])
+                                      for i in todo if i in refused)
+                written, notes = self._specialist(company, dept, charter, writer, (
                     f"{why_now}\n\nTHE LEADS, exactly as the pipeline has them:\n"
                     f"{brief_for(found, todo)}"
                     + (f"\n\nWHAT RESEARCH FOUND:\n{research}" if research else "")
@@ -435,7 +557,12 @@ class DepartmentLoop:
                     "send_outreach_email call, passing that lead's lead_id, to, subject and "
                     f"body. That is {len(todo)} send_outreach_email call(s). Each one waits "
                     "for the founder's approval; nothing is sent. Report per lead what you "
-                    "queued."))
+                    "queued."
+                    + (f"\n\nLAST TIME THESE WERE NOT QUEUED, AND WHY:{why_refused}"
+                       if why_refused else "")))
+                for note in notes:
+                    if note.get("lead_id") in by_id:
+                        refused[note["lead_id"]] = note
                 if written is None:
                     failed = True
                     break
@@ -454,6 +581,10 @@ class DepartmentLoop:
         output = "\n\n".join(outputs).strip()
         approvals = InitiativeRunner._approvals_since(company_id, started)
         missing = uncovered(reachable, approvals)
+        # Queued, but saying something about our product that nothing on file supports.
+        # The founder is told which sentence, so the approval is a real check.
+        to_check = [(by_id[i]["company"] or i, refused[i]["what"]) for i in reachable
+                    if i not in missing and (refused.get(i) or {}).get("kind") == "flagged"]
         if failed:
             status, why = "blocked", ("The team's run broke before it produced the work - "
                                       "it can be run again.")
@@ -476,7 +607,7 @@ class DepartmentLoop:
                                                  (why + "\n\n" if why else "") + output[:1000])
         self._tell(company, dept, director, decision, found, step, output, failed, approvals,
                    missing=[by_id[m]["company"] or m for m in missing] + no_address,
-                   makers=makers)
+                   makers=makers, to_check=to_check)
         return status
 
     @staticmethod
@@ -519,8 +650,9 @@ class DepartmentLoop:
 
     @staticmethod
     def _specialist(company: dict, dept: dict, charter: Charter, node: dict,
-                    task: str) -> str | None:
-        """One teammate's run, unattended. Their output, or None when the run broke."""
+                    task: str) -> tuple[str | None, list[dict]]:
+        """One teammate's run, unattended: (their output or None when the run broke,
+        the drafts their tools refused)."""
         from app.agents.job_file import JobFile
         from app.agents.registry import agent_for
 
@@ -535,14 +667,16 @@ class DepartmentLoop:
             result = agent.run(task, context=charter.text())
         except Exception as e:
             log.warning(f"[{dept['name']}] {node.get('role')} run failed: {e}")
-            return None
+            return None, list(getattr(agent, "_refused_drafts", None) or [])
         out = (result.get("output") or "").strip()
-        return None if result.get("failed") or not out else out
+        refused = list(getattr(agent, "_refused_drafts", None) or [])
+        return (None if result.get("failed") or not out else out), refused
 
     @staticmethod
     def _tell(company: dict, dept: dict, director: dict, decision: dict, found: list[dict],
               step: dict, output: str, failed: bool, approvals: list[dict],
-              missing: list[str] | None = None, makers: list[str] | None = None) -> None:
+              missing: list[str] | None = None, makers: list[str] | None = None,
+              to_check: list[tuple[str, list[str]]] | None = None) -> None:
         """One message, in Alex's thread for this initiative - not a message from each agent."""
         from app.services.social.digest_delivery import deliver, titled
 
@@ -560,6 +694,11 @@ class DepartmentLoop:
             lines += [f"- {a.get('title')}" for a in approvals[:10]]
         elif not failed:
             lines += ["", "Nothing is waiting for your approval from this."]
+        if to_check:
+            lines += ["", "*Check before you approve* - these say something about our product "
+                          "that nothing on file supports:"]
+            lines += [f"- {name}: " + "; ".join(f'"{w}"' for w in what)
+                      for name, what in to_check]
         if missing and not failed:
             lines += ["", f"*No follow-up prepared for:* {', '.join(missing)}. {who} will look "
                           "at these again when the pipeline is next checked."]

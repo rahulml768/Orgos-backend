@@ -53,6 +53,42 @@ class DepartmentSignalRepository(BaseRepository):
         except Exception as e:
             log.warning(f"signal outcome not saved for {signal_id}: {e}")
 
+    def open_requests(self, company_id: str, days: int = 14) -> list[dict]:
+        """What departments have taken to Alex and nobody has answered yet."""
+        return self._run(self._db.table(self._table).select("*")
+                         .eq("company_id", company_id).eq("decision", "escalate")
+                         .is_("outcome", "null").gte("created_at", self.since(days).isoformat())
+                         .order("created_at", desc=True).limit(10))
+
+    def recent_work(self, company_id: str, days: int = 14,
+                    department: str | None = None) -> list[dict]:
+        """Decisions that put work in motion, newest first - what results are measured on."""
+        q = (self._db.table(self._table).select("*")
+             .eq("company_id", company_id).in_("decision", ["new", "existing"])
+             .gte("created_at", self.since(days).isoformat()))
+        if department:
+            q = q.eq("department", department)
+        return self._run(q.order("created_at", desc=True).limit(20))
+
+    def answered(self, company_id: str, department: str, kind: str) -> dict | None:
+        """The latest escalation from this department that Alex has answered."""
+        rows = self._run(self._db.table(self._table).select("*")
+                         .eq("company_id", company_id).eq("department", department)
+                         .eq("kind", kind).eq("decision", "escalate").eq("outcome", "answered")
+                         .order("created_at", desc=True).limit(1))
+        return rows[0] if rows else None
+
+    def answer(self, signal_id: str, company_id: str, answer: str) -> dict | None:
+        """Alex's answer to an escalation. The director is due to look again at once, so
+        the answer is acted on at the next tick rather than at their old recheck date."""
+        now = datetime.now(timezone.utc).isoformat()
+        rows = self._run(self._db.table(self._table)
+                         .update({"outcome": "answered", "outcome_note": (answer or "")[:1000],
+                                  "recheck_after": now})
+                         .eq("id", signal_id).eq("company_id", company_id)
+                         .eq("decision", "escalate"))
+        return rows[0] if rows else None
+
     @staticmethod
     def since(days: float) -> datetime:
         return datetime.now(timezone.utc) - timedelta(days=days)

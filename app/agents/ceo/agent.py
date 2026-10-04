@@ -1365,6 +1365,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "scheduling_holds": lambda: self._scheduling_holds(cid),
                     "playbooks": lambda: self._playbooks_for_prompt(cid),
                     "initiatives": lambda: self._initiatives(cid),
+                    "department_report": lambda: self._department_report(cid),
                     "refused": lambda: self._refused_suggestions(cid),
                     "proposed": lambda: self._open_suggestions(cid),
                 },
@@ -1382,6 +1383,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "insights": [], "search_config": None, "open_questions": [],
                     "scheduling_holds": [],
                     "playbooks": [], "initiatives": [], "refused": [], "proposed": [],
+                    "department_report": {},
                 },
             )
             departments = data["departments"]
@@ -1409,6 +1411,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 scheduling_holds=data.get("scheduling_holds") or [],
                 playbooks=data["playbooks"],
                 initiatives=data["initiatives"],
+                department_report=data.get("department_report") or {},
                 refused_suggestions=data["refused"],
                 open_suggestions=data["proposed"],
                 pending_approvals_count=data["pending_approvals"],
@@ -1468,6 +1471,36 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             return ReflectionService().recent_insights(company_id, limit=4)
         except Exception:
             return []
+
+    def _open_department_requests_line(self) -> str:
+        """The requests departments are waiting on, named, for a turn that captures an
+        answer. Measured: told in general that an answer closes an open item, Alex filed
+        the founder's answer to Sales as a company decision and left Sales waiting, one
+        time in two. With the open item in front of it, the mapping is not a search."""
+        try:
+            from app.repositories.department_signal_repository import DepartmentSignalRepository
+            rows = DepartmentSignalRepository().open_requests(self.company_id)
+        except Exception:
+            return ""
+        if not rows:
+            return ""
+        return ("\nOpen department requests right now - if this message answers one, resolve "
+                "it (kind=department_request) with that id:\n" + "\n".join(
+                    f"- [{r.get('id')}] {r.get('department')}: {str(r.get('reason') or '')[:200]}"
+                    for r in rows[:5]))
+
+    def _department_report(self, company_id: str) -> dict:
+        """What departments have raised to Alex, and what their own work has led to."""
+        try:
+            from app.repositories.department_signal_repository import DepartmentSignalRepository
+            from app.services.departments.loop import measure, results_line
+            store = DepartmentSignalRepository()
+            return {"requests": store.open_requests(company_id),
+                    "results": [results_line(r) for r in
+                                measure(company_id, store.recent_work(company_id, days=14))[:5]]}
+        except Exception as e:
+            log.debug(f"department report unavailable: {e}")
+            return {}
 
     def _initiatives(self, company_id: str) -> list:
         """What the company is in the middle of, with its steps."""
@@ -1962,6 +1995,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "commitment": "resolve_commitment", "question": "resolve_open_question",
                 "suggestion": "resolve_suggestion",
                 "meeting_time": "resolve_meeting_hold",
+                "department_request": "resolve_department_request",
             },
             "default": "commitment",
         },
@@ -2099,6 +2133,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         elif target == "resolve_suggestion":
             args = {"suggestion_id": row_id, "outcome": outcome or "accepted",
                     "note": note, **args}
+        elif target == "resolve_department_request":
+            args = {"signal_id": row_id, "answer": note or outcome, **args}
         elif target in ("social_send_reply", "social_dismiss_reply", "accept_dynamic_team",
                         "discard_dynamic_team"):
             # These carry their own id names; `id` is the family's uniform spelling.
@@ -2397,6 +2433,9 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
             if name == "resolve_suggestion":
                 return self._resolve_suggestion(args)
+
+            if name == "resolve_department_request":
+                return self._resolve_department_request(args)
 
             if name == "resolve_meeting_hold":
                 return self._resolve_meeting_hold(args)
@@ -3053,6 +3092,29 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         return (
             {"success": True, "suggestion_id": row["id"]},
             {"type": "suggestion_recorded", "suggestion_id": row["id"]},
+        )
+
+    def _resolve_department_request(self, args: dict) -> tuple[dict, dict]:
+        signal_id = str(args.get("signal_id") or "").strip()
+        answer = " ".join(str(args.get("answer") or "").split())
+        if not signal_id or not answer:
+            return ({"error": "signal_id and answer are required"},
+                    {"type": "error", "tool": "resolve_department_request"})
+        from app.repositories.department_signal_repository import DepartmentSignalRepository
+        try:
+            row = DepartmentSignalRepository().answer(signal_id, self.company_id, answer)
+        except Exception as e:
+            return ({"error": f"could not record the answer: {str(e)[:120]}"},
+                    {"type": "error", "tool": "resolve_department_request"})
+        if not row:
+            return ({"success": False, "error": "no open request with that id"},
+                    {"type": "error", "tool": "resolve_department_request"})
+        _invalidate_snapshot(self.company_id)
+        return (
+            {"success": True, "department": row.get("department"),
+             "note": f"{row.get('department')} acts on this at its next check."},
+            {"type": "department_request_answered", "signal_id": signal_id,
+             "department": row.get("department")},
         )
 
     def _resolve_suggestion(self, args: dict) -> tuple[dict, dict]:
@@ -6643,12 +6705,17 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "key_results with target_value + unit); movement on an existing goal → "
                 "update_key_result; a business metric/number → log_metric; how they work or want "
                 "things done → remember_preference; something either of you is now on the hook "
-                "for → track_commitment. These tools run RIGHT NOW, not later, so never say "
+                "for → track_commitment. If what they said ANSWERS something already open in "
+                "your context - a question you asked them, a request one of your departments "
+                "took to you - that answer is what closes it: resolve with the matching kind "
+                "and id, their words in note. Recording it anywhere else leaves the asker "
+                "still waiting. These tools run RIGHT NOW, not later, so never say "
                 "'I'll log that' or 'noted, I'll track it' - that is a hallucination unless you "
                 "called the tool. Capture FIRST, then answer. Capturing is instant and blocks "
                 "nothing: if you also need details before you can act on it, save what they gave "
                 "you and ask your question in the same reply - never withhold the save until "
                 "they answer. If the fact is already recorded and unchanged, don't duplicate it."
+                + self._open_department_requests_line()
             )})
         # An outcome due by a date is run, not discussed - see turn_steering.
         dated_brief = dated_outcome_brief(

@@ -601,11 +601,26 @@ class OutreachSpecialist(ContentBaseAgent):
         gaps = list(dict.fromkeys(placeholders_left(subject + "\n" + body)
                                   + bracket_notes(subject + "\n" + body)))
         if gaps:
+            self._note_refusal(args, "gaps", gaps[:4])
             return self._err(
                 "send_outreach_email",
                 f"Not queued: it still has {', '.join(gaps[:4])} in it. Write it without them - "
                 "sign it with the sender's own name, and leave out a link, file or document "
                 "you do not actually have rather than promising or pointing to one.")
+
+        # What it says about OUR product has to be something we have said about it.
+        # Measured: asked by a lead whether it works with HubSpot, a follow-up answered
+        # "Zavorik's AI OS can sync with HubSpot's CRM and marketing tools" - in nothing
+        # the writer had read.
+        #
+        # FLAGGED, NOT REFUSED. As a hard gate the judge cost more than it caught: on a
+        # live run it refused "I'll confirm the options and get back to you" nine times,
+        # the writer spent its whole run on one lead, and four of five leads got nothing.
+        # A placeholder is a fact a regex can see and is refused above; whether a sentence
+        # claims something is a model's reading, so it goes to the person approving, named.
+        flagged = self._unsupported_product_claims(subject, body)
+        if flagged:
+            self._note_refusal(args, "flagged", flagged[:4])
 
         # Opt-out is checked before anything else, and it is not a judgement call.
         #
@@ -635,7 +650,8 @@ class OutreachSpecialist(ContentBaseAgent):
         from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
-            title=f"Send outreach email to {to}: {subject[:60]}",
+            title=(f"Send outreach email to {to}: {subject[:60]}"
+                   + (" - CHECK: claims about our product not on file" if flagged else "")),
             type="outreach_email",
             payload={
                 "to": to,
@@ -646,6 +662,9 @@ class OutreachSpecialist(ContentBaseAgent):
                 "deliverability": deliverability,
                 "provider": "gmail",
                 "drafted_by": self.node.get("name"),
+                # What the person approving should check first: sentences about our own
+                # product that nothing on file says. Shown with the draft, not hidden.
+                "claims_to_check": flagged,
             },
             department_id=self._dept_id,
             risk_level="medium",
@@ -667,6 +686,12 @@ class OutreachSpecialist(ContentBaseAgent):
                   "instruction": "Say clearly that it is waiting for approval and NOT sent. Show the "
                                  "subject and body so the approver reads the actual words before "
                                  "deciding, and never imply the email has gone out."}
+        if flagged:
+            result["claims_to_check"] = flagged
+            result["instruction"] += (
+                " Also say which sentences state something about our product that nothing on "
+                "file supports - the approver has to check those before it goes: "
+                + " | ".join(f'"{f}"' for f in flagged))
         if lead:
             result["lead_id"] = lead.get("id")
             result["thread_recorded"] = bool(recorded)
@@ -682,6 +707,82 @@ class OutreachSpecialist(ContentBaseAgent):
             {"type": "approval_requested", "approval_id": approval["id"],
              "title": approval.get("title"), "risk": "medium", "agent": self.ROLE},
         )
+
+    def _note_refusal(self, args: dict, kind: str, what: list[str]) -> None:
+        """Kept on the run, so whoever started it can say why a lead got no follow-up -
+        and take to someone what only they can answer (see departments/loop)."""
+        log.info(f"outreach draft to {args.get('to')} "
+                 + ("queued with claims to check" if kind == "flagged" else f"not queued ({kind})")
+                 + f": {what[:2]}")
+        refused = getattr(self, "_refused_drafts", None)
+        if refused is None:
+            refused = self._refused_drafts = []
+        refused.append({"lead_id": str(args.get("lead_id") or ""), "to": args.get("to"),
+                        "kind": kind, "what": what})
+
+    def _unsupported_product_claims(self, subject: str, body: str) -> list[str]:
+        """Sentences stating what our product does that nothing the writer read supports.
+
+        A model reads them; code keeps only sentences that really are in the email, so a
+        judge that misquotes cannot block a draft. A judge that fails lets the draft
+        through to the approval, which a person still reads - refusing every email during
+        an outage would be the larger harm.
+        """
+        import json as _json
+        from app.agents.base import llm
+
+        email = f"Subject: {subject}\n\n{body}"
+        # The company's own description first and whole; the run's reading after it, cut
+        # from the front when long. Cut the other way round, the profile - the one place
+        # the product is described - was what fell off.
+        try:
+            about_us = self._grounded_context("what our product does", "",
+                                              recall_query="what our product does and works with")
+        except Exception as e:
+            log.warning(f"product facts unavailable for the claim check: {e}")
+            about_us = ""
+        sources = about_us[:10000] + "\n\n" + self._read_this_run()[-14000:]
+        try:
+            resp = llm([
+                {"role": "system", "content": (
+                    "You check a sales email before a person approves it. SOURCES are "
+                    "everything the writer had about the company sending it.\n"
+                    "A CLAIM is a sentence asserting a fact about the SENDER's own product or "
+                    "offer: a feature it has, a tool it works with, a price or discount, a "
+                    "result it has produced. An offer to send, check or confirm something, a "
+                    "question, a reference to what the recipient said, and a greeting are "
+                    "never claims - they assert nothing about the product.\n"
+                    "List each CLAIM in the EMAIL that the SOURCES do not support, with the "
+                    "fact it asserts written out. If you cannot write out a fact about the "
+                    "product, it is not a claim - leave it out. Say whether the sentence "
+                    "states that fact as TRUE (stated_as_true: true), or only names the topic "
+                    "- mentions it, asks about it, or says someone will check it "
+                    "(stated_as_true: false). Copy each sentence exactly. Return ONLY JSON: "
+                    '{"claims": [{"sentence": "...", "asserts": "...", "stated_as_true": true}]}')},
+                {"role": "user", "content": f"SOURCES:\n{sources}\n\nEMAIL:\n{email}"},
+            ], None, 0.0, max_tokens=700)
+            raw = (resp.choices[0].message.content or "").strip()
+            start, end = raw.find("{"), raw.rfind("}")
+            data = _json.loads(raw[start:end + 1]) if 0 <= start < end else {}
+        except Exception as e:
+            log.warning(f"product claim check skipped: {e}")
+            return []
+        flat = " ".join(email.split()).lower()
+        said = data.get("claims") if isinstance(data, dict) else None
+        out = []
+        for c in said or []:
+            if not isinstance(c, dict):
+                continue
+            sentence = " ".join(str(c.get("sentence") or "").split())
+            # No fact written out means the judge could not say what it claims - which
+            # was every offer and every "I'll confirm" it flagged before this was asked.
+            # And only what it states as true: "you asked whether it works with HubSpot -
+            # I'll confirm" names the topic and was blocked as if it had answered it.
+            if (len(sentence.split()) >= 3 and len(str(c.get("asserts") or "").split()) >= 2
+                    and c.get("stated_as_true") is True
+                    and sentence.lower().rstrip(".") in flat):
+                out.append(sentence)
+        return out
 
     # ── Pipeline plumbing ─────────────────────────────────────────────────────
 

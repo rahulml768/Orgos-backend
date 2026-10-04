@@ -339,3 +339,209 @@ def test_a_lead_whose_follow_up_waits_for_the_founder_is_not_stalled_on_sales(wi
     wired["waiting"] = {"a", "b"}
     loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co"}, now=NOW)
     assert wired["store"].recorded[0]["subject_ids"] == ["new"]
+
+
+# ── what the department's work led to ───────────────────────────────────────
+
+def _row(acted, found):
+    return {"id": "sig-1", "department": "Sales", "created_at": "2026-10-04T10:00:00+00:00",
+            "acted_on": acted, "payload": {"found": found}}
+
+
+def test_results_count_what_became_of_each_follow_up_and_each_lead():
+    from app.services.departments.loop import results_line, results_of
+
+    found = [{"id": "a", "company": "Acme", "status": "contacted"},
+             {"id": "b", "company": "Beta", "status": "qualified"},
+             {"id": "c", "company": "Cora", "status": "replied"},
+             {"id": "d", "company": "Dune", "status": "contacted"}]
+    leads_now = {"a": {"status": "replied"}, "b": {"status": "qualified"},
+                 "c": {"status": "lost"}, "d": {"status": "contacted"}}
+    approvals = [
+        {"type": "outreach_email", "status": "pending", "payload": {"lead_id": "a"}, "created_at": "1"},
+        {"type": "outreach_email", "status": "approved", "payload": {"lead_id": "a"}, "created_at": "2"},
+        {"type": "outreach_email", "status": "rejected", "payload": {"lead_id": "b"}, "created_at": "1"},
+        {"type": "outreach_email", "status": "pending", "payload": {"lead_id": "c"}, "created_at": "1"},
+        {"type": "landing_page_publish", "status": "approved", "payload": {"lead_id": "d"}, "created_at": "1"},
+    ]
+    r = results_of(_row(["a", "b", "c", "d"], found), leads_now, approvals)
+    c = r["counts"]
+    assert (c["approved"], c["rejected"], c["waiting for approval"], c["never queued"]) == (1, 1, 1, 1)
+    assert c["replied"] == 1 and c["moved forward"] == 1 and c["closed"] == 1
+    line = results_line(r)
+    assert line.startswith("Sales followed up 4 stalled leads on 2026-10-04")
+    assert "1 replied" in line and "1 rejected" in line
+
+
+def test_nothing_moved_is_said_as_that():
+    from app.services.departments.loop import results_line, results_of
+    r = results_of(_row(["a"], [{"id": "a", "status": "contacted"}]), {"a": {"status": "contacted"}}, [])
+    assert "no lead has moved yet" in results_line(r) and "1 never queued" in results_line(r)
+
+
+# ── what a department raises reaches Alex, and Alex's answer reaches it back ─
+
+def test_alex_sees_what_departments_raised_and_what_their_work_led_to():
+    from app.agents.ceo.prompt import build_system_prompt
+    text = build_system_prompt(
+        company={"name": "Zavorik"}, connected_integrations=[], departments=[],
+        department_report={
+            "requests": [{"id": "sig-9", "department": "Sales", "created_at": "2026-10-05T09:00:00",
+                          "reason": "Recovering these needs a paid contact finder.",
+                          "payload": {"found": [{"id": "a"}, {"id": "b"}]}}],
+            "results": ["Sales followed up 4 stalled leads on 2026-10-04: follow-ups 2 approved"]})
+    assert "WHAT YOUR DEPARTMENTS NEED FROM YOU" in text
+    assert "[sig-9] Sales asks you (2026-10-05, it was looking at 2 stalled lead(s))" in text
+    assert "Sales followed up 4 stalled leads" in text
+    assert "kind=department_request" in text
+
+
+def test_alex_answering_is_one_kind_of_resolve_not_a_tool_of_its_own():
+    from app.agents.ceo.tools import TOOLS
+    names = [t["function"]["name"] for t in TOOLS]
+    assert "resolve_department_request" not in names
+    resolve = next(t for t in TOOLS if t["function"]["name"] == "resolve")
+    assert "department_request" in resolve["function"]["parameters"]["properties"]["kind"]["enum"]
+
+
+def test_the_director_decides_with_its_earlier_results_and_alexs_answer(wired, monkeypatch):
+    seen = {}
+
+    def capture(self, company, dept, charter, director, found, active, after_days,
+                max_leads, new_left, *, recent=None, answer=None):
+        seen["recent"], seen["answer"] = recent, answer
+        return {"decision": "ignore", "reason": "r"}
+
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_decide", capture)
+    wired["store"].recent_work = lambda cid, department=None: [{"id": "r1", "acted_on": ["a"]}]
+    wired["store"].answered = lambda cid, dept, kind: {"reason": "need budget", "outcome_note": "no"}
+    monkeypatch.setattr(loop_mod, "measure", lambda cid, rows: [
+        {"department": "Sales", "decided_on": "2026-10-04", "counts": {
+            "acted_on": 1, "approved": 1, "rejected": 0, "waiting for approval": 0,
+            "never queued": 0, "moved forward": 0, "replied": 0, "closed": 0}, "leads": []}])
+    loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co"}, now=NOW)
+    assert "Sales followed up 1 stalled lead" in seen["recent"][0]["summary"]
+    assert seen["answer"]["outcome_note"] == "no"
+
+
+# ── what a draft says about our product ─────────────────────────────────────
+
+def _casey(judge_says):
+    import json
+    from types import SimpleNamespace
+    from app.agents.sales.outreach_specialist import OutreachSpecialist
+
+    casey = OutreachSpecialist.__new__(OutreachSpecialist)
+    casey.node = {"name": "Casey", "role": "outreach_specialist"}
+    casey._run_messages = [{"role": "user", "content": "Lead asked: does it work with HubSpot?"}]
+    casey._grounded_context = lambda *a, **k: "OUR COMPANY - Zavorik. An AI organization OS."
+    resp = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+        content=json.dumps({"claims": judge_says})))])
+    return casey, resp
+
+
+def test_a_product_claim_nobody_made_is_caught(monkeypatch):
+    casey, resp = _casey([
+        {"sentence": "Zavorik's AI OS can sync with HubSpot's CRM and marketing tools.",
+         "asserts": "Zavorik integrates with HubSpot", "stated_as_true": True},
+        # Names the topic, answers nothing: not blocked.
+        {"sentence": "You asked about HubSpot and I will confirm.",
+         "asserts": "Zavorik integrates with HubSpot", "stated_as_true": False},
+        # No fact written out: not a claim, whatever it was called.
+        {"sentence": "Happy to send the details over.", "asserts": "", "stated_as_true": True}])
+    monkeypatch.setattr("app.agents.base.llm", lambda *a, **k: resp)
+    out = casey._unsupported_product_claims(
+        "HubSpot", "Hi Dev, Zavorik's AI OS can sync with HubSpot's CRM and marketing tools. "
+                   "You asked about HubSpot and I will confirm. Happy to send the details over. "
+                   "Best, Rahul")
+    assert out == ["Zavorik's AI OS can sync with HubSpot's CRM and marketing tools."]
+
+
+def test_a_judge_that_misquotes_or_fails_cannot_block_a_draft(monkeypatch):
+    casey, resp = _casey([{"sentence": "Zavorik guarantees 3x pipeline growth.",   # not in the email
+                           "asserts": "3x growth", "stated_as_true": True}])
+    monkeypatch.setattr("app.agents.base.llm", lambda *a, **k: resp)
+    assert casey._unsupported_product_claims("Hi", "Hi Dev, I'll confirm and come back. Rahul") == []
+    monkeypatch.setattr("app.agents.base.llm",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
+    assert casey._unsupported_product_claims("Hi", "Hi Dev. Rahul") == []
+
+
+# ── a refused draft is explained, and what only the company can answer goes up ─
+
+def test_the_writer_is_told_why_its_last_draft_was_not_queued():
+    from app.services.departments.loop import refusal_note
+    lead = {"id": "p", "company": "Proseware"}
+    claim = refusal_note(lead, {"kind": "claims", "what": ["Zavorik syncs with HubSpot."]})
+    assert 'Proseware: it said "Zavorik syncs with HubSpot."' in claim
+    assert "say you will confirm" in claim
+    gap = refusal_note(lead, {"kind": "gaps", "what": ["[demo link]"]})
+    assert '"[demo link]"' in gap and "without the gap" in gap
+
+
+def test_a_draft_with_a_product_claim_is_queued_with_the_claim_named(monkeypatch):
+    """Flagged, not refused: as a hard gate the judge starved the pipeline."""
+    from app.agents.sales.outreach_specialist import OutreachSpecialist
+    from app.services.workflow import approval_service
+
+    casey = OutreachSpecialist.__new__(OutreachSpecialist)
+    casey.node = {"name": "Casey", "role": "outreach_specialist", "department_id": "d"}
+    casey.company_id = "co"
+    casey._lead_for = lambda lead_id, to: None
+    casey._record_outbound = lambda *a, **k: False
+    casey._unsupported_product_claims = lambda s, b: ["We can offer 40% off the annual plan."]
+    raised = []
+    monkeypatch.setattr(approval_service.ApprovalService, "request_approval",
+                        lambda self, **k: raised.append(k) or {"id": "ap", "title": k["title"]})
+    out, action = casey._send_outreach_email(
+        {"to": "vp@adatum.example", "subject": "Your plan", "lead_id": "ad",
+         "body": "Hi Lia, We can offer 40% off the annual plan. Best, Rahul"})
+    assert action["type"] == "approval_requested"
+    assert raised[0]["payload"]["claims_to_check"] == ["We can offer 40% off the annual plan."]
+    assert raised[0]["title"].endswith("CHECK: claims about our product not on file")
+    assert casey._refused_drafts == [{"lead_id": "ad", "to": "vp@adatum.example", "kind": "flagged",
+                                      "what": ["We can offer 40% off the annual plan."]}]
+
+
+
+# ── the work itself, end to end with fakes ──────────────────────────────────
+
+def test_the_work_runs_research_then_writing_and_reports_flagged_claims(monkeypatch):
+    """Walks _work all the way through, so a helper it calls cannot go missing unnoticed."""
+    from app.repositories import agent_repository, department_signal_repository, initiative_repository
+    from app.services.company import initiative_runner
+
+    lead_a = {"id": "a", "company": "Acme", "domain": "acme.example", "status": "contacted",
+              "days_quiet": 9, "contact": "Jo", "contact_title": "", "email": "jo@acme.example",
+              "email_verified": None, "source": "agent", "last_stage_by": "", "notes": "asked price"}
+    lead_b = {**lead_a, "id": "b", "company": "Beta", "email": ""}
+    team = [{"role": "sales_development_rep", "name": "Jordan"},
+            {"role": "outreach_specialist", "name": "Casey"}]
+    monkeypatch.setattr(agent_repository.AgentRepository, "__init__", lambda self: None)
+    monkeypatch.setattr(agent_repository.AgentRepository, "get_by_department", lambda self, d: team)
+    marked, told = [], {}
+    monkeypatch.setattr(initiative_repository.InitiativeRepository, "__init__", lambda self: None)
+    monkeypatch.setattr(initiative_repository.InitiativeRepository, "set_step_status",
+                        lambda self, sid, cid, status, why=None: marked.append((status, why)))
+    monkeypatch.setattr(department_signal_repository, "DepartmentSignalRepository",
+                        lambda: type("S", (), {"set_outcome": lambda *a, **k: None})())
+    monkeypatch.setattr(initiative_runner.InitiativeRunner, "_approvals_since", staticmethod(
+        lambda cid, since: [{"type": "outreach_email", "payload": {"lead_id": "a"},
+                             "title": "Send outreach email to jo@acme.example: Price"}]))
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_research",
+                        staticmethod(lambda company, dept, node, leads: "### Acme\nsite unreadable"))
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_specialist", staticmethod(
+        lambda company, dept, charter, node, task: (
+            "queued one", [{"lead_id": "a", "kind": "flagged", "what": ["We integrate with X."]}])))
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_sender", staticmethod(lambda c: "Rahul, Zavorik"))
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_tell", staticmethod(
+        lambda *a, **k: told.update(k)))
+    status = loop_mod.DepartmentLoop()._work(
+        {"id": "co", "name": "Zavorik"}, {"id": "d", "name": "Sales"}, SALES,
+        {"name": "Dana"}, {"acted_on": ["a", "b"], "reason": "worth it"},
+        [lead_a, lead_b], {"id": "step-1", "brief": "", "initiative_name": "Recover"},
+        {"id": "sig-1"})
+    # Acme is covered; Beta has no address - so the step is honest about it.
+    assert status == "blocked" and marked[0][1] == "No email on file for Beta"
+    assert told["to_check"] == [("Acme", ["We integrate with X."])]
+    assert told["makers"] == ["Jordan", "Casey"]

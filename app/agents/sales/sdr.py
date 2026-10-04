@@ -155,6 +155,11 @@ class SalesDevelopmentRep(ContentBaseAgent):
     ROLE = "sales_development_rep"
     # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
     _NAMES_PEOPLE = True
+    # A lead list is read out of search results, and the company profile goes in front
+    # of them. At the base 7,000 characters the research was cut to the first one or two
+    # results - measured: four segments in a row came back empty, the SDR then wrote a
+    # list of its own that never reached the pipeline, and the pipeline stayed at zero.
+    _EVIDENCE_CHARS = 18000
 
     def _tools(self):
         # Research/qualification is internal work. Missing evidence is a tool result,
@@ -340,9 +345,12 @@ class SalesDevelopmentRep(ContentBaseAgent):
         signals = args.get("signals") or []
 
         evidence = self.web_research([
+            # Where companies are NAMED: funding and launch news name the company in the
+            # first line. "Top 10 ..." listicles mostly name agencies selling to the
+            # segment, which the model rightly refused to call members of it.
+            f"{segment} startup raises funding",
+            f"{segment} startup launches",
             f"{segment} companies list",
-            f"{segment} recently funded OR hiring OR expanding",
-            f"fast growing {segment} 2026",
         ])
         if not evidence.strip():
             return ({"success": False, "segment": segment,
