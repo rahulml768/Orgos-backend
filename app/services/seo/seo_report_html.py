@@ -634,7 +634,8 @@ def _extra_sections_html(sections: list) -> str:
 def _since_last_block(preview: dict) -> str:
     """Movement since the previous audit of this site - fixed, new, and score changes."""
     d = preview.get("since_last_audit") or {}
-    if not (d.get("fixed") or d.get("new") or d.get("categories_moved")):
+    if not (d.get("fixed") or d.get("new") or d.get("categories_moved")
+            or d.get("measured_in_one_only")):
         return ""
     parts = []
     for m in d.get("categories_moved") or []:
@@ -652,6 +653,10 @@ def _since_last_block(preview: dict) -> str:
     still = d.get("unchanged_count") or 0
     if still:
         parts.append(f'<li style="color:#64748B">{still} finding(s) unchanged</li>')
+    one_sided = d.get("measured_in_one_only") or []
+    if one_sided:
+        parts.append(f'<li style="color:#64748B">Not compared: {_e(", ".join(one_sided))} - '
+                     'measured in only one of the two audits</li>')
     return (
         '<section class="alerts" style="border-color:#BFDBFE;border-left-color:#2563EB">'
         '<div class="alhead">&#128260; Since the last audit of this site</div>'

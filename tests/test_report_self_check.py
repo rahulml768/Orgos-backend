@@ -236,3 +236,72 @@ def test_a_sitemap_may_list_documents_that_are_not_pages():
         assert ext in NOT_A_PAGE
     b = _bundle([_page("https://x.com/hiring/how_we_hire.pdf"), _page("https://x.com/")])
     assert any("are not web pages" in v for v in b["self_check"])
+
+
+# -- the number is the site's, not the run's --------------------------------------------
+
+def _model(issue, severity="critical", category="On-Page"):
+    return {"category": category, "issue": issue, "severity": severity,
+            "recommendation": "Fix it.", "impact": "It matters."}
+
+
+def _short_titles():
+    return ([_page("https://x.com/")]
+            + [_page(f"https://x.com/p{n}", title="Short", title_length=5) for n in range(3)])
+
+
+def _audit(pages, model_findings):
+    facts = {"pages_checked": len(pages), "pages": pages, "robots": {"exists": True},
+             "sitemap": {"reachable": True, "url_count": 12},
+             "duplicate_titles": [], "duplicate_descriptions": []}
+    return build_seo_audit_bundle("https://x.com/", facts, None, model_findings)
+
+
+def test_one_crawl_scores_the_same_whatever_the_model_wrote_that_run():
+    """One crawl of one site, audited three times, scored 69, 72 and 71. Each difference
+    was a finding the model wrote that run - about titles, about alt text - charged on top
+    of the rule that had already charged for the same fault."""
+    pages = _short_titles()
+    alone = _audit(pages, [])
+    runs = [
+        _audit(pages, [_model("Title tags are missing or duplicated on several pages")]),
+        _audit(pages, [_model("Homepage lacks a unique, descriptive title tag", "warning"),
+                       _model("Missing alt attributes for images", "warning")]),
+        _audit(pages, [_model("No structured data (JSON-LD) for Organization", "info",
+                              "Schema")]),
+    ]
+    for run in runs:
+        assert run["overall"] == alone["overall"]
+        assert run["scores"] == alone["scores"]
+
+
+def test_what_the_model_wrote_is_still_there_to_read_and_says_it_cost_nothing():
+    b = _audit(_short_titles(),
+               [_model("Title tags are missing or duplicated on several pages")])
+    written = [i for i in b["issues"] if not i.get("measured")]
+    assert [i["title"] for i in written] == [
+        "Title tags are missing or duplicated on several pages"]
+    assert written[0]["score_impact"] == 0
+    assert not any("points but the score moves" in v for v in b["self_check"])
+
+
+def test_a_measured_fault_keeps_its_own_wording_when_the_model_names_it_too():
+    """The model's version used to stand and the measured one was dropped - so the same
+    fault was worded differently on every run and could not be compared between audits."""
+    pages = _short_titles()
+    measured = next(i["title"] for i in _audit(pages, [])["issues"]
+                    if i.get("measured") and "title" in i["title"].lower())
+    b = _audit(pages, [_model(measured, "info")])
+    same = [i for i in b["issues"] if i["title"] == measured]
+    assert len(same) == 1 and same[0]["measured"] and same[0]["severity"] != "info"
+
+
+def test_a_page_named_with_its_scheme_is_still_a_page_that_was_crawled():
+    """A model finding located from the crawl names "https://x.com/p0" where the page list
+    says "x.com/p0". Read as two pages, every such audit declared itself inconsistent and
+    the founder was told its findings might be wrong."""
+    b = _audit(_short_titles(),
+               [_model("Title tags are missing or duplicated on several pages")])
+    located = next(i for i in b["issues"] if not i.get("measured"))
+    assert any(str(p).startswith("https://") for p in located["affected_pages"])
+    assert not any("not crawled" in v for v in b["self_check"])

@@ -950,9 +950,12 @@ def test_score_breakdown_shows_every_step_to_the_final_number():
     from app.services.seo.seo_report_builder import _score_breakdown
 
     steps = _score_breakdown(81, [
-        {"title": "LCP is 4.1s for real users", "severity": "critical"},
-        {"title": "CLS is 0.19 for real users", "severity": "warning"},
-        {"title": "Reduce unused JavaScript", "severity": "warning"},
+        {"title": "LCP is 4.1s for real users", "severity": "critical", "measured": True},
+        {"title": "CLS is 0.19 for real users", "severity": "warning", "measured": True},
+        {"title": "Reduce unused JavaScript", "severity": "warning", "measured": True},
+        # Written by the model, not measured: there to be read, and takes nothing off.
+        {"title": "Large JavaScript slows the first load", "severity": "critical",
+         "verified": True},
     ])
     assert steps[0] == {"label": "Starting score", "delta": None, "running": 81}
     assert [s["delta"] for s in steps[1:-1]] == [-14, -7, -7]

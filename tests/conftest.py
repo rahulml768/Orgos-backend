@@ -58,6 +58,25 @@ def company_id():
 
 
 @pytest.fixture
+def own_company_id(company_id):
+    """The test company's id, for a test that writes rows against it - or the test is skipped.
+
+    Without that row every insert fails on the foreign key, and the test fails for a reason
+    that has nothing to do with the code. It must never be pointed at a real workspace
+    instead: these tests create campaigns, and one approves an ads campaign.
+    """
+    from app.db.client import supabase
+
+    try:
+        there = supabase.table("companies").select("id").eq("id", company_id).limit(1).execute().data
+    except Exception as e:
+        pytest.skip(f"database unreachable: {e}")
+    if not there:
+        pytest.skip(f"test company {company_id} is not in this database")
+    return company_id
+
+
+@pytest.fixture
 def company():
     return {"id": TEST_COMPANY_ID, "name": "Nucleo Analytics", "industry": "marketing, sales"}
 

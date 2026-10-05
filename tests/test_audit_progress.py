@@ -136,3 +136,42 @@ def test_a_moved_number_is_one_finding_not_two():
     assert d["fixed"] == [] and d["new"] == []
     assert d["value_changed"][0]["was"].endswith("4 crawled pages")
     assert d["value_changed"][0]["now"].endswith("2 crawled pages")
+
+
+def test_a_category_measured_in_only_one_audit_does_not_move_the_overall():
+    """PageSpeed answered one audit and not the next. The overall is a mean of what was
+    measured, so the same site went from 66 to 72 and the report called it an improvement.
+    """
+    def preview(ux):
+        cats = [{"id": "technical", "name": "Technical SEO", "score": 80},
+                {"id": "onpage", "name": "On-Page SEO", "score": 70},
+                {"id": "performance", "name": "User Experience", "score": ux}]
+        measured = [c["score"] for c in cats if c["score"] is not None]
+        return {"categories": cats + [{"id": "overall", "name": "Overall Score",
+                                       "score": round(sum(measured) / len(measured))}]}
+
+    with_ux, without = preview(30), preview(None)
+    assert with_ux["categories"][-1]["score"] != without["categories"][-1]["score"]
+
+    d = diff_audits(with_ux, without)
+    assert d.get("measured_in_one_only") == ["User Experience"]
+    assert not d.get("categories_moved")              # nothing on the site moved
+
+    # A real move is still reported, over what both audits measured, and says so.
+    better = preview(None)
+    better["categories"][1]["score"] = 90
+    better["categories"][-1]["score"] = 85
+    moved = {m["name"]: m for m in diff_audits(with_ux, better)["categories_moved"]}
+    overall = next(m for name, m in moved.items() if name.startswith("Overall Score"))
+    assert "2 categories both audits measured" in next(n for n in moved if n.startswith("Overall"))
+    assert (overall["was"], overall["now"]) == (75, 85)
+
+
+def test_the_overall_is_compared_as_it_stands_when_both_measured_the_same():
+    a = {"categories": [{"id": "technical", "name": "Technical SEO", "score": 80},
+                        {"id": "overall", "name": "Overall Score", "score": 80}]}
+    b = {"categories": [{"id": "technical", "name": "Technical SEO", "score": 90},
+                        {"id": "overall", "name": "Overall Score", "score": 90}]}
+    d = diff_audits(a, b)
+    assert d["measured_in_one_only"] == []
+    assert {m["name"] for m in d["categories_moved"]} == {"Technical SEO", "Overall Score"}

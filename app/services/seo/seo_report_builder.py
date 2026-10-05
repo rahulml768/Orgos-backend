@@ -1539,7 +1539,9 @@ def _enrich_llm_issues(url: str, clean: str, pages: list[dict], psi: dict | None
     measurement the deterministic rows already own is dropped before it can be reported
     twice in different words.
     """
-    psi_rows = _psi_issue_rows(psi)
+    # A PageSpeed row is a measurement, and says so: it is what separates a finding the
+    # score may move on from one the model wrote (see _scoring).
+    psi_rows = [{**row, "measured": True} for row in _psi_issue_rows(psi)]
     raw_issues = _drop_metrics_owned_by(psi_rows, list(issues or [])) + psi_rows
     enriched: list[dict] = []
     for i, raw in enumerate(raw_issues):
@@ -1586,7 +1588,8 @@ def _enrich_llm_issues(url: str, clean: str, pages: list[dict], psi: dict | None
             "severity": sev,
             "priority": priority,
             "status": _sev_status(sev),
-            "score_impact": _penalty(sev),
+            # What the score lost to this finding - nothing, unless it was measured.
+            "score_impact": _penalty(sev) if raw.get("measured") else 0,
             "recommendation": raw.get("recommendation") or "",
             "impact": raw.get("impact") or "",
             "why_matters": raw.get("impact")
@@ -1882,12 +1885,19 @@ def build_seo_audit_bundle(
     # Fact-derived issues that LLM may have missed (honest crawl signals)
     fact_issues = _detect_fact_issues(url, clean, pages, sm, rb, psi, facts)
 
-    titles = {(e.get("title") or "").lower() for e in enriched}
+    # A fault the crawl measured is reported in the audit's own words. Where the model had
+    # written about the same thing, its version stood and the measured one was dropped - so
+    # the same fault was worded differently on every run, and whether it was one a later
+    # audit could compare depended on whether the model happened to mention it.
     for fi in fact_issues:
         fi["category_id"] = _normalize_issue_category(fi.get("category"), fi.get("title") or "")
         key = (fi.get("title") or "").lower()
-        if not any(key[:28] in t or t[:28] in key for t in titles if t):
-            enriched.append(fi)
+        twins = [e for e in enriched
+                 if (t := (e.get("title") or "").lower()) and (key[:28] in t or t[:28] in key)]
+        if any(e.get("measured") for e in twins):
+            continue                      # a measurement already says it (PageSpeed)
+        enriched = [e for e in enriched if not any(e is t for t in twins)]
+        enriched.append(fi)
 
     enriched = _dedupe_issues(enriched)
     for idx, e in enumerate(enriched):
@@ -1997,7 +2007,10 @@ def self_check(bundle: dict) -> list[str]:
     # trailing slash, because "zavorik.com" and "zavorik.com/" are the same page written two
     # ways - a real inconsistency in the report, but not a page nobody visited.
     if crawled:
-        _key = lambda p: str(p).rstrip("/").lower()
+        # ...and without the scheme, for the same reason: a finding located from the crawl
+        # names "https://site/pricing" where the page list says "site/pricing", and read as
+        # two pages every audit with such a finding declared itself inconsistent.
+        _key = lambda p: _short(str(p)).rstrip("/").lower()
         # The site itself is not a page reference: a site-wide disclosure ("off-page
         # authority not measured") is about the whole property, and where the entry URL
         # redirects - notion.so to /en-us, gov.uk to www.gov.uk - the bare host is not among
@@ -2056,7 +2069,8 @@ def self_check(bundle: dict) -> list[str]:
     # all 23 disagreed: "robots.txt missing or inaccessible" told the reader it cost 8
     # points while the score dropped 14.
     for i in issues:
-        expected = 0 if i.get("coverage_note") else _penalty(i.get("severity"))
+        counts = i.get("measured") and not i.get("coverage_note")
+        expected = _penalty(i.get("severity")) if counts else 0
         if i.get("score_impact") != expected:
             out.append(f"'{i.get('title', '')[:50]}' reports {i.get('score_impact')} "
                        f"points but the score moves {expected}")
@@ -2426,6 +2440,12 @@ def _dedupe_issues(issues: list[dict]) -> list[dict]:
             best[key] = issue
             order.append(key)
             continue
+        # The measured one stands whatever the other was rated: its wording is the same
+        # every run and its severity came from a threshold, not from a model's mood.
+        if bool(issue.get("measured")) != bool(prev.get("measured")):
+            if issue.get("measured"):
+                best[key] = issue
+            continue
         if rank.get((issue.get("severity") or "info").lower(), 3) < rank.get(
             (prev.get("severity") or "info").lower(), 3
         ):
@@ -2440,13 +2460,22 @@ def _penalty(severity: str | None) -> int:
 def _scoring(issues: list[dict]) -> list[dict]:
     """The findings a score is allowed to move.
 
-    A score is arithmetic over things that were observed. An unverified model observation
-    took 14 points off User Experience while the card under it said the audit had not
-    measured it - so the headline number partly graded a guess, and re-running the audit
-    moved it for reasons no one could trace to the site.
+    A score is arithmetic over things that were measured: read off the crawl by a rule, or
+    reported by PageSpeed. An unverified model observation took 14 points off User
+    Experience while the card under it said the audit had not measured it - so the headline
+    number partly graded a guess, and re-running the audit moved it for reasons no one could
+    trace to the site.
+
+    Being "verified" was not enough to count either. A finding the model wrote is verified
+    when a crawl signal can be matched to the words of its title, which shows there is
+    something in that area and not that the finding is the one a rule would make. One crawl
+    of one site, audited three times, scored 69, 72 and 71: each difference was a finding
+    the model had written that run about titles or alt text, charged on top of the rule
+    that had already charged for them. Those stay in the report to be read. They do not
+    move the number, and with nothing from the model at all the same crawl scores 72.
     """
     return [i for i in issues
-            if i.get("verified", True) and not i.get("coverage_note")]
+            if i.get("measured") and not i.get("coverage_note")]
 
 
 def _apply_penalties(base: int, issues: list[dict]) -> int:
@@ -2509,16 +2538,37 @@ def diff_audits(previous: dict | None, current: dict) -> dict:
     prev_titles -= paired
     now_titles -= paired
     prev_cats = {c.get("id"): c.get("score") for c in (previous.get("categories") or [])}
+    now_cats = {c.get("id"): c.get("score") for c in (current.get("categories") or [])}
+
+    # The overall is a mean of whatever was measured, so it moves when a category drops out
+    # of it - and PageSpeed answering one audit and not the next took a site from 66 to 72
+    # with nothing on it changed, reported here as a six-point improvement. Compared over
+    # the categories BOTH audits measured it says what the site did, and the ones only one
+    # of them measured are named instead of folded in.
+    def _measured(cats: dict) -> set:
+        return {i for i, v in cats.items() if i != "overall" and isinstance(v, int)}
+
+    shared = _measured(prev_cats) & _measured(now_cats)
+    one_sided = (_measured(prev_cats) | _measured(now_cats)) - shared
+    if one_sided and shared:
+        prev_cats["overall"] = round(sum(prev_cats[i] for i in shared) / len(shared))
+        now_cats["overall"] = round(sum(now_cats[i] for i in shared) / len(shared))
+    names = {c.get("id"): c.get("name")
+             for c in (previous.get("categories") or []) + (current.get("categories") or [])}
 
     moved = []
     for c in current.get("categories") or []:
-        was, now = prev_cats.get(c.get("id")), c.get("score")
+        was, now = prev_cats.get(c.get("id")), now_cats.get(c.get("id"))
         if isinstance(was, int) and isinstance(now, int) and was != now:
-            moved.append({"name": c.get("name"), "was": was, "now": now, "delta": now - was})
+            name = c.get("name")
+            if c.get("id") == "overall" and one_sided:
+                name = f"{name} (over the {len(shared)} categories both audits measured)"
+            moved.append({"name": name, "was": was, "now": now, "delta": now - was})
     moved.sort(key=lambda m: -abs(m["delta"]))
 
     return {
         "previous_at": previous.get("meta", {}).get("audit_date") or "",
+        "measured_in_one_only": sorted(names.get(i) or i for i in one_sided),
         "fixed": sorted(prev_titles - now_titles)[:10],
         "new": sorted(now_titles - prev_titles)[:10],
         "value_changed": moved_values[:6],
@@ -2526,7 +2576,10 @@ def diff_audits(previous: dict | None, current: dict) -> dict:
         "categories_moved": moved[:6],
         # Pairing a moved value empties both title sets, so a run whose ONLY change was a
         # number improving reported nothing at all - the most encouraging result there is.
-    } if (prev_titles or now_titles or moved_values or moved) else {}
+        # ...and a headline that differs only because a category dropped out of it is
+        # the case that most needs a line here: the two numbers disagree and nothing
+        # else on the page says why.
+    } if (prev_titles or now_titles or moved_values or moved or one_sided) else {}
 
 
 def _projected_wins(categories: list[dict], bases: dict[str, int | None],

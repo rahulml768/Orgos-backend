@@ -51,8 +51,9 @@ def test_missing_metrics_no_false_positive():
 # ── integration: create -> guardrails -> pause (real DB, self-cleaning) ──
 
 @pytest.mark.integration
-def test_campaign_lifecycle(company_id):
+def test_campaign_lifecycle(own_company_id):
     from app.repositories.campaign_repository import CampaignRepository
+    company_id = own_company_id
     from app.db.client import supabase
     repo = CampaignRepository()
     tag = uuid.uuid4().hex[:8]
