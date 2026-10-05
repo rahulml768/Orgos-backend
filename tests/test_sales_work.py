@@ -80,3 +80,20 @@ def test_sam_excludes_test_leads_and_their_conversation_queues(monkeypatch):
     assert result["needs_a_reply"] == 1 and result["waiting_on_a_human"] == 0
     assert result["saved_work"][0]["owner"] == "sales_development_rep"
     assert result["saved_work"][0]["reason"] == "No public email"
+
+
+def test_pipeline_handback_preserves_counts_closed_identity_and_saved_owner():
+    from app.agents.sales.sales_analyst import SalesAnalyst
+    sam = SalesAnalyst.__new__(SalesAnalyst)
+    sam._plan = ["pipeline_status"]
+    sam._founder_register = "hinglish"
+    sam._pipeline_owner_names = {"sales_development_rep": "Jordan"}
+    sam._pipeline_snapshot = {"total": 3, "at_stage": {"researched": 2, "qualified": 0},
+        "closed_records": [{"company": "Agency", "status": "disqualified", "evidence": "Outside target segment"}],
+        "saved_work": [{"company": "Buyer", "state": "contact_missing", "owner": "sales_development_rep",
+                        "reason": "No public email", "next_review_at": "2026-10-06T06:00:00+00:00"}]}
+    # Deliberately corrupt old prose cannot override the saved tool evidence.
+    text = sam._final_synthesis([{"role": "assistant", "content": "Buyer is disqualified. No pending work."}])
+    assert text.startswith("Report ready hai") and "Total: 3" in text and "researched: 2" in text
+    assert "Agency: disqualified" in text and "Buyer: contact_missing" in text
+    assert "next owner: Jordan" in text and "Buyer is disqualified" not in text

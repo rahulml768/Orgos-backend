@@ -37,6 +37,29 @@ class SalesAnalyst(ContentBaseAgent):
             tc.function.name == "pipeline_status" and result.get("success")
             for tc, (result, _action) in done)
 
+    def _final_synthesis(self, messages: list, delegations: list | None = None) -> str:
+        snapshot = getattr(self, "_pipeline_snapshot", None)
+        craft = [name for name in (getattr(self, "_plan", None) or []) if name not in self._LEAN_CORE]
+        if snapshot and craft == ["pipeline_status"] and not delegations:
+            # This opener uses the existing report handback protocol, so Alex preserves
+            # the same evidence instead of asking a second model to rewrite the counts.
+            chrome = self._REPORT_CHROME.get(self._report_register(), self._REPORT_CHROME["en"])
+            lines = [chrome["one"], "", "Sales pipeline (saved business records)",
+                     f"Total: {snapshot['total']}. Reply queue: {snapshot.get('needs_a_reply', 0)}. "
+                     f"Waiting on a person: {snapshot.get('waiting_on_a_human', 0)}."]
+            lines += [f"- {stage}: {count}" for stage, count in snapshot.get("at_stage", {}).items() if count]
+            lines += [f"- {row['company']}: {row['status']}. "
+                      f"Recorded reason: {row.get('evidence') or 'unknown'}"
+                      for row in snapshot.get("closed_records", [])]
+            for work in snapshot.get("saved_work", []):
+                owner = (getattr(self, "_pipeline_owner_names", {}) or {}).get(work.get("owner"))
+                owner = owner or str(work.get("owner") or "Sales").replace("_", " ")
+                lines.append(f"- {work['company']}: {work.get('state') or 'pending'}; next owner: {owner}. "
+                             f"{work.get('reason') or ''}"
+                             + (f" Next review: {work['next_review_at']}." if work.get('next_review_at') else ""))
+            return "\n".join(lines)
+        return super()._final_synthesis(messages, delegations)
+
     def _specialty_brief(self) -> str:
         return (
             "You are the Sales Analyst - turn pipeline data into decisions.\n"
@@ -165,6 +188,7 @@ class SalesAnalyst(ContentBaseAgent):
                              "The pipeline could not be read, so no numbers are given "
                              "rather than guessed ones.")
         if not leads:
+            self._pipeline_snapshot = {"success": True, "total": 0}
             return ({"success": True, "total": 0,
                      "instruction": "Say plainly that no leads are in the pipeline yet, and "
                                     "that build_lead_list is what puts them there."},
@@ -243,6 +267,12 @@ class SalesAnalyst(ContentBaseAgent):
                 f" Say clearly that {len(waiting)} conversation(s) are stopped and waiting "
                 "on a person - that is the queue costing us deals right now."
             )
+        self._pipeline_snapshot = result
+        node = getattr(self, "node", {}) or {}
+        if node.get("department_id"):
+            from app.repositories.agent_repository import AgentRepository
+            self._pipeline_owner_names = {a.get("role"): a.get("name")
+                                          for a in AgentRepository().get_by_department(node["department_id"]) or []}
         return (result, {"type": "pipeline_status", "total": len(leads), "agent": self.ROLE})
 
     def _pipeline_health_review(self, args: dict):
