@@ -222,3 +222,171 @@ def test_a_step_whose_team_broke_is_blocked_with_the_reason_never_done(monkeypat
     assert runner._work({"id": "co"}, s, [s]) == "failed"
     assert marked[0][0] == "blocked" and "broke before producing the work" in marked[0][1]
     assert told[0]["status"] == "blocked"
+
+
+# ── done is the work being there, not the team saying so ────────────────────
+#
+# Live, with nobody watching: "Draft launch announcement copy" came back "The launch
+# announcement copy is now complete and ready for founder review" - no copy in the reply,
+# no file, no approval - and the step was marked done.
+
+CLAIM = {"status": "done", "summary": "copy is complete", "needs_founder": "",
+         "team": {"makers": ["Taylor, Marketing"], "files": [],
+                  "sections": "## From Taylor\n\nThe launch announcement copy is now complete."}}
+REAL = {"status": "done", "summary": "copy written", "needs_founder": "",
+        "team": {"makers": ["Taylor, Marketing"], "files": [],
+                 "sections": "## From Taylor\n\nSubject: We are live\n\nToday Zavorik opens..."}}
+
+
+def _runner(monkeypatch, verdicts, second=None):
+    from app.services.company import initiative_runner as mod
+
+    runner = mod.InitiativeRunner()
+    calls = {"checks": [], "corrections": []}
+
+    def delivered(step, team, approvals):
+        calls["checks"].append(team.get("sections"))
+        return verdicts.pop(0)
+
+    def run_team(company, step, all_steps, *, correction=""):
+        calls["corrections"].append(correction)
+        if isinstance(second, Exception):
+            raise second
+        return second
+
+    monkeypatch.setattr(mod, "what_was_delivered", delivered)
+    monkeypatch.setattr(runner, "_run_team", run_team)
+    monkeypatch.setattr(runner, "_approvals_since", lambda company_id, since: [])
+    return runner, calls
+
+
+S = {**step("a", "Marketing", "2026-10-09"), "team": "Marketing",
+     "title": "Draft launch announcement copy"}
+NOW = datetime(2026, 10, 9, 9, tzinfo=timezone.utc)
+
+
+def test_work_that_is_there_to_open_is_done_and_nobody_is_sent_back(monkeypatch):
+    runner, calls = _runner(monkeypatch, [{"delivered": "the_work", "missing": []}])
+    assert runner._made_good({"id": "co"}, S, [S], REAL, NOW) == REAL
+    assert calls["corrections"] == []
+
+
+def test_a_step_that_only_says_it_is_done_goes_back_once_with_what_is_missing(monkeypatch):
+    runner, calls = _runner(
+        monkeypatch,
+        [{"delivered": "only_a_claim", "missing": ["the launch announcement copy"]},
+         {"delivered": "the_work", "missing": []}], second=REAL)
+    out = runner._made_good({"id": "co"}, S, [S], CLAIM, NOW)
+    assert out["status"] == "done"
+    assert "cannot open the work: the launch announcement copy" in calls["corrections"][0]
+    # what the founder reads holds both runs, and the second check saw both
+    assert "is now complete" in out["team"]["sections"] and "We are live" in out["team"]["sections"]
+    assert "We are live" in calls["checks"][1]
+
+
+def test_work_still_missing_after_one_more_go_is_stuck_and_says_what_is_missing(monkeypatch):
+    runner, calls = _runner(
+        monkeypatch,
+        [{"delivered": "part", "missing": ["social posts", "email copy"]},
+         {"delivered": "part", "missing": ["email copy"]}], second=CLAIM)
+    out = runner._made_good({"id": "co"}, S, [S], CLAIM, NOW)
+    assert out["status"] == "blocked" and len(calls["corrections"]) == 1      # once, not a loop
+    assert out["summary"] == ("Marketing reported this finished, but the work is not there to "
+                              "open: email copy. It was sent back once and is still missing.")
+
+
+def test_a_second_run_that_breaks_leaves_the_step_stuck_not_done(monkeypatch):
+    runner, calls = _runner(monkeypatch, [{"delivered": "only_a_claim", "missing": ["the copy"]}],
+                            second=RuntimeError("Marketing could not complete the run"))
+    out = runner._made_good({"id": "co"}, S, [S], CLAIM, NOW)
+    assert out["status"] == "blocked" and "the copy" in out["summary"]
+
+
+def test_a_step_already_stuck_is_not_checked(monkeypatch):
+    runner, calls = _runner(monkeypatch, [])
+    stuck = {"status": "blocked", "summary": "Gmail is not connected", "team": {}}
+    assert runner._made_good({"id": "co"}, S, [S], stuck, NOW) == stuck
+    assert calls["checks"] == []
+
+
+def test_a_check_that_cannot_run_does_not_fail_the_step(monkeypatch):
+    from app.services.company.initiative_runner import what_was_delivered
+    from app.services.outreach import public_contacts
+
+    monkeypatch.setattr(public_contacts, "_ask",
+                        lambda system, user: (_ for _ in ()).throw(RuntimeError("model down")))
+    assert what_was_delivered(S, CLAIM["team"], []) == {
+        "delivered": "the_work", "missing": [], "unchecked": True}
+    monkeypatch.setattr(public_contacts, "_ask", lambda system, user: {"delivered": "probably"})
+    assert what_was_delivered(S, CLAIM["team"], [])["unchecked"] is True
+
+
+def test_the_check_is_shown_the_reply_the_files_and_what_each_approval_holds(monkeypatch):
+    import json as _json
+    from app.services.company.initiative_runner import what_was_delivered
+    from app.services.outreach import public_contacts
+
+    seen = {}
+
+    def ask(system, user):
+        seen.update(_json.loads(user))
+        return {"delivered": "part", "missing": [" email   copy "]}
+
+    monkeypatch.setattr(public_contacts, "_ask", ask)
+    team = {"sections": "## From Taylor\n\nAssets are attached.",
+            "files": [{"name": "landing.html", "title": "Landing page", "report_type": "landing_page"}]}
+    out = what_was_delivered(S, team, [{"type": "agent_review", "title": "Review assets",
+                                        "payload": {"summary": "Social posts are attached."}}])
+    assert out == {"delivered": "part", "missing": ["email copy"]}
+    assert seen["step"] == "Draft launch announcement copy"
+    assert seen["files_it_made"] == [{"name": "landing.html", "title": "Landing page", "type": "landing_page"}]
+    assert "Social posts are attached." in seen["waiting_for_approval"][0]["holds"]
+
+
+def test_the_step_brief_asks_for_the_work_itself():
+    from app.services.company.initiative_runner import STEP_BRIEF
+    assert "has to BE the work, not a note that it exists" in STEP_BRIEF
+
+
+# ── what a director's specialists wrote reaches the founder ─────────────────
+#
+# Live: the content writer wrote the launch announcement, the director answered "the copy
+# is now complete and ready for founder review", and the copy never left the department.
+
+COPY = ("Subject: Zavorik is live\n\nToday we open early access to the AI organization OS. "
+        "Every campaign, email and post still waits for your approval before it goes out.")
+
+
+def _delegated(deliverable, delegations):
+    return [{"type": "department_delegated", "agent": "Taylor", "role": "marketing_director",
+             "department": "Marketing", "deliverable": deliverable, "delegations": delegations}]
+
+
+def test_work_the_director_only_mentioned_is_shown_under_who_wrote_it():
+    from app.services.company.promise_work import team_work
+
+    team = team_work(_delegated(
+        "The launch announcement copy is now complete and ready for founder review.",
+        [{"to": "content_writer", "name": "Blake", "output": COPY},
+         {"to": "brand_voice_specialist", "name": "Skylar", "output": "ok"}]))      # too short to be work
+    assert "### Blake (content writer) wrote\n\nSubject: Zavorik is live" in team["sections"]
+    assert "Skylar" not in team["sections"]
+    assert team["makers"] == ["Taylor (marketing director), Marketing"]
+
+
+def test_work_the_director_already_passed_on_is_not_printed_twice():
+    from app.services.company.promise_work import team_work
+
+    team = team_work(_delegated(f"Here is the announcement.\n\n{COPY}",
+                                [{"to": "content_writer", "name": "Blake", "output": COPY}]))
+    assert team["sections"].count("Zavorik is live") == 1
+
+
+def test_a_specialists_own_specialist_is_carried_too_and_each_once():
+    from app.services.company.promise_work import specialists_work
+
+    inner = "A second piece of work, written by somebody the writer handed part of the job to, in full."
+    out = specialists_work([{"to": "content_writer", "name": "Blake", "output": COPY,
+                             "delegations": [{"to": "seo_specialist", "name": "Riley", "output": inner},
+                                             {"to": "editor", "name": "Sam", "output": COPY}]}], "Done.")
+    assert [who for who, _ in out] == ["Blake (content writer)", "Riley (seo specialist)"]

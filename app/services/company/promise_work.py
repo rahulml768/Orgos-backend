@@ -69,13 +69,48 @@ _PLACEHOLDER = re.compile(r"\[[^\]\n]{1,40}\]|\{\{?[^}\n]{1,40}\}?\}|\bTBD\b|\bX
 MAX_DELEGATIONS = 3
 
 
+def _plain(text: str) -> str:
+    return " ".join(str(text or "").lower().split())
+
+
+def specialists_work(delegations: list, already: str) -> list[tuple[str, str]]:
+    """(who, what they wrote) for each specialist whose work the director did not pass on.
+
+    A director hands a job to two specialists and writes one answer. Measured, with nobody
+    watching: the content writer wrote the launch announcement, the director's answer was
+    "the launch announcement copy is now complete and ready for founder review", and the
+    copy stopped there - the founder was told it existed and given nothing to read.
+
+    What a specialist wrote is kept unless the director's answer already carries it. That
+    is a containment check on the text itself, not a judgement about quality: the opening
+    of their work is either in what the founder is about to read, or it is not.
+    """
+    out: list[tuple[str, str]] = []
+    carried = _plain(already)
+    for d in delegations or []:
+        if not isinstance(d, dict):
+            continue
+        text = str(d.get("output") or "").strip()
+        deeper = specialists_work(d.get("delegations") or [], already + "\n" + text)
+        if len(text) >= 80 and _plain(text)[:160] not in carried:
+            role = str(d.get("to") or "").replace("_", " ").strip()
+            name = str(d.get("name") or "").strip()
+            who = f"{name} ({role})" if name and role and name.lower() != role.lower() else (
+                name or role or "A specialist")
+            out.append((who, text))
+            carried += " " + _plain(text)
+        out.extend(deeper)
+    return out
+
+
 def team_work(actions: list) -> dict:
     """What Alex's teammates delivered for this promise, read from his delegation actions.
 
     Returns {"makers": ["Morgan (presentation specialist), Marketing", ...], "sections":
     markdown with each teammate's delivered work, "files": their artifacts}. Read from the
     actions rather than from Alex's summary of them, so what the founder gets is what was
-    made, not a paraphrase of it.
+    made, not a paraphrase of it - and that includes what a director's own specialists
+    wrote, when the director's answer only says that they wrote it.
     """
     makers: list[str] = []
     sections: list[str] = []
@@ -97,6 +132,8 @@ def team_work(actions: list) -> dict:
         text = str(action.get("deliverable") or "").strip()
         if text:
             sections.append(f"## From {who}\n\n{text}")
+        for person, wrote in specialists_work(action.get("delegations") or [], text):
+            sections.append(f"### {person} wrote\n\n{wrote}")
         for f in action.get("files") or []:
             url = f.get("url") if isinstance(f, dict) else None
             if url and url not in seen_files:

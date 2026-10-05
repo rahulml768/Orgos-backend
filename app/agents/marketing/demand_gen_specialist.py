@@ -1141,7 +1141,12 @@ class DemandGenSpecialist(ContentBaseAgent):
             'Audit this page/step for what loses people. Return JSON {"issues":[{"area":'
             '"clarity|friction|trust|cta|speed","problem":"","fix":"","severity":"low|medium|high"}],'
             '"biggest_single_fix":"","what_to_test":[""]}. Use ONLY figures given to you; '
-            'where you have none, say what you would measure instead of estimating a rate.',
+            'where you have none, say what you would measure instead of estimating a rate. '
+            # Live: with no pricing on file, a fix read 'show a teaser ("Starting at
+            # $199/mo")' - an example to the model, a price to whoever pastes it onto the page.
+            'A fix says what belongs on the page; it never supplies it. A price, a number, a '
+            'customer or a result of ours that is not in what you were given is named as the '
+            'thing to fill in ("your starting price"), never written as a figure.',
             f"Page/step: {target}\nReal numbers provided: {observed or '(none - do not invent any)'}",
             max_tokens=2200,
             recall_query=f"conversion audit {target}",

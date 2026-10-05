@@ -65,12 +65,79 @@ customer, a price or a figure that did not come from something the team actually
 left out, or written down as still to be found - never filled in to make the work look
 complete. A short list of real things is worth more than a full one nobody can trust.
 
+What the team hands back has to BE the work, not a note that it exists: the copy written
+out, the list itself, the document - in their reply, or in a file or an approval that holds
+it. Tell them so. "The assets are complete and attached" with nothing attached is a step
+nobody can use.
+
 Then reply with ONLY a JSON object:
 {"status": "done" | "blocked", "summary": "one or two sentences: what now exists",
  "needs_founder": "what only they can do next, or empty"}
 "blocked" is for a step that genuinely could not be done - a tool that is not connected,
 something only the founder knows. Say exactly what is missing in "summary".
 """
+
+
+DELIVERED = ("the_work", "part", "only_a_claim")
+
+
+def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
+    """Can the founder open the work this step asked for? {"delivered", "missing"}.
+
+    WHY THIS EXISTS. Measured on a real plan, with nobody watching: the step "Draft launch
+    announcement copy" came back "The launch announcement copy is now complete and ready for
+    founder review" - four hundred characters, no copy in them, no file, no approval - and
+    was marked done. The step before it raised an approval saying "social posts, email copy
+    and landing-page draft are attached" with one landing page attached. A step was done
+    when its team wrote something back; saying the work exists was enough.
+
+    The reading is a model's, asked as a named choice so that code can act on it:
+        the_work      what was asked for is there to open - in the reply, a file, an approval
+        part          some of it is there, some is only said to exist
+        only_a_claim  the reply says it was made; the thing itself is nowhere
+    A check that cannot run does not fail the step: it answers the_work and says it did not
+    check, because blocking every step during a model outage is the larger harm.
+    """
+    held = []
+    for a in approvals or []:
+        payload = a.get("payload") if isinstance(a.get("payload"), dict) else {}
+        held.append({"type": a.get("type"), "title": a.get("title"),
+                     "holds": json.dumps(payload, ensure_ascii=False, default=str)[:600]})
+    files = [{"name": f.get("name"), "title": f.get("title"), "type": f.get("report_type")}
+             for f in (team.get("files") or []) if isinstance(f, dict)]
+    system = (
+        "A team was given one step of a plan to do with nobody watching. Below are the step, "
+        "what the team wrote back, the files it made, and what it left waiting for the "
+        "founder's approval. Decide what the founder can actually OPEN AND READ of the work "
+        "this step asked for.\n"
+        "- the_work: what the step asked for is itself there - written out in the reply, or "
+        "held by a file or an approval listed below.\n"
+        "- part: some of it is there; the rest is only said to exist.\n"
+        "- only_a_claim: the reply says the work was made, attached or completed, but the "
+        "work itself is not in the reply and nothing listed holds it.\n"
+        "A sentence saying a thing was written is not the thing. A file or an approval "
+        "counts only for what its own title and contents show it holds - one that says "
+        "something is attached holds nothing. For part and only_a_claim, name what is "
+        "missing, in the step's own words.\n"
+        'Return ONLY JSON: {"delivered": "the_work|part|only_a_claim", "missing": ["..."]}'
+    )
+    user = json.dumps({
+        "plan": step.get("initiative_name"), "step": step.get("title"),
+        "the_team_wrote": str(team.get("sections") or "")[:9000],
+        "files_it_made": files, "waiting_for_approval": held,
+    }, ensure_ascii=False, default=str)
+    try:
+        from app.services.outreach.public_contacts import _ask
+        raw = _ask(system, user)
+    except Exception as e:
+        log.warning(f"delivery check skipped for '{step.get('title')}': {e}")
+        raw = None
+    raw = raw if isinstance(raw, dict) else {}
+    said = str(raw.get("delivered") or "").strip().lower()
+    if said not in DELIVERED:
+        return {"delivered": "the_work", "missing": [], "unchecked": True}
+    missing = [" ".join(str(m).split())[:160] for m in (raw.get("missing") or []) if str(m).strip()]
+    return {"delivered": said, "missing": missing[:6]}
 
 
 def due_steps(steps: list[dict], team_names: list[str], today: date,
@@ -229,6 +296,7 @@ class InitiativeRunner:
                  f"({step.get('initiative_name')}) -> {step['team']}")
         try:
             result = self._run_team(company, step, all_steps)
+            result = self._made_good(company, step, all_steps, result, started)
         except Exception as e:
             log.warning(f"initiative step run failed: {e}")
             # Blocked, with the reason, rather than back to pending: a step that fails
@@ -246,7 +314,53 @@ class InitiativeRunner:
         self._tell(company, step, result, self._approvals_since(company_id, started), all_steps)
         return status
 
-    def _run_team(self, company: dict, step: dict, all_steps: list[dict]) -> dict:
+    def _made_good(self, company: dict, step: dict, all_steps: list[dict], result: dict,
+                   started: datetime) -> dict:
+        """Done is the work being there to open - not the team saying it is.
+
+        One look at what came back. If the work is missing, the team gets the step once
+        more, told exactly what the founder cannot open. If it is still missing, the step
+        is stuck and says what is missing - which is true, and visible in every review -
+        instead of done, which nobody would ever look at again.
+        """
+        if result.get("status") != "done":
+            return result
+        company_id = company["id"]
+        team = result.get("team") or {}
+        verdict = what_was_delivered(step, team, self._approvals_since(company_id, started))
+        if verdict["delivered"] == "the_work":
+            return result
+        missing = "; ".join(verdict["missing"]) or "the work the step asked for"
+        log.info(f"initiative step '{step.get('title')}': reported done, but not there to "
+                 f"open ({verdict['delivered']}: {missing}) - sent back once")
+        try:
+            again = self._run_team(company, step, all_steps, correction=(
+                "This step was run once already and came back as finished, but the founder "
+                f"cannot open the work: {missing}. Have the team put the work ITSELF in "
+                "their reply - the copy written out, the list, the document, in full - or "
+                "queue it for approval with its content. A sentence saying it exists is "
+                "not the work. What the first run did produce stays; only what is missing "
+                "is needed now."))
+        except Exception as e:
+            log.warning(f"initiative step retry failed: {e}")
+            again = None
+        if again and again.get("status") == "done":
+            second = again.get("team") or {}
+            team = {"makers": list(dict.fromkeys((team.get("makers") or []) + (second.get("makers") or []))),
+                    "sections": "\n\n".join(x for x in (team.get("sections"), second.get("sections")) if x),
+                    "files": (team.get("files") or []) + (second.get("files") or [])}
+            verdict = what_was_delivered(step, team, self._approvals_since(company_id, started))
+            if verdict["delivered"] == "the_work":
+                return {**again, "team": team}
+            missing = "; ".join(verdict["missing"]) or missing
+        return {**result, "team": team, "status": "blocked",
+                "summary": (f"{step['team']} reported this finished, but the work is not "
+                            f"there to open: {missing}. It was sent back once and is still "
+                            "missing."),
+                "needs_founder": result.get("needs_founder") or ""}
+
+    def _run_team(self, company: dict, step: dict, all_steps: list[dict], *,
+                  correction: str = "") -> dict:
         """Alex hands the step to its team. Returns {status, summary, needs_founder, team}."""
         from app.agents.ceo.agent import CeoAgent
         from app.services.company.promise_work import team_work
@@ -259,7 +373,8 @@ class InitiativeRunner:
                                "due_date": step.get("due_date"),
                                # What the team is handed beyond the title - for a stalled-lead
                                # recovery, the leads themselves. Pass it on as written.
-                               "brief": step.get("brief") or ""},
+                               "brief": "\n\n".join(x for x in (
+                                   step.get("brief") or "", correction) if x)},
             "whole_plan": [{"title": s.get("title"), "owner": s.get("owner"),
                             "due_date": s.get("due_date"), "status": s.get("status")}
                            for s in sorted(siblings, key=lambda s: s.get("position") or 0)],
