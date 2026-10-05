@@ -247,6 +247,10 @@ class SalesAnalyst(ContentBaseAgent):
         data = self._llm_json_ctx(
             f"Review this pipeline{self._opt('period', period)}:\n{data_in[:3000]}\n"
             "Compute only from the data given - anything missing is 'no data'.\n"
+            "Won, converted, lost and disqualified records are closed; do not call them "
+            "stalled deals. An owner and next review already saved on a lead are assigned "
+            "work, not an unassigned gap. Contact availability and buyer qualification "
+            "are separate facts; a missing email alone does not establish missing fit.\n"
             "Return JSON: {\"findings\": [{\"area\": str (coverage/conversion/velocity/"
             "concentration/stuck_deals), \"finding\": str, \"evidence\": str, "
             "\"action\": str, \"severity\": str (ok/watch/act_now)}], \"summary\": str}",
@@ -286,13 +290,19 @@ class SalesAnalyst(ContentBaseAgent):
             return "", "pasted data"
         lines = []
         for l in leads:
+            trail = l.get("pipeline") if isinstance(l.get("pipeline"), list) else []
+            stage_note = (trail[-1].get("note") if trail and isinstance(trail[-1], dict) else "")
             lines.append(
                 f"{l.get('company_name') or l.get('target_domain') or 'unnamed'} | "
                 f"stage={l.get('status')} | score={l.get('score') if l.get('score') is not None else '-'} | "
                 f"last touch={(l.get('last_touch_at') or '-')[:10]} | "
                 f"next action={work_state(l).get('state') or '-'} | "
                 f"owner={work_state(l).get('owner') or '-'} | "
-                f"reason={work_state(l).get('reason') or '-'}"
+                f"reason={work_state(l).get('reason') or '-'} | "
+                f"next review={work_state(l).get('next_review_at') or '-'} | "
+                f"contact email={'present' if l.get('email') else 'missing'} | "
+                f"do not contact={bool(l.get('do_not_contact'))} | "
+                f"stage evidence={str(stage_note or l.get('notes') or '-')[:300]}"
             )
         return "\n".join(lines), f"our own pipeline ({len(leads)} leads)"
 

@@ -33,6 +33,9 @@ work state is supplied without repeating an old judgment as fresh evidence.
 Business reporting excludes leads labelled by the live-test scripts with a `self-test:`
 source detail, their delivery receipts and their conversation queues. Audit rows remain
 stored. Sam's pipeline review includes work ownership and blocking reasons. Weekly
+review input also carries the next review date and the last stage reason, so a closed
+record is not presented as a stuck deal and assigned research is not treated as unowned.
+Weekly
 backlog processing no longer labels already-known accounts as newly discovered leads.
 Reply activity says "sent" only when the reply writer confirms direct delivery.
 
