@@ -170,6 +170,7 @@ class SalesAnalyst(ContentBaseAgent):
         way to answer it. It stays deterministic on purpose: a number a model produced is a
         number nobody can check against the rows.
         """
+        self._pipeline_snapshot = None
         try:
             from app.repositories.conversation_repository import ConversationRepository
             from app.repositories.lead_repository import LeadRepository
@@ -253,7 +254,10 @@ class SalesAnalyst(ContentBaseAgent):
             and work_state(lead)]
         result["closed_records"] = [
             {"company": lead.get("company_name") or "", "status": lead.get("status"),
-             "evidence": str(lead.get("notes") or "")[:500]}
+             "evidence": next((str(step["note"])[:500]
+                               for step in reversed(lead.get("pipeline") or [])
+                               if isinstance(step, dict) and step.get("stage") == lead.get("status")
+                               and step.get("note")), "")}
             for lead in leads if lead.get("status") in self.ENDED]
         result["instruction"] += (
             " Report next actions and owners from saved_work. A future review is scheduled "

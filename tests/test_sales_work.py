@@ -67,6 +67,9 @@ def test_sam_excludes_test_leads_and_their_conversation_queues(monkeypatch):
         {"id": "business", "status": "researched", "company_name": "Buyer",
          "qualification": {"sales_work": {"state": "contact_missing",
                            "owner": "sales_development_rep", "reason": "No public email"}}},
+        {"id": "agency", "company_name": "Agency", "status": "disqualified",
+         "notes": "Could benefit from this product", "pipeline": [
+             {"stage": "disqualified", "note": "Outside the confirmed buyer segment"}]},
         {"id": "test", "source_detail": "sales-runtime-self-test:run", "status": "replied"}])
     monkeypatch.setattr(ConversationRepository, "__init__", lambda self: None)
     monkeypatch.setattr(ConversationRepository, "awaiting_human", lambda *a, **k: [{"lead_id": "test"}])
@@ -76,10 +79,11 @@ def test_sam_excludes_test_leads_and_their_conversation_queues(monkeypatch):
     sam.company_id = "co"
     sam._publish_table = Mock()
     result, _ = sam._pipeline_status({})
-    assert result["total"] == 1 and result["reached"]["replied"] == 0
+    assert result["total"] == 2 and result["reached"]["replied"] == 0
     assert result["needs_a_reply"] == 1 and result["waiting_on_a_human"] == 0
     assert result["saved_work"][0]["owner"] == "sales_development_rep"
     assert result["saved_work"][0]["reason"] == "No public email"
+    assert result["closed_records"][0]["evidence"] == "Outside the confirmed buyer segment"
 
 
 def test_pipeline_handback_preserves_counts_closed_identity_and_saved_owner():

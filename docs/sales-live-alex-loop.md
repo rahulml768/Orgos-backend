@@ -57,8 +57,17 @@ After pickup, the HTTP probe can continue the exact result thread with `--sessio
 Live reports go to ignored `storage/sales-live-tests/alex-chat-http-*.json` and
 `sales-pickup-*.json`; bearer tokens are never written to evidence files.
 
-476 relevant regression tests passed, including idempotent chat publication, reporting
+477 relevant regression tests passed, including idempotent chat publication, reporting
 retry without re-executing work, owner retry consumption and business work in Sam's
 pipeline status. The live authenticated local SSE test returned and persisted Alex's
 Sales reply. A complete deployed-worker test additionally requires the pickup receipt;
 successful chat streaming alone is insufficient evidence of automatic pickup.
+
+The deployed worker consumed request `4a6ae1d0-035f-567c-a014-e1c25fac2e1b`
+on 5 October 2026 and posted message `cfa17833-e639-5562-ab8f-2de2bab4da6c`
+in Alex session `f3bbb119-a577-433b-906b-417f0f0c5eef` (Sales - weekly).
+The observer did not run the department service or agents locally. Dana deferred the
+two reviewed accounts for insufficient buyer-fit evidence; zero customer emails were
+sent in that pass. This proves automatic pickup, director review and result posting,
+not successful prospect contact or customer conversion. A separate live HTTP probe
+verified Alex -> Sam -> Alex return and persistence with normal authentication locally.
