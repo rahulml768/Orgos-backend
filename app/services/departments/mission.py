@@ -69,45 +69,25 @@ def _remit(prompt: str, role: str) -> str:
     return out[:240] or role.replace("_", " ")
 
 
-def crafts(nodes: list[dict], company_id: str) -> dict[str, list[str]]:
-    """What each teammate can actually produce: their own tools, by name.
-
-    A director plans from what is in front of her, and a role's title is not what the person
-    holding it can do. Tools everybody on the team has are left out - they are how the work
-    is done, not what it is. Never raises: a teammate whose tools cannot be read is planned
-    for from their remit alone.
-    """
-    from app.agents.registry import agent_for
-
-    have: dict[str, list[str]] = {}
-    for n in nodes or []:
-        try:
-            agent = agent_for(company_id, {k: v for k, v in n.items() if k != "department"})
-            names = [str((t.get("function") or t).get("name") or "") for t in agent._tools()]
-        except Exception as e:
-            log.debug(f"tools of {n.get('role')} unavailable: {e}")
-            names = []
-        have[str(n.get("role") or "").lower()] = [x for x in names if x]
-    shared = (set.intersection(*(set(v) for v in have.values()))
-              if len(have) > 1 else set())
-    return {role: [x.replace("_", " ") for x in names if x not in shared][:14]
-            for role, names in have.items()}
-
-
 def team_of(nodes: list[dict], director_role: str, company_id: str | None = None) -> list[dict]:
-    """Who is on the team, what each of them owns and can produce - from what is installed."""
-    people = [n for n in nodes or []
-              if (role := str(n.get("role") or "").lower()) and role != director_role
-              and "director" not in role]
-    can = crafts(people, company_id) if company_id else {}
+    """Who is on the team and what each of them owns - from what is installed.
+
+    In plain words, never their tools' names. Shown each teammate's tools, the director
+    wrote the week as tools - "qualify leads analysis", "pipeline health review", "design
+    outreach cadence" - and the person given "qualify leads analysis" ran the tool of that
+    name, which scores fit from what is on file and needed data nobody gathered, so the day
+    ended in a list of what was still missing. Shown only what each person owns, she wrote
+    the work the pipeline needed: why three first emails never queued, where the nine
+    accounts with no address publish a way in. 3 runs of 3 each way.
+    (`company_id` is accepted and unused, so callers need not change.)
+    """
     out = []
-    for n in people:
+    for n in nodes or []:
         role = str(n.get("role") or "").lower()
-        member = {"name": n.get("name") or role.replace("_", " ").title(), "role": role,
-                  "owns": _remit(n.get("system_prompt"), role)}
-        if can.get(role):
-            member["can_produce"] = can[role]
-        out.append(member)
+        if not role or role == director_role or "director" in role:
+            continue
+        out.append({"name": n.get("name") or role.replace("_", " ").title(), "role": role,
+                    "owns": _remit(n.get("system_prompt"), role)})
     return out
 
 
@@ -155,9 +135,6 @@ def validated_week(raw: dict, team: list[dict], days: list[str], max_items: int,
       `holds` the ones that cannot go ahead as things stand, each with how to say it. An
       item with no answer, or one that is not on the list, is treated as waiting on an open
       decision: the safe reading.
-    - an item that only names one of the person's tools is not an item. Shown what each
-      teammate can produce, a director wrote "research prospect" and "write cold email
-      sequence" as the week's work - which says what kind of thing, and nothing about what.
     - `standing` names the department's standing work. Each item says which job is nearest
       it, or "none", and whether its output is what that job makes anyway. What the job
       makes anyway is not handed out (`already`); neither is an item with no answer or one
@@ -175,8 +152,6 @@ def validated_week(raw: dict, team: list[dict], days: list[str], max_items: int,
         done = " ".join(str(item.get("done_when") or "").split())[:300]
         key = (member or {}).get("role"), what.lower()
         if not member or len(what) < 12 or not done or key in seen:
-            continue
-        if what.lower().rstrip(".") in {str(c).lower() for c in member.get("can_produce") or []}:
             continue
         seen.add(key)
         if standing:

@@ -78,7 +78,7 @@ something only the founder knows. Say exactly what is missing in "summary".
 """
 
 
-DELIVERED = ("the_work", "part", "only_a_claim", "could_not")
+DELIVERED = ("the_work", "part", "only_a_claim", "stopped_short", "could_not")
 
 
 def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
@@ -95,11 +95,19 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
         the_work      what was asked for is there to open - in the reply, a file, an approval
         part          some of it is there, some is only said to exist
         only_a_claim  the reply says it was made; the thing itself is nowhere
-        could_not     the team says it could not be done and names what it lacked
+        stopped_short the team stopped, and what it says is still needed is work it can do
+                      itself - research, reading what is public, a tool it has
+        could_not     the team says it could not be done, and what it lacked is out of its
+                      reach - an account, someone else's decision, a thing nobody can read
     could_not is its own answer because it is the honest one, and sending it back is how it
     stops being honest. Measured: asked to refine sixty-one drafts nobody on the team could
     read, three specialists each said so; the step was sent back for "the work itself", and
     the director returned five briefs written from nothing and it was marked done.
+    stopped_short is split from it because "could not" was then answered for a team that
+    had not tried. Asked to rank nine accounts by how likely each is to yield a contact,
+    the researcher scored what was on file, the director wrote that the rest "still needs
+    fresh external research", and the check called that could_not - the step stuck, and the
+    founder was asked to do the research the researcher has a tool for.
     A check that cannot run does not fail the step: it answers the_work and says it did not
     check, because blocking every step during a model outage is the larger harm.
     """
@@ -120,14 +128,19 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
         "- part: some of it is there; the rest is only said to exist.\n"
         "- only_a_claim: the reply says the work was made, attached or completed, but the "
         "work itself is not in the reply and nothing listed holds it.\n"
-        "- could_not: the reply says the work could NOT be done, and says what was lacking "
-        "- something the team could not read or reach, something only somebody else "
-        "knows. Name what was lacking.\n"
+        "- stopped_short: the team stopped before the work was done, and what it says is "
+        "still needed is something it can get or do itself - researching, reading what "
+        "is public, running a tool it has, working through the rest of a list. Name "
+        "what it said is still needed.\n"
+        "- could_not: the reply says the work could NOT be done, and what was lacking is "
+        "out of the team's reach - an account nobody connected, a decision that is "
+        "somebody else's, something nobody on the team can read or reach, something "
+        "only somebody else knows. Name what was lacking.\n"
         "A sentence saying a thing was written is not the thing. A file or an approval "
         "counts only for what its own title and contents show it holds - one that says "
         "something is attached holds nothing. For part and only_a_claim, name what is "
         "missing, in the step's own words.\n"
-        'Return ONLY JSON: {"delivered": "the_work|part|only_a_claim|could_not", '
+        'Return ONLY JSON: {"delivered": "the_work|part|only_a_claim|stopped_short|could_not", '
         '"missing": ["..."]}'
     )
     user = json.dumps({
@@ -349,8 +362,17 @@ class InitiativeRunner:
                     "needs_founder": result.get("needs_founder") or missing}
         log.info(f"initiative step '{step.get('title')}': reported done, but not there to "
                  f"open ({verdict['delivered']}: {missing}) - sent back once")
-        try:
-            again = self._run_team(company, step, all_steps, correction=(
+        if verdict["delivered"] == "stopped_short":
+            correction = (
+                "This step was run once already and the team stopped before finishing it. "
+                f"It said this is still needed: {missing}. That is the team's own work - "
+                "do it now, with the team's own tools, and put the result itself in the "
+                "reply. What the first run did produce stays; only what is still needed is "
+                "needed now. If, having tried, something turns out to be out of reach - an "
+                "account, a decision, a thing nobody on the team can read - say exactly "
+                "what, and stop: work made up to fill the gap is the wrong answer.")
+        else:
+            correction = (
                 "This step was run once already and came back as finished, but the founder "
                 f"cannot open the work: {missing}. Have the team put the work ITSELF in "
                 "their reply - the copy written out, the list, the document, in full - or "
@@ -358,7 +380,9 @@ class InitiativeRunner:
                 "not the work. What the first run did produce stays; only what is missing "
                 "is needed now. If it cannot be done because something is lacking - a thing "
                 "nobody on the team can read or reach - say exactly what, and stop: that is "
-                "the right answer, and work made up to fill the gap is the wrong one."))
+                "the right answer, and work made up to fill the gap is the wrong one.")
+        try:
+            again = self._run_team(company, step, all_steps, correction=correction)
         except Exception as e:
             log.warning(f"initiative step retry failed: {e}")
             again = None

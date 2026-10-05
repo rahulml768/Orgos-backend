@@ -1,13 +1,13 @@
 """A director's week - the parts every department shares (departments/mission.py).
 
 What a director makes of their numbers is a model's and is checked live. These cover what
-code decides whatever the department: who is on the team and what each can produce, what is
+code decides whatever the department: who is on the team and what each of them owns, what is
 allowed of the week that comes back, and how it is said to the founder. What Marketing and
 Sales each add is covered in their own tests.
 """
 from app.services.departments import mission
-from app.services.departments.mission import (crafts, team_of, validated_week, week_brief,
-                                              week_fields, week_lines)
+from app.services.departments.mission import (team_of, validated_week, week_brief, week_fields,
+                                              week_lines)
 
 NODES = [
     {"name": "Dana", "role": "sales_director", "system_prompt": "You are Dana, the Sales Director."},
@@ -16,19 +16,6 @@ NODES = [
                        "and forecasts. You surface what the numbers say. You never guess.")},
     {"name": "Jordan", "role": "sales_development_rep", "system_prompt": ""}]
 OPTIONS = ("nothing", "a_thing_not_here", "an_open_decision")
-
-
-class Agent:
-    def __init__(self, names):
-        self.names = names
-
-    def _tools(self):
-        return [{"type": "function", "function": {"name": n}} for n in self.names]
-
-
-def tools(monkeypatch, by_role):
-    from app.agents import registry
-    monkeypatch.setattr(registry, "agent_for", lambda company_id, node: by_role[node["role"]])
 
 
 # ── who is on the team ──────────────────────────────────────────────────────
@@ -41,30 +28,19 @@ def test_a_remit_is_what_the_brief_says_they_do_not_the_line_that_names_them():
     assert team[0]["owns"] == ("You live in the data - pipeline health and forecasts. "
                                "You surface what the numbers say.")
     assert team[1]["owns"] == "sales development rep"                 # no brief: the role
-    assert "can_produce" not in team[0]                               # nobody looked
 
 
-def test_what_a_teammate_can_produce_is_their_own_tools(monkeypatch):
-    tools(monkeypatch, {
-        "sales_analyst": Agent(["read_image", "sales_forecast", "win_loss_analysis"]),
-        "sales_development_rep": Agent(["read_image", "build_lead_list"])})
+def test_the_director_is_shown_what_each_person_owns_never_their_tools(monkeypatch):
+    """Shown each teammate's tools, the director wrote the week as tools - and the person
+    given "qualify leads analysis" ran the tool of that name and ended the day with a list
+    of what was still missing."""
+    from app.agents import registry
+
+    looked = []
+    monkeypatch.setattr(registry, "agent_for", lambda company_id, node: looked.append(node))
     team = team_of(NODES, "sales_director", "co")
-    # what everybody has is how work is done, not what it is
-    assert team[0]["can_produce"] == ["sales forecast", "win loss analysis"]
-    assert team[1]["can_produce"] == ["build lead list"]
-
-
-def test_a_teammate_whose_tools_cannot_be_read_is_planned_for_from_the_remit(monkeypatch):
-    class Broken:
-        def _tools(self):
-            raise RuntimeError("no such role")
-
-    tools(monkeypatch, {"sales_analyst": Agent(["sales_forecast"]),
-                        "sales_development_rep": Broken()})
-    assert crafts(NODES[1:], "co") == {"sales_analyst": ["sales forecast"],
-                                       "sales_development_rep": []}
-    team = team_of(NODES, "sales_director", "co")
-    assert "can_produce" not in team[1] and team[1]["owns"]
+    assert looked == []                                  # no agent is built to read its tools
+    assert all(set(t) == {"name", "role", "owns"} for t in team)
 
 
 # ── what code allows of the week ────────────────────────────────────────────

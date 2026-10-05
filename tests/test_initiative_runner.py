@@ -413,3 +413,44 @@ def test_being_sent_back_comes_with_the_honest_way_out(monkeypatch):
     runner._made_good({"id": "co"}, S, [S], CLAIM, NOW)
     assert "say exactly what, and stop" in calls["corrections"][0]
     assert "work made up to fill the gap is the wrong one" in calls["corrections"][0]
+
+
+def test_a_team_that_stopped_short_of_its_own_work_is_sent_back_to_do_it(monkeypatch):
+    """Live: asked to rank nine accounts by how likely each is to yield a contact, the
+    researcher scored what was on file and the director wrote that the rest "still needs
+    fresh external research". Read as could_not, the step stuck and the founder was asked to
+    do research the researcher has a tool for."""
+    runner, calls = _runner(monkeypatch, [
+        {"delivered": "stopped_short", "missing": ["research on the seven unscored accounts"]},
+        {"delivered": "the_work", "missing": []}], second=REAL)
+    out = runner._made_good({"id": "co"}, S, [S], CLAIM, NOW)
+    assert out["status"] == "done" and len(calls["corrections"]) == 1
+    sent_back = calls["corrections"][0]
+    assert "It said this is still needed: research on the seven unscored accounts" in sent_back
+    assert "That is the team's own work - do it now, with the team's own tools" in sent_back
+    assert "say exactly what, and stop" in sent_back            # the honest way out stays
+
+
+def test_stopping_short_twice_is_stuck_and_says_what_was_not_done(monkeypatch):
+    runner, calls = _runner(monkeypatch, [
+        {"delivered": "stopped_short", "missing": ["research on the seven accounts"]},
+        {"delivered": "stopped_short", "missing": ["research on three accounts"]}], second=CLAIM)
+    out = runner._made_good({"id": "co"}, S, [S], CLAIM, NOW)
+    assert out["status"] == "blocked" and len(calls["corrections"]) == 1
+    assert "research on three accounts" in out["summary"]
+
+
+def test_the_check_offers_stopped_short_beside_could_not(monkeypatch):
+    from app.services.company.initiative_runner import DELIVERED, what_was_delivered
+    from app.services.outreach import public_contacts
+
+    seen = {}
+    monkeypatch.setattr(public_contacts, "_ask",
+                        lambda system, user: seen.update(system=system) or {
+                            "delivered": "stopped_short", "missing": ["the rest of the list"]})
+    assert what_was_delivered(S, CLAIM["team"], []) == {
+        "delivered": "stopped_short", "missing": ["the rest of the list"]}
+    assert DELIVERED.index("stopped_short") < DELIVERED.index("could_not")
+    assert "out of the team's reach" in seen["system"]
+    assert "something it can get or do itself" in seen["system"]
+

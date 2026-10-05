@@ -131,8 +131,7 @@ def brief(max_items: int, standing: list[tuple[str, str]] | None = None) -> str:
             "back, what the company says about itself, anything public - and a reader: you, "
             "the founder, a teammate. It is used the day it is read. Judge each remit "
             "against the numbers and the pipeline below, not against what a sales team does "
-            "in general. What each person can produce is listed as the KINDS of thing they "
-            "make; an item is never one of those names. It says what, about which accounts "
+            "in general. An item says what, about which accounts "
             "or which emails, and which question it answers - enough that the person given "
             "it could start without asking you anything. Its done_when says what the reader "
             "will know, or be able to decide, that they cannot today. "),

@@ -244,12 +244,10 @@ def wire(monkeypatch, decide, prospecting=None):
     from app.services.departments import mission
 
     store, told, order = Store(), {}, []
-    # The team is read from what is installed; what each can produce comes from their own
-    # tools, which is not what these tests are about.
+    # The team is read from what is installed.
     monkeypatch.setattr(agent_repository.AgentRepository, "__init__", lambda self: None)
     monkeypatch.setattr(agent_repository.AgentRepository, "get_by_department",
                         lambda self, d: SALES_TEAM)
-    monkeypatch.setattr(mission, "crafts", lambda nodes, company_id: {})
     monkeypatch.setattr(mission, "close_last_week", lambda company_id, last: (
         told.setdefault("closed", []).append((last or {}).get("initiative_id"))
         or (["Last week's mission: reach ten - 1 of 2 part(s) done"]
