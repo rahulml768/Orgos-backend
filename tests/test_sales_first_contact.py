@@ -6,18 +6,18 @@ from app.agents.sales.outreach_specialist import OutreachSpecialist
 from app.services.outreach.prospect_identity import check_buyer_site
 
 
-@pytest.mark.parametrize("matches,evidence,confirmed", [
-    (True, "Cloud software for growing business teams", True),
-    (True, "We sell an amazing CRM platform", False),
-    (False, "Cloud software for growing business teams", False),
-    (True, "software", False),
+@pytest.mark.parametrize("matches,ids,confirmed", [
+    (True, [0], True), (True, [99], False), (False, [0], False),
+    (True, [], False), (True, [True], False), (True, "0", False),
 ])
-def test_identity_requires_grounded_buyer_evidence(monkeypatch, matches, evidence, confirmed):
+def test_identity_requires_grounded_buyer_evidence(monkeypatch, matches, ids, confirmed):
     monkeypatch.setattr("app.services.outreach.prospect_identity.read_page", lambda u: {
         "url": u, "text": "Acme. Cloud software for growing business teams. Contact our sales team."})
     result = check_buyer_site("Acme", "acme.com", "B2B SaaS companies", ask=lambda *a: {
-        "matches_segment": matches, "evidence": evidence})
+        "matches_segment": matches, "evidence_ids": ids})
     assert result["confirmed"] is confirmed
+    if confirmed:
+        assert result["evidence"] == "Acme. Cloud software for growing business teams. Contact our sales team."
 
 
 def test_unreadable_or_missing_identity_cannot_reach_outreach(monkeypatch):

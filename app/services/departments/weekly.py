@@ -666,6 +666,9 @@ class WeeklyReview:
                  if l.get("status") in ("researched", "qualified")
                  and not l.get("do_not_contact") and l.get("email_verified") is not False
                  and (work_due(l, now) or forced)]
+        if forced and isinstance(policy.get("resume_lead_ids"), list):
+            requested_ids = set(str(i) for i in policy["resume_lead_ids"])
+            leads = [lead for lead in leads if str(lead["id"]) in requested_ids]
         if not leads:
             return None
         leads = sorted(leads, key=queue_priority)[:3]

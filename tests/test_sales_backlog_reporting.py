@@ -80,6 +80,16 @@ def test_paused_sales_never_executes_an_owner_retry(queue):
     assert not state["work"]
 
 
+def test_selected_owner_retry_does_not_pick_unrelated_or_suppressed_rows(queue):
+    review, company, dept, state = queue
+    company["guardrails"]["sales_delivery"]["resume_lead_ids"] = ["test", "stopped", "another-workspace"]
+    assert review.resume_prospects(company, dept, SALES, {}, NOW) is None
+    assert not state["work"]
+    company["guardrails"]["sales_delivery"]["resume_lead_ids"] = ["buyer"]
+    assert review.resume_prospects(company, dept, SALES, {}, NOW) == "prospects_blocked"
+    assert [l["id"] for l in state["work"][0]] == ["buyer"]
+
+
 def test_backlog_report_reuses_alex_thread_and_cannot_post_twice(monkeypatch):
     messages, touched, looked_up = {}, [], []
     class Messages:

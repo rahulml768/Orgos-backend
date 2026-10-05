@@ -21,6 +21,7 @@ def main():
     parser.add_argument("--company-id", required=True)
     parser.add_argument("--request", action="store_true", help="Queue the owner-authorized bounded retry")
     parser.add_argument("--discovery", action="store_true", help="Observe fresh buyer discovery instead of backlog retry")
+    parser.add_argument("--lead-id", action="append", default=[], help="Retry only these saved buyer IDs (max 3)")
     parser.add_argument("--max-wait-seconds", type=int, default=900)
     args = parser.parse_args()
     from app.repositories.company_repository import CompanyRepository
@@ -42,6 +43,20 @@ def main():
     claim = "sales-discovery" if args.discovery else "sales-resume"
     trigger = "owner_discovery" if args.discovery else "owner_retry"
     if args.request:
+        if args.lead_id:
+            if args.discovery or len(set(args.lead_id)) > 3:
+                raise ValueError("Selected retries accept at most three saved leads, without --discovery")
+            from app.repositories.lead_repository import LeadRepository
+            from app.services.outreach.sales_work import business_leads
+            eligible = {str(l["id"]) for l in business_leads(
+                LeadRepository().list_for_company(args.company_id, limit=2000))
+                if l.get("status") in ("researched", "qualified") and not l.get("do_not_contact")
+                and l.get("email_verified") is not False}
+            if not set(args.lead_id) <= eligible:
+                raise ValueError("Selected IDs must be eligible business leads in this workspace")
+            policy["resume_lead_ids"] = list(dict.fromkeys(args.lead_id))
+        elif not args.discovery:
+            policy.pop("resume_lead_ids", None)
         policy[request_key] = datetime.now(timezone.utc).isoformat()
         guards["sales_delivery"] = policy
         saved = companies.update(args.company_id, {"guardrails": guards})

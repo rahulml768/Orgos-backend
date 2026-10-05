@@ -30,8 +30,10 @@ the confirmed segment: buyers' sites describe their products, whereas agencies o
 describe their customers as "B2B SaaS". An empty daily search is therefore not repeated
 with identical queries forever. Domain resolution supplies search titles and page descriptions rather
 than URLs alone. Before contact research, an account's actual site must evidence its
-membership in the confirmed buyer segment. Copied evidence is checked against the
-page, saved in `qualification.buyer_identity`, and passed to Dana. A missing or
+membership in the confirmed buyer segment. The model selects numbered website excerpt
+IDs, and code copies their exact source text into `qualification.buyer_identity` and
+passes it to Dana. This avoids false holds caused by model-added ellipses or typography
+while keeping evidence grounded in the real page. A missing or
 contradictory identity is deferred to Jordan before any email job begins.
 
 Dana chooses fit using verified product evidence; Jordan attaches a published contact.
@@ -67,6 +69,12 @@ to Alex's existing Sales chat. That batch truthfully reported zero new matching 
 it was a successful worker/report test, not proof of another customer email. This finding
 led to the rotating product-category queries described above. A repeat of Surfe's actual
 first-contact payload returned `already_contacted`; its sent receipt count remained one.
+The revised deployed discovery subsequently saved Help Scout, Hiver and Genesys and
+reported those three accounts to Alex. Their initial quote-format holds were retained
+in the audit, then corrected through the source-excerpt identity check. Operator backlog
+retries can select up to three explicit workspace business lead IDs with `--lead-id`,
+so correcting those accounts does not repeatedly select unrelated deferred enterprises.
+That selection applies only to the fresh owner request; scheduled work retains its queue.
 
 Public websites cannot supply every buyer's email. No Apollo or Hunter account is
 connected in this workspace; unpublished addresses remain blocked rather than guessed.
