@@ -247,7 +247,7 @@ def measure(company_id: str, rows: list[dict]) -> list[dict]:
     # emails. A call prep or a proposal draft is work too, but "was its email approved"
     # is not a question it has an answer to.
     rows = [r for r in rows if not r.get("kind") or r["kind"] == STALE_PIPELINE
-            or str(r["kind"]).endswith("WEEKLY_REVIEW")]
+            or r["kind"] == "SALES_PROSPECT_BACKLOG" or str(r["kind"]).endswith("WEEKLY_REVIEW")]
     ids = sorted({i for r in rows for i in (r.get("acted_on") or [])})
     if not ids:
         return []
@@ -258,6 +258,8 @@ def measure(company_id: str, rows: list[dict]) -> list[dict]:
     approvals = (supabase.table("approvals").select("type,status,payload,created_at")
                  .eq("company_id", company_id).eq("type", "outreach_email")
                  .gte("created_at", oldest).execute().data or [])
+    from app.services.outreach.sales_delivery_service import delivery_receipts
+    approvals += delivery_receipts(company_id, since=oldest)
     return [results_of(r, leads, approvals) for r in rows]
 
 
@@ -270,7 +272,8 @@ def results_line(result: dict) -> str:
     many = "s" if c["acted_on"] != 1 else ""
     # The weekly review's work is first emails to companies it found, not follow-ups.
     did, emails = ((f"approached {c['acted_on']} new prospect{many}", "first emails")
-                   if str(result.get("kind") or "").endswith("WEEKLY_REVIEW")
+                   if (str(result.get("kind") or "").endswith("WEEKLY_REVIEW")
+                       or result.get("kind") == "SALES_PROSPECT_BACKLOG")
                    else (f"followed up {c['acted_on']} stalled lead{many}", "follow-ups"))
     return (f"{result['department']} {did} on {result['decided_on']}: {emails} "
             + (", ".join(said) or "none")
@@ -286,7 +289,7 @@ def refusal_note(lead: dict, refusal: dict) -> str:
     return f"\n- {lead['company'] or lead['id']}: it still had {quoted} - write it without the gap."
 
 
-def last_follow_ups(company_id: str, lead_ids: list[str]) -> dict[str, dict]:
+def last_follow_ups(company_id: str, lead_ids: list[str], *, include_direct=False) -> dict[str, dict]:
     """The latest decided follow-up to each lead: approved or turned down, and what the
     founder said when they turned it down."""
     if not lead_ids:
@@ -296,6 +299,10 @@ def last_follow_ups(company_id: str, lead_ids: list[str]) -> dict[str, dict]:
             .eq("company_id", company_id).eq("type", "outreach_email")
             .in_("status", ["approved", "rejected", "executed", "sent"])
             .order("created_at").execute().data or [])
+    if include_direct:
+        from app.services.outreach.sales_delivery_service import delivery_receipts
+        rows += delivery_receipts(company_id)
+        rows.sort(key=lambda r: str(r.get("created_at") or ""))
     out: dict[str, dict] = {}
     wanted = set(lead_ids)
     for r in rows:
@@ -303,7 +310,7 @@ def last_follow_ups(company_id: str, lead_ids: list[str]) -> dict[str, dict]:
         if lead_id in wanted:
             state = follow_up_state(r)
             out[lead_id] = {"status": {"rejected": "turned down by the founder",
-                                      "sent": "approved and sent",
+                                      "sent": "sent" if (r.get("payload") or {}).get("delivery_id") else "approved and sent",
                                       "approved": "approved; delivery not confirmed"}.get(state, state),
                             "on": str(r.get("reviewed_at") or r.get("created_at") or "")[:10],
                             "founder_said": (r.get("feedback") or "")[:300],
@@ -331,7 +338,7 @@ def waiting_on_founder(company_id: str) -> set[str]:
 def uncovered(chosen: list[str], approvals: list[dict]) -> list[str]:
     """The chosen leads with no follow-up waiting for the founder's approval."""
     queued = {str((a.get("payload") or {}).get("lead_id") or "") for a in approvals
-              if a.get("type") == "outreach_email"}
+              if a.get("type") == "outreach_email" and a.get("status") != "send failed"}
     return [lead_id for lead_id in chosen if lead_id not in queued]
 
 
@@ -428,6 +435,9 @@ class DepartmentLoop:
         due, why, answer = weekly.due(DepartmentSignalRepository(), company, dept, now)
         if due:
             return weekly.run(company, dept, charter, guardrails, now, why, answer)
+        resumed = weekly.resume_prospects(company, dept, charter, guardrails, now)
+        if resumed:
+            return resumed
         return self._department(company, dept, charter, guardrails, now)
 
     def _department(self, company: dict, dept: dict, charter: Charter,
@@ -492,7 +502,9 @@ class DepartmentLoop:
         # What became of the last follow-up to each lead - a draft the founder turned down
         # is something the director has to see before choosing the lead again.
         try:
-            follow_ups = last_follow_ups(company_id, [f["id"] for f in found])
+            direct = ((company.get("guardrails") or {}).get("sales_delivery") or {}).get("enabled") is True
+            follow_ups = last_follow_ups(company_id, [f["id"] for f in found],
+                                        **({"include_direct": True} if direct else {}))
             found = [{**f, "last_follow_up": follow_ups[f["id"]]} if f["id"] in follow_ups else f
                      for f in found]
         except Exception as e:
@@ -615,8 +627,9 @@ class DepartmentLoop:
             + "A follow-up the founder turned down tells you something: do not send the same "
             "thing again. What your earlier moves led to is below - weigh it before repeating "
             "one. If Alex has answered something you raised, that answer stands; act on it. "
-            "Nothing your team does here can send, publish or spend - every message to a "
-            "lead waits for the founder's approval. Say in how many days you want to look "
+            "Send Sales lead messages directly only when this workspace's Sales delivery "
+            "policy is enabled; otherwise request approval. Publishing and spending retain "
+            "their separate approval gates. Say in how many days you want to look "
             "again if nothing new appears. Judge only from the facts below; a fact that is "
             "not there is unknown.\n"
             'Return ONLY JSON: {"leads": [{"id": "...", "action": "act|wait|ask_alex", '
@@ -745,6 +758,18 @@ class DepartmentLoop:
         reachable = [i for i in chosen if by_id[i]["email"]]
         no_address = [by_id[i]["company"] or i for i in chosen if not by_id[i]["email"]]
         sender = self._sender(company)
+        direct = ((company.get("guardrails") or {}).get("sales_delivery") or {}).get("enabled") is True
+        delivery_note = ("Sales direct delivery is enabled. Send each final email now; no "
+                         "approval is required. Report actual delivery per lead." if direct else
+                         "Each email waits for the founder's approval; nothing is sent. "
+                         "Report per lead what you queued.")
+
+        def evidence():
+            rows = InitiativeRunner._approvals_since(company_id, started)
+            if direct:
+                from app.services.outreach.sales_delivery_service import delivery_receipts
+                rows += delivery_receipts(company_id, since=started - timedelta(seconds=15))
+            return rows
 
         outputs, makers, failed = [], [], False
         research = ""
@@ -786,9 +811,7 @@ class DepartmentLoop:
                     "you do not actually have - offer to send it instead. Queue each with its "
                     "own "
                     "send_outreach_email call, passing that lead's lead_id, to, subject and "
-                    f"body. That is {len(todo)} send_outreach_email call(s). Each one waits "
-                    "for the founder's approval; nothing is sent. Report per lead what you "
-                    "queued."
+                    f"body. That is {len(todo)} send_outreach_email call(s). {delivery_note}"
                     + (f"\n\nLAST TIME THESE WERE NOT QUEUED, AND WHY:{why_refused}"
                        if why_refused else "")))
                 for note in notes:
@@ -807,7 +830,7 @@ class DepartmentLoop:
                     makers.append(writer.get("name"))
                 if first:
                     first = False
-                    approvals = InitiativeRunner._approvals_since(company_id, started)
+                    approvals = evidence()
                     left = uncovered(reachable, approvals)
                     if left:
                         log.info(f"[{dept['name']}] {len(left)} lead(s) still without a "
@@ -815,7 +838,7 @@ class DepartmentLoop:
                     batches = [[i] for i in left]
 
         output = "\n\n".join(outputs).strip()
-        approvals = InitiativeRunner._approvals_since(company_id, started)
+        approvals = evidence()
         missing = uncovered(reachable, approvals)
         # Queued, but saying something about our product that nothing on file supports.
         # The founder is told which sentence, so the approval is a real check.
@@ -923,8 +946,9 @@ class DepartmentLoop:
             lines += ["", "The team's run broke before it produced anything. Nothing was "
                           "prepared; it can be run again."]
         if approvals:
-            lines += ["", "*Waiting for your yes* - nothing goes out until you approve:"]
-            lines += [f"- {a.get('title')}" for a in approvals[:10]]
+            lines += ["", "*Sales email status*"]
+            lines += [f"- {(a.get('payload') or {}).get('to')}: {follow_up_state(a)}"
+                      for a in approvals[:10]]
         elif not failed:
             lines += ["", "Nothing is waiting for your approval from this."]
         if to_check:

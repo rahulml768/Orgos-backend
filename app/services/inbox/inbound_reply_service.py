@@ -259,6 +259,16 @@ class InboundReplyService:
             log.warning(f"inbound reply: drafted {email_id} but no approval was raised")
             return {**fields, "failed": "no approval"}
 
+        if approval.get("direct_delivery"):
+            result = approval["execution_result"]
+            status = "sent" if result.get("status") == "sent" else (
+                "needs_you" if result.get("status") == "needs_you" else "failed")
+            fields.update(draft_status=status, approval_id=None,
+                          draft_error=None if status == "sent" else result.get("message"))
+            self._save(email_id, fields)
+            return {**fields, "execution_result": result,
+                    **({"failed": result.get("message") or "send failed"} if status == "failed" else {})}
+
         self._save(email_id, {"approval_id": approval.get("id")})
         log.info(f"inbound reply drafted for {row.get('original_from') or 'a customer'}, "
                  f"waiting on approval {str(approval.get('id'))[:8]}")

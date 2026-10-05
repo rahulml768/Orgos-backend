@@ -7,12 +7,14 @@ It is more than an employee chat interface:
 | --- | --- |
 | Dana | Weekly pipeline decisions, stalled lead triage, initiatives, escalation to Alex |
 | Jordan | Account research, prospect lists, qualification and contact lookup tools |
-| Casey | Outreach drafts, approvals, campaign configuration and follow-ups |
+| Casey | Direct lead email and replies in authorized workspaces, campaign configuration and follow-ups |
 | Morgan | Meeting preparation and proposal drafts from recorded evidence |
 | Sam | Weekly pipeline reporting and forecasting; unattended counts are calculated in code and attributed to the installed analyst |
 
-The unattended loop prepares work. One-off outreach waits for approval; automatic
-outreach runs only after Casey's messages and sender configuration have been enabled.
+The unattended loop researches and approaches prospects. When `guardrails.sales_delivery`
+is enabled, lead email, answers and Sales scheduling messages send directly, with durable
+delivery receipts. Other workspaces retain their approval gate. Form automation has its
+own enabled sender and steps. See [direct delivery](sales-direct-delivery.md) for the latest test.
 Having employees and tools installed does not prove that leads were found or emails sent.
 
 ## Repairs

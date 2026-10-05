@@ -189,6 +189,21 @@ class SalesReplyWriter(InboundReplyService):
                 "department_id": self._department_id,
                 "title_prefix": "Sales reply to"}
 
+    def _raise_approval(self, row, subject, body, unknowns):
+        from app.services.inbox.inbound_reply_service import recipient
+        from app.services.outreach.sales_delivery_service import SalesDeliveryService
+        delivery = SalesDeliveryService(row["company_id"])
+        if not delivery.enabled:
+            return super()._raise_approval(row, subject, body, unknowns)
+        if unknowns:
+            return {"direct_delivery": True, "execution_result": {"status": "needs_you",
+                    "message": unknowns}}
+        result = delivery.send({"lead_id": self._lead["id"], "to": recipient(row),
+                                "subject": subject, "body": body,
+                                "thread_id": self._thread_id(row),
+                                "reply_from": row.get("reply_from") or ""}, reply_id=str(row["id"]))
+        return {"direct_delivery": True, "execution_result": result}
+
 
 class LeadReplies:
 
@@ -196,10 +211,12 @@ class LeadReplies:
         from app.db.client import supabase
 
         now = now or datetime.now(timezone.utc)
-        rows = (supabase.table("leads").select("id,company_id,email")
+        rows = (supabase.table("leads").select("id,company_id,email,source_detail")
                 .not_.is_("email", "null").limit(5000).execute().data or [])
         by_company: dict[str, dict[str, str]] = {}
         for r in rows:
+            if "self-test:" in str(r.get("source_detail") or ""):
+                continue
             addr = str(r.get("email") or "").strip().lower()
             if "@" in addr:
                 by_company.setdefault(str(r["company_id"]), {})[addr] = str(r["id"])
@@ -320,12 +337,24 @@ class LeadReplies:
     def _last_sent(company_id: str, lead_id: str, *, before) -> dict | None:
         """The last thing Sales sent this lead before they wrote - what they are answering."""
         from app.db.client import supabase
+        query = (supabase.table("messages").select("subject,body,sent_at,created_at")
+                 .eq("company_id", company_id).eq("lead_id", lead_id)
+                 .eq("direction", "outbound").not_.is_("sent_at", "null"))
+        if before:
+            query = query.lte("sent_at", before)
+        messages = query.order("sent_at", desc=True).limit(1).execute().data or []
+        if messages:
+            return {"status": "sent", "payload": {"lead_id": lead_id, **messages[0]},
+                    "created_at": messages[0]["sent_at"]}
         rows = (supabase.table("approvals").select("status,payload,reviewed_at,created_at")
                 .eq("company_id", company_id).eq("type", "outreach_email")
                 .in_("status", list(_SENT)).order("created_at", desc=True)
                 .limit(200).execute().data or [])
         cutoff = _when(before)
         for r in rows:
+            from app.services.departments.outcomes import outreach_sent
+            if not outreach_sent(r):
+                continue
             if str((r.get("payload") or {}).get("lead_id") or "") != str(lead_id):
                 continue
             at = _when(r.get("reviewed_at") or r.get("created_at"))

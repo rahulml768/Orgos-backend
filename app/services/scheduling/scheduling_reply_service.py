@@ -325,6 +325,19 @@ class SchedulingReplyService:
         sender = agent._scheduling_sender()
         account_ref = req.get("reply_account_ref") or sender["account_ref"]
 
+        if req.get("created_by") == "sales":
+            from app.services.outreach.sales_delivery_service import SalesDeliveryService
+            delivery = SalesDeliveryService(req["company_id"])
+            if delivery.enabled:
+                import hashlib
+                content_key = hashlib.sha256((subject + "\n" + body).encode()).hexdigest()[:20]
+                result = delivery.send({"to": req["contact_email"], "subject": subject,
+                                        "body": body, "thread_id": thread_id,
+                                        "reply_from": req.get("reply_from") or sender["address"]},
+                                       reply_id=f"schedule:{req['id']}:{content_key}", mark_inbound=False)
+                return {"type": "tool_action_sent" if result.get("status") == "sent" else "error",
+                        "message": result.get("message"), "delivery_id": result.get("delivery_id"),
+                        "thread_id": result.get("thread_id"), "message_id": result.get("message_id")}
         if sender["autosend"]:
             _result, action = agent._auto_send_result(
                 "gmail", action_name, label, props, account_ref=account_ref,

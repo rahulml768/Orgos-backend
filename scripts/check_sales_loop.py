@@ -30,6 +30,7 @@ def audit(db, company_id: str) -> dict:
     checks.append({"check": "active Sales department", "ok": bool(sales)})
     checks.append({"check": "monitoring enabled",
                    "ok": (company[0].get("guardrails") or {}).get("monitoring_enabled", True)})
+    report["sales_direct_delivery"] = (company[0].get("guardrails") or {}).get("sales_delivery") or {"enabled": False}
     for dept in sales:
         nodes = db.table("department_employees").select(
             "id,name,role,node_type,parent_id,capabilities").eq(

@@ -59,6 +59,7 @@ SALES = Charter(
     ),
     may_do_alone=(
         "Research accounts, find who to talk to, and prepare follow-ups and sequences.",
+        "Send lead emails and replies when the workspace enables Sales direct delivery.",
         "Start a piece of work inside Sales, or add to one already running.",
         "Decide that something is not worth the team's time now, and say why.",
     ),

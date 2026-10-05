@@ -577,6 +577,8 @@ def test_a_draft_with_a_product_claim_is_queued_with_the_claim_named(monkeypatch
     """Flagged, not refused: as a hard gate the judge starved the pipeline."""
     from app.agents.sales.outreach_specialist import OutreachSpecialist
     from app.services.workflow import approval_service
+    monkeypatch.setattr("app.repositories.company_repository.CompanyRepository.get_by_id",
+                        lambda self, cid: {"id": cid, "guardrails": {}})
 
     casey = OutreachSpecialist.__new__(OutreachSpecialist)
     casey.node = {"name": "Casey", "role": "outreach_specialist", "department_id": "d"}

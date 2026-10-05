@@ -428,8 +428,9 @@ class WeeklyReview:
                 .eq("company_id", company_id)
                 .in_("type", ["outreach_email", "inbound_reply", "scheduling_offer"])
                 .order("created_at", desc=True).limit(500).execute().data or [])
+        from app.services.outreach.sales_delivery_service import delivery_receipts
         return [r for r in rows if r.get("type") == "outreach_email"
-                or str(r.get("department_id") or "") == str(dept["id"])]
+                or str(r.get("department_id") or "") == str(dept["id"])] + delivery_receipts(company_id)
 
     def _decide(self, company: dict, dept: dict, charter: Charter, director: dict,
                 numbers: dict, recent: list[str], limit_left: int,
@@ -496,7 +497,7 @@ class WeeklyReview:
             return {}
 
     def _prospect(self, company: dict, dept: dict, charter: Charter, director: dict,
-                  wanted: dict, caps: dict, now: datetime) -> dict:
+                  wanted: dict, caps: dict, now: datetime, *, existing: list | None = None) -> dict:
         """Find them, choose among them, find who to write to, draft the first email."""
         from app.agents.registry import agent_for
         from app.repositories.agent_repository import AgentRepository
@@ -516,11 +517,15 @@ class WeeklyReview:
         agent._human_departments = [str(dept["id"])]
 
         repo = LeadRepository()
-        known = {str(l["id"]) for l in repo.list_for_company(company_id, limit=2000)}
-        result, _ = agent._build_lead_list({"segment": wanted["segment"],
-                                            "count": wanted["how_many"]})
-        new = [l for l in repo.list_for_company(company_id, limit=2000)
-               if str(l["id"]) not in known][:wanted["how_many"]]
+        if existing is None:
+            known = {str(l["id"]) for l in repo.list_for_company(company_id, limit=2000)}
+            result, _ = agent._build_lead_list({"segment": wanted["segment"],
+                                                "count": wanted["how_many"]})
+            new = [l for l in repo.list_for_company(company_id, limit=2000)
+                   if str(l["id"]) not in known][:wanted["how_many"]]
+        else:
+            new = existing
+            result = {"success": True, "lead_count": 0, "already_known": len(new)}
         out.update(listed=result.get("lead_count") or 0, new=len(new),
                    already_known=result.get("already_known") or 0,
                    error=None if result.get("success") else result.get("error"))
@@ -539,6 +544,8 @@ class WeeklyReview:
         general: list[str] = []
         for lead_id in chosen:
             try:
+                if by_id[lead_id]["email"]:
+                    continue
                 looked, _ = agent._find_contacts({"company": by_id[lead_id]["company"],
                                                   "limit": 1})
             except Exception as e:
@@ -558,6 +565,56 @@ class WeeklyReview:
             f"{wanted['why'] or 'the pipeline needs new companies to work'}",
             self.loop.FIRST_EMAIL, email="first email")
         return {**out, "approached": chosen, "found": found, "play": play}
+
+    def resume_prospects(self, company, dept, charter, guardrails, now):
+        """Finish yesterday's research without waiting for another Monday review."""
+        from app.repositories.agent_repository import AgentRepository
+        from app.repositories.department_signal_repository import DepartmentSignalRepository
+        from app.repositories.lead_repository import LeadRepository
+        policy = (company.get("guardrails") or {}).get("sales_delivery") or {}
+        if policy.get("enabled") is not True or not charter.research_role:
+            return None
+        # Match the review's working hours, in the company's own timezone.
+        local = now.astimezone(_zone(company.get("timezone")))
+        if not 8 <= local.hour < 20:
+            return None
+        store = DepartmentSignalRepository()
+        kind = "SALES_PROSPECT_BACKLOG"
+        last = store.latest(company["id"], dept["name"], kind)
+        at = _when((last or {}).get("created_at"))
+        if at and now - at < timedelta(days=1):
+            return None
+        leads = [l for l in LeadRepository().list_for_company(company["id"], limit=2000)
+                 if l.get("status") in ("researched", "qualified")
+                 and not l.get("do_not_contact") and l.get("email_verified") is not False
+                 and "self-test:" not in str(l.get("source_detail") or "")]
+        if not leads:
+            return None
+        leads = sorted(leads, key=lambda l: str(l.get("last_touch_at") or l.get("created_at") or ""))[:3]
+        director = next((n for n in AgentRepository().get_by_department(dept["id"]) or []
+                         if n.get("role") == charter.director_role), None)
+        if not director:
+            return None
+        ids = [str(l["id"]) for l in leads]
+        signal = store.record({"company_id": company["id"],
+                               "department": dept["name"], "kind": kind,
+                               "decision": "new", "reason": "Finish researched prospects awaiting first contact",
+                               "subject_ids": ids, "acted_on": ids,
+                               "payload": {"attempt": 1, "found": [lead_facts(l, now) for l in leads]}})
+        if not signal:
+            return "failed"
+        try:
+            result = self._prospect(company, dept, charter, director,
+                                    {"segment": "saved target buyers", "how_many": len(leads),
+                                     "why": "These researched companies have not received their first email."},
+                                    {"max_leads_per_recovery": 3}, now, existing=leads)
+            status = (result.get("play") or {}).get("status") or ("failed" if result.get("error") else "done")
+            store.set_outcome(signal["id"], company["id"], status,
+                              json.dumps(result, default=str)[:1000])
+            return "prospects_" + status
+        except Exception as exc:
+            store.set_outcome(signal["id"], company["id"], "failed", str(exc))
+            raise
 
     @staticmethod
     def _use_general_inbox(repo, company_id: str, lead_id: str, facts: dict,
@@ -653,9 +710,10 @@ class WeeklyReview:
                 names = [f["company"] for f in p.get("found") or []]
                 lines.append(f"- {who} chose {len(names)} to approach: {', '.join(names)}")
             if play.get("approvals"):
-                lines += ["", "*First emails waiting for your yes* - nothing goes out until "
-                              "you approve:"]
-                lines += [f"- {a.get('title')}" for a in play["approvals"][:12]]
+                for a in play["approvals"][:12]:
+                    from app.services.departments.outcomes import follow_up_state
+                    mail_payload = a.get("payload") or {}
+                    lines.append(f"- First email to {mail_payload.get('to')}: {follow_up_state(a)}")
             if play.get("to_check"):
                 lines += ["", "*Check before you approve* - these say something about our "
                               "product that nothing on file supports:"]

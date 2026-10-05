@@ -17,4 +17,4 @@ def follow_up_state(approval: dict) -> str:
         result = (approval.get("payload") or {}).get("execution_result")
         return "send failed" if isinstance(result, dict) else "approved"
     return {"rejected": "rejected", "pending": "waiting for approval",
-            "expired": "expired"}.get(status, "never queued")
+            "expired": "expired", "send failed": "send failed"}.get(status, "never queued")

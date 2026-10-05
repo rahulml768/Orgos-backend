@@ -1919,13 +1919,7 @@ class ApprovalService:
                 "campaign_id": campaign_id, "message": result.get("message")}
 
     def _execute_outreach_email(self, payload: dict) -> dict:
-        """Send one approved outreach email to one person.
-
-        Deliberately one recipient per approval, unlike a campaign blast. Cold outreach
-        is the one send where a mistake is unrecoverable - you cannot unsend to a
-        prospect - so each message is read by a human before it leaves, and a failure to
-        send is reported rather than swallowed.
-        """
+        """Execute one authorized message, from an approval or a durable Sales claim."""
         company_id = payload.get("company_id")
         to = (payload.get("to") or "").strip()
         subject = (payload.get("subject") or "").strip()
@@ -1941,9 +1935,15 @@ class ApprovalService:
         try:
             from app.services.integrations.integration_action_service import IntegrationActionService
             import asyncio
+            action, props = (self._inbound_send_call(
+                company_id, payload, to, subject, body, payload.get("sender_email") or "")
+                if payload.get("thread_id") else
+                (f"{provider}-send-email", {"to": to, "subject": subject, "body": body,
+                 "bodyType": "plain", **({"from_address": payload["sender_email"]}
+                                         if payload.get("sender_email") else {})}))
             result = asyncio.run(IntegrationActionService().execute(
-                company_id, provider, f"{provider}-send-email",
-                {"to": to, "subject": subject, "body": body, "bodyType": "plain"},
+                company_id, provider, action, props,
+                **({"account_ref": payload["account_ref"]} if "account_ref" in payload else {}),
             ))
         except Exception as e:
             log.error(f"[outreach] send failed: {e}")
@@ -1965,7 +1965,8 @@ class ApprovalService:
                 message = MessageRepository().record(
                     company_id, lead_id=lead["id"], direction=OUTBOUND, subject=subject, body=body,
                     conversation_id=(convo or {}).get("id"), provider=provider,
-                    provider_message_id=(f"approval:{payload['approval_id']}"
+                    provider_message_id=(f"delivery:{payload['delivery_id']}" if payload.get("delivery_id")
+                                         else f"approval:{payload['approval_id']}"
                                          if payload.get("approval_id") else None))
                 if not message:
                     warnings.append("Delivery succeeded, but its message record could not be confirmed.")
@@ -1987,8 +1988,11 @@ class ApprovalService:
                 log.warning(f"[outreach] delivery not fully recorded: {e}")
                 warnings.append("Delivery succeeded, but tracking failed; check Sent mail before retrying.")
         log.info(f"[outreach] sent to {to} via {provider}")
+        receipt = result.get("data") if isinstance(result.get("data"), dict) else {}
         return {"status": "sent", "to": to, "provider": provider,
-                "message": f"Sent to {to}.", "tracking_warnings": warnings}
+                "message": f"Sent to {to}.", "tracking_warnings": warnings,
+                "message_id": receipt.get("id") or receipt.get("messageId"),
+                "thread_id": receipt.get("threadId") or receipt.get("thread_id")}
 
     def _execute_scheduling_offer(self, payload: dict) -> dict:
         """Release an offer the founder held back, and only then call it offered.

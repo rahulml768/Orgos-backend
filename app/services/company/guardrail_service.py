@@ -74,11 +74,12 @@ DEFAULT_GUARDRAILS: dict = {
         "max_new_initiatives_per_week": 2,
         "max_leads_per_recovery": 10,
         # New companies the weekly review may put in the pipeline. Found, not emailed:
-        # how many are written to is max_leads_per_recovery, and each waits for approval.
+        # how many are written to is max_leads_per_recovery, under Sales delivery policy.
         "max_new_prospects_per_week": 15,
     },
     # An open lead with no activity for this many days is a stalled one (Sales watcher).
     "sales_stale_after_days": 5,
+    "sales_delivery": {"enabled": False, "sender_email": None, "max_daily_emails": 10},
 }
 
 _FAILURE_ACTIONS = frozenset({

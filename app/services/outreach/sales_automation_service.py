@@ -284,6 +284,8 @@ class SalesAutomationService(BaseRepository):
         cid = job['company_id']
         if sender == lead['email'].lower():
             body = str(message.get('messageText') or message.get('body') or message.get('preview') or '')
+            from app.services.departments.lead_replies import latest_words
+            body = latest_words({'raw': {'TextBody': body}})
             subject = str(message.get('subject') or '')
             convo = ConversationRepository().for_lead(cid, lead['id'], assigned_agent='outreach_specialist')
             MessageRepository().record(cid, lead_id=lead['id'], direction=INBOUND,
@@ -292,7 +294,8 @@ class SalesAutomationService(BaseRepository):
             if convo:
                 ConversationRepository().touch(convo['id'], cid, direction=INBOUND)
             self._leads.advance_stage(lead['id'], cid, 'replied', by='sales_automation', note=subject[:120])
-            if re.search(r'\b(unsubscribe|remove me|do not contact|stop emailing)\b', body, re.I):
+            if (re.search(r'\b(unsubscribe|remove me|do not contact|stop emailing)\b', body, re.I)
+                    or re.fullmatch(r'\s*stop[.!]?\s*', body, re.I)):
                 self._leads.mark_do_not_contact(lead['id'], cid, reason='Opt-out received by email')
         elif sender.split('@')[0] in ('mailer-daemon', 'postmaster'):
             self._leads.update(lead['id'], cid, {'email_verified': False})
