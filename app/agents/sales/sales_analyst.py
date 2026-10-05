@@ -221,6 +221,23 @@ class SalesAnalyst(ContentBaseAgent):
                       "counted rows, not estimates - do not round them or add any number "
                       "that is not here."
                   )}
+        from app.services.outreach.sales_work import work_state
+        result["saved_work"] = [
+            {"lead_id": str(lead["id"]), "company": lead.get("company_name") or "",
+             **work_state(lead)} for lead in leads
+            if lead.get("status") not in self.ENDED and not lead.get("do_not_contact")
+            and work_state(lead)]
+        result["closed_records"] = [
+            {"company": lead.get("company_name") or "", "status": lead.get("status"),
+             "evidence": str(lead.get("notes") or "")[:500]}
+            for lead in leads if lead.get("status") in self.ENDED]
+        result["instruction"] += (
+            " Report next actions and owners from saved_work. A future review is scheduled "
+            "work, not an empty queue. Use the saved owner role and installed employee names; "
+            "do not invent a Sales Operations team or say nothing is pending when saved_work "
+            "has entries. Closed-record reasons come only from closed_records evidence; "
+            "if missing, say unknown. Reporting this data changes no assignment or setting."
+        )
         if waiting:
             result["instruction"] += (
                 f" Say clearly that {len(waiting)} conversation(s) are stopped and waiting "

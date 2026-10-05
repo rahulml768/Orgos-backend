@@ -228,7 +228,11 @@ def test_saved_prospects_resume_once_per_day_without_waiting_for_monday(monkeypa
     monkeypatch.setattr("app.repositories.lead_repository.LeadRepository.list_for_company", lambda *a, **k: rows)
     monkeypatch.setattr("app.repositories.agent_repository.AgentRepository.get_by_department",
                         lambda *a: [{"role": "sales_director", "name": "Dana"}])
-    state = {"last": None, "worked": [], "outcome": None}
+    state = {"last": None, "worked": [], "outcome": None, "reports": []}
+    def report(company, dept, director, signal_id, result):
+        state["reports"].append(result)
+        return {"session_id": "chat", "message_id": "message"}
+    monkeypatch.setattr("app.services.departments.sales_reporting.publish_backlog", report)
     class Store:
         def latest(self, *a): return state["last"]
         def record(self, row):
@@ -246,6 +250,8 @@ def test_saved_prospects_resume_once_per_day_without_waiting_for_monday(monkeypa
     assert review.resume_prospects(company, dept, SALES, {}, now) == "prospects_done"
     assert review.resume_prospects(company, dept, SALES, {}, now + timedelta(minutes=30)) is None
     assert [r["id"] for r in state["worked"]] == ["candidate"] and state["outcome"] == "done"
+    assert len(state["reports"]) == 1
+    assert state["last"]["payload"]["report_status"] == "posted"
 
 
 def test_pause_disables_both_sales_modes_preserving_other_guardrails():

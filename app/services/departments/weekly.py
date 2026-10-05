@@ -604,22 +604,29 @@ class WeeklyReview:
         from app.repositories.department_signal_repository import DepartmentSignalRepository
         from app.repositories.lead_repository import LeadRepository
         policy = (company.get("guardrails") or {}).get("sales_delivery") or {}
-        if policy.get("enabled") is not True or not charter.research_role:
+        if not charter.research_role:
+            return None
+        store = DepartmentSignalRepository()
+        kind = "SALES_PROSPECT_BACKLOG"
+        last = store.latest(company["id"], dept["name"], kind)
+        if ((last or {}).get("payload") or {}).get("report_status") == "pending":
+            self._publish_backlog(store, company, dept, last)
+        if policy.get("enabled") is not True:
             return None
         # Match the review's working hours, in the company's own timezone.
         local = now.astimezone(_zone(company.get("timezone")))
         if not 8 <= local.hour < 20:
             return None
-        store = DepartmentSignalRepository()
-        kind = "SALES_PROSPECT_BACKLOG"
-        last = store.latest(company["id"], dept["name"], kind)
         at = _when((last or {}).get("created_at"))
-        if at and now - at < timedelta(days=1):
+        requested = _when(policy.get("resume_requested_at"))
+        forced = bool(requested and timedelta(0) <= now - requested < timedelta(days=1)
+                      and (not at or requested > at))
+        if at and now - at < timedelta(days=1) and not forced:
             return None
         leads = [l for l in business_leads(LeadRepository().list_for_company(company["id"], limit=2000))
                  if l.get("status") in ("researched", "qualified")
                  and not l.get("do_not_contact") and l.get("email_verified") is not False
-                 and work_due(l, now)]
+                 and (work_due(l, now) or forced)]
         if not leads:
             return None
         leads = sorted(leads, key=queue_priority)[:3]
@@ -628,11 +635,21 @@ class WeeklyReview:
         if not director:
             return None
         ids = [str(l["id"]) for l in leads]
-        signal = store.record({"company_id": company["id"],
+        claim = {}
+        if forced:
+            from uuid import NAMESPACE_URL, uuid5
+            claim["id"] = str(uuid5(NAMESPACE_URL, f"sales-resume:{company['id']}:{dept['id']}:{requested.isoformat()}"))
+        try:
+            signal = store.record({**claim, "company_id": company["id"],
                                "department": dept["name"], "kind": kind,
                                "decision": "new", "reason": "Finish researched prospects awaiting first contact",
                                "subject_ids": ids, "acted_on": ids,
-                               "payload": {"attempt": 1, "found": [lead_facts(l, now) for l in leads]}})
+                               "payload": {"attempt": 1, "trigger": "owner_retry" if forced else "scheduled",
+                                           "found": [lead_facts(l, now) for l in leads]}})
+        except Exception as exc:
+            if forced and getattr(exc, "code", None) == "23505":
+                return "prospects_claimed"
+            raise
         if not signal:
             return "failed"
         try:
@@ -640,17 +657,38 @@ class WeeklyReview:
                                     {"segment": "saved target buyers", "how_many": len(leads),
                                      "why": "These researched companies have not received their first email."},
                                     {"max_leads_per_recovery": 3}, now, existing=leads)
+            payload = {"attempt": 1, "trigger": "owner_retry" if forced else "scheduled",
+                       "found": result.get("found") or [], "left": result.get("left") or [],
+                       "prospecting": result, "director": director, "report_status": "pending"}
             store.amend(signal["id"], company["id"], {
                 "acted_on": result.get("approached") or [],
-                "payload": {"attempt": 1, "found": result.get("found") or [],
-                            "left": result.get("left") or []}})
+                "payload": payload})
             status = (result.get("play") or {}).get("status") or ("failed" if result.get("error") else "done")
             store.set_outcome(signal["id"], company["id"], status,
                               json.dumps(result, default=str)[:1000])
+            # Reporting failure must not replay a successful or ambiguous email attempt.
+            self._publish_backlog(store, company, dept, {**signal, "payload": payload})
             return "prospects_" + status
         except Exception as exc:
             store.set_outcome(signal["id"], company["id"], "failed", str(exc))
+            payload = {"attempt": 1, "trigger": "owner_retry" if forced else "scheduled",
+                       "director": director, "prospecting": {"error": str(exc)},
+                       "report_status": "pending"}
+            store.amend(signal["id"], company["id"], {"payload": payload})
+            self._publish_backlog(store, company, dept, {**signal, "payload": payload})
             raise
+
+    @staticmethod
+    def _publish_backlog(store, company, dept, signal):
+        from app.services.departments.sales_reporting import publish_backlog
+        payload = signal.get("payload") or {}
+        try:
+            refs = publish_backlog(company, dept, payload.get("director") or {},
+                                   signal["id"], payload.get("prospecting") or {})
+            store.amend(signal["id"], company["id"], {
+                "payload": {**payload, "report_status": "posted", "chat": refs}})
+        except Exception as exc:
+            log.warning(f"Sales backlog report pending for {signal['id']}: {exc}")
 
     @staticmethod
     def _use_general_inbox(repo, company_id: str, lead_id: str, facts: dict,
