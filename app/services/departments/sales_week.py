@@ -122,7 +122,10 @@ def brief(max_items: int, standing: list[tuple[str, str]] | None = None) -> str:
         ground=(
             "Each person's entry below lists the standing work that is already theirs. "
             "Their day this week is something that work does not do - not more of it, and "
-            "not the same thing for different leads. "
+            "not the same thing for different leads. Under your pipeline is what the standing "
+            "work kept running into. Before you give anyone \"nothing\", ask whether one of "
+            "those falls in their remit: the standing work cannot answer them, and a week in "
+            "which nobody does is a week the pipeline stands still. "
             "Everything that reaches a lead is done by the standing work, under the "
             "workspace's Sales delivery policy and its limits - an item this week writes to "
             "nobody. WHAT IS LEFT FOR THE WEEK is what makes "
@@ -215,7 +218,51 @@ def pipeline_on_file(leads: list[dict], now: datetime, budget: int = 7000) -> st
         used += len(line)
     if not lines:
         return ""
+    met = open_questions(leads, now)
     return ("THE PIPELINE AS IT STANDS - the department's own rows, quoted here so the work "
             "is done from what is on file and not from memory"
             + (f" ({left_out} more exist and did not fit)" if left_out else "") + ":\n"
-            + "\n".join(lines))
+            + "\n".join(lines)
+            + ("\n\nWHAT THE STANDING WORK KEPT RUNNING INTO - counted from the rows above. It "
+               "will meet each of these again the same way, and cannot answer any of them for "
+               "itself:\n" + "\n".join(f"- {q}" for q in met) if met else ""))
+
+
+#: What a lead's standing work recorded when it could not go on, as the question it leaves.
+_STUCK = (
+    ("contact_missing", "Who to write to was looked up at {n} account(s) and nothing usable "
+                        "was found"),
+    ("outreach_blocked", "{n} first email(s) were chosen and never sent"),
+    ("fit_deferred", "{n} account(s) the search found were set aside as a poor or "
+                     "unconfirmed fit"),
+)
+
+
+def open_questions(leads: list[dict], now: datetime) -> list[str]:
+    """What the standing work kept running into, as facts. Pure: rows in, lines out.
+
+    A director who reads each teammate against their standing work finds every one of them
+    idle: nobody quiet to follow up, no meeting to prepare, the count already done. Measured
+    on the real pipeline - nine accounts with no address, three first emails never sent,
+    nothing answered - she took no mission, 3 runs of 3, and the team had a week off while
+    the pipeline stood still. The standing work meets these every time and does the same
+    thing again; what it keeps meeting is what the week is for. Said here as counts, the
+    accounts and the reasons recorded against them - never as a suggested answer.
+    """
+    rows = [l for l in business_leads(leads or []) if not l.get("do_not_contact")]
+    out = []
+    for state, said in _STUCK:
+        hit = [l for l in rows if work_state(l).get("state") == state]
+        if not hit:
+            continue
+        names = ", ".join(str(l.get("company_name") or l.get("target_domain") or "?")
+                          for l in hit[:10])
+        why = list(dict.fromkeys(" ".join(str(work_state(l).get("reason") or "").split())[:160]
+                                 .rstrip(". ") for l in hit if work_state(l).get("reason")))
+        out.append(said.format(n=len(hit)) + f": {names}."
+                   + (" Recorded: " + " | ".join(why[:3]) + "." if why else ""))
+    waiting = [l for l in rows if l.get("status") == "contacted"]
+    if waiting:
+        out.append(f"{len(waiting)} contacted and not answered: "
+                   + ", ".join(str(l.get("company_name") or "?") for l in waiting[:10]) + ".")
+    return out

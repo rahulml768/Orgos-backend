@@ -117,7 +117,8 @@ def owner_phone(owner_id: str) -> str:
 
 
 def open_chat_thread(company_id: str, body: str, *, title: str,
-                     ref: str | None = None) -> str | None:
+                     ref: str | None = None, message_id: str | None = None,
+                     return_created: bool = False) -> str | dict | None:
     """A chat in the app holding what Alex wrote, so the founder can answer it there.
 
     Slack threads, the briefings table and email all reach the founder and none of them
@@ -130,6 +131,9 @@ def open_chat_thread(company_id: str, body: str, *, title: str,
     cost the digest the three places it was going anyway.
     """
     try:
+        def result(session_id, created):
+            return {"session_id": session_id, "created": created} if return_created else session_id
+
         from app.repositories.chat_repository import (
             ChatMessageRepository, ChatSessionRepository,
         )
@@ -144,10 +148,24 @@ def open_chat_thread(company_id: str, body: str, *, title: str,
         session = sessions.find_by_external_ref(company_id, ref) if ref else None
         if not session:
             session = sessions.create_session(company_id, title=title, external_ref=ref)
-        ChatMessageRepository().add(
-            session["id"], "assistant", body,
-            metadata={"proactive": True, "unprompted": True})
-        return session.get("id")
+        messages = ChatMessageRepository()
+        if message_id:
+            existing = messages.get_by_id(message_id)
+            if existing:
+                return result(existing["session_id"], False)
+            try:
+                messages.create({"id": message_id, "session_id": session["id"],
+                                 "role": "assistant", "content": body,
+                                 "metadata": {"proactive": True, "unprompted": True}})
+            except Exception:
+                existing = messages.get_by_id(message_id)
+                if not existing:
+                    raise
+                return result(existing["session_id"], False)
+        else:
+            messages.add(session["id"], "assistant", body,
+                         metadata={"proactive": True, "unprompted": True})
+        return result(session.get("id"), True)
     except Exception as e:
         log.warning(f"digest chat thread not created for {company_id}: {e}")
         return None
@@ -167,6 +185,7 @@ def deliver(
     save_in_app: bool = True,
     broadcast: bool = True,
     chat_body: str | None = None,
+    chat_message_id: str | None = None,
 ) -> dict:
     """Put one digest in front of the founder everywhere we can reach them.
 
@@ -192,12 +211,28 @@ def deliver(
                   "whatsapp": False, "chat": False, "refs": {}}
     if not (body or "").strip():
         return sent
+    if chat_message_id:
+        # Recovery may run after delivery succeeded but its receipt update failed.
+        # The durable message primary key stops both duplicate chat and repeat fan-out.
+        from app.repositories.chat_repository import ChatMessageRepository
+        existing = ChatMessageRepository().get_by_id(chat_message_id)
+        if existing:
+            sent["chat"] = True
+            sent["refs"]["chat"] = {"session_id": existing["session_id"]}
+            return sent
 
     # The chat comes first so every other channel can carry its link. A notification the
     # founder cannot reply to is where a good plan goes to die.
-    session_id = open_chat_thread(
+    opened = open_chat_thread(
         company_id, chat_body or body, title=chat_title or subject,
-        ref=f"{kind}:{subject_id}" if subject_id else None)
+        ref=f"{kind}:{subject_id}" if subject_id else None,
+        **({"message_id": chat_message_id, "return_created": True} if chat_message_id else {}))
+    session_id = opened.get("session_id") if isinstance(opened, dict) else opened
+    if chat_message_id and isinstance(opened, dict) and not opened.get("created"):
+        sent["chat"] = bool(session_id)
+        if session_id:
+            sent["refs"]["chat"] = {"session_id": session_id}
+        return sent
     if session_id:
         sent["chat"] = True
         sent["refs"]["chat"] = {"session_id": session_id}

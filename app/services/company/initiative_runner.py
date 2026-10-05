@@ -108,8 +108,8 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
     the researcher scored what was on file, the director wrote that the rest "still needs
     fresh external research", and the check called that could_not - the step stuck, and the
     founder was asked to do the research the researcher has a tool for.
-    A check that cannot run does not fail the step: it answers the_work and says it did not
-    check, because blocking every step during a model outage is the larger harm.
+    An unavailable check cannot certify delivery. Keep the returned work, block the step
+    for review, and do not ask the team to produce the same artifacts again.
     """
     held = []
     for a in approvals or []:
@@ -118,11 +118,37 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
                      "holds": json.dumps(payload, ensure_ascii=False, default=str)[:600]})
     files = [{"name": f.get("name"), "title": f.get("title"), "type": f.get("report_type")}
              for f in (team.get("files") or []) if isinstance(f, dict)]
+    contents = []
+    if step.get("company_id"):
+        # Titles cannot show whether a market brief actually covers all the rivals.
+        # The reader anchors each report in this company's own artifact directory.
+        from app.services.analytics.research_deliverable_service import ResearchDeliverableService
+        reader, seen, budget = ResearchDeliverableService(), set(), 12000
+        for file in team.get("files") or []:
+            report_id = str(file.get("report_id") or "") if isinstance(file, dict) else ""
+            if not report_id or report_id in seen or budget <= 0 or len(contents) >= 4:
+                continue
+            seen.add(report_id)
+            try:
+                stored = reader.read(str(step["company_id"]), report_id)
+            except Exception as exc:
+                log.debug(f"delivery evidence unavailable for {report_id}: {exc}")
+                stored = None
+            if stored and str(stored.get("content") or "").strip():
+                excerpt = str(stored["content"])[:min(6000, budget)]
+                contents.append({"report_id": report_id, "title": stored.get("title"), "content": excerpt})
+                budget -= len(excerpt)
     system = (
         "A team was given one step of a plan to do with nobody watching. Below are the step, "
         "what the team wrote back, the files it made, and what it left waiting for the "
         "founder's approval. Decide what the founder can actually OPEN AND READ of the work "
         "this step asked for.\n"
+        "Use the step's brief, especially its 'Done when' condition, as the acceptance "
+        "criteria. Do not invent extra prerequisites or change the assigned outcome: "
+        "a qualification list is not a contact-finding task, and a report about missing "
+        "data need not obtain that data unless its brief asks it to.\n"
+        "When readable file contents are supplied, check the required parts against "
+        "those contents. A file's title alone does not prove every requested part is there.\n"
         "- the_work: what the step asked for is itself there - written out in the reply, or "
         "held by a file or an approval listed below.\n"
         "- part: some of it is there; the rest is only said to exist.\n"
@@ -145,8 +171,10 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
     )
     user = json.dumps({
         "plan": step.get("initiative_name"), "step": step.get("title"),
+        "brief": str(step.get("brief") or "")[:8000],
         "the_team_wrote": str(team.get("sections") or "")[:9000],
         "files_it_made": files, "waiting_for_approval": held,
+        "readable_file_contents": contents,
     }, ensure_ascii=False, default=str)
     try:
         from app.services.outreach.public_contacts import _ask
@@ -157,8 +185,13 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     said = str(raw.get("delivered") or "").strip().lower()
     if said not in DELIVERED:
-        return {"delivered": "the_work", "missing": [], "unchecked": True}
-    missing = [" ".join(str(m).split())[:160] for m in (raw.get("missing") or []) if str(m).strip()]
+        return {"delivered": "unverified", "missing": [], "unchecked": True}
+    missing_raw = raw.get("missing")
+    if isinstance(missing_raw, str):
+        missing_raw = [missing_raw]
+    elif missing_raw is not None and not isinstance(missing_raw, list):
+        return {"delivered": "unverified", "missing": [], "unchecked": True}
+    missing = [" ".join(str(m).split())[:160] for m in (missing_raw or []) if str(m).strip()]
     return {"delivered": said, "missing": missing[:6]}
 
 
@@ -219,7 +252,8 @@ def _day(value) -> date | None:
 
 def _moment(value) -> datetime:
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
         return datetime.min.replace(tzinfo=timezone.utc)
 
@@ -236,7 +270,8 @@ def what_runs(company_id: str, initiative_id: str) -> dict:
 
     steps = [s for s in InitiativeRepository().all_active_steps(company_id)
              if str(s.get("initiative_id")) == str(initiative_id)]
-    names = [d.get("name") or "" for d in DepartmentRepository().get_by_company(company_id) or []]
+    names = [d.get("name") or "" for d in DepartmentRepository().get_by_company(company_id) or []
+             if d.get("status", "active") == "active" and not d.get("is_temporary")]
     teams = {t.strip().lower(): t for t in names if t.strip()}
     return {
         "team_steps": sum(1 for s in steps if owning_team(s.get("owner"), teams)),
@@ -269,9 +304,6 @@ class InitiativeRunner:
 
         counts = {"done": 0, "blocked": 0, "failed": 0}
         repo = InitiativeRepository()
-        steps = repo.all_active_steps(company_id)
-        if not steps:
-            return counts
         # The same switch that turns the rest of the background work off. A settings read
         # that fails must not quietly turn this on.
         if not GuardrailService().get_guardrails(company_id).get("monitoring_enabled", True):
@@ -280,14 +312,42 @@ class InitiativeRunner:
         if not company:
             return {**counts, "skipped": True}
 
-        teams = [d.get("name") or "" for d in DepartmentRepository().get_by_company(company_id) or []]
+        # Recover returned work and reports before spending another team run. A receipt
+        # survives both a failed status write and a crash between that write and delivery.
+        from app.services.company import initiative_step_receipts as receipts
+        waiting = receipts.pending(company_id)
+        for receipt in waiting[:max(1, limit)]:
+            try:
+                receipt = receipts.note_attempt(receipt, company_id)
+                outcome = self._finish_receipt(company, receipt)
+            except Exception as exc:
+                log.warning(f"initiative result recovery failed: {exc}")
+                outcome = "failed"
+            counts[outcome] = counts.get(outcome, 0) + 1
+        # Reporting has its own small recovery quota and uses no employee/model run.
+        # A broken chat store must not starve another department's due work.
+        remaining = max(1, limit)
+        steps = repo.all_active_steps(company_id)
+        if not steps:
+            return counts
+
+        teams = [d.get("name") or "" for d in DepartmentRepository().get_by_company(company_id) or []
+                 if d.get("status", "active") == "active" and not d.get("is_temporary")]
         stale = datetime.now(timezone.utc) - timedelta(minutes=STALE_AFTER_MINUTES)
         todo = due_steps(steps, teams, local_now(company_id, company=company).date(),
                          stale_before=stale)
-        for step in todo[:max(1, limit)]:
-            if not repo.claim_step(step["id"], company_id, stale_before=stale.isoformat()):
+        waiting_ids = {(r.get("payload") or {}).get("step", {}).get("id") for r in waiting}
+        todo = [step for step in todo if step["id"] not in waiting_ids]
+        for step in todo[:remaining]:
+            claim = repo.claim_step(step["id"], company_id, stale_before=stale.isoformat())
+            if not claim:
                 continue          # someone else has it
-            outcome = self._work(company, step, steps)
+            step = {**step, "claim_updated_at": claim["updated_at"]}
+            try:
+                outcome = self._work(company, step, steps)
+            except Exception as exc:
+                log.exception(f"initiative step {step['id']} failed: {exc}")
+                outcome = "failed"
             counts[outcome] = counts.get(outcome, 0) + 1
         return counts
 
@@ -316,6 +376,7 @@ class InitiativeRunner:
         started = datetime.now(timezone.utc)
         log.info(f"initiative step starting: '{step.get('title')}' "
                  f"({step.get('initiative_name')}) -> {step['team']}")
+        result = None
         try:
             result = self._run_team(company, step, all_steps)
             result = self._made_good(company, step, all_steps, result, started)
@@ -325,16 +386,83 @@ class InitiativeRunner:
             # the same way every thirty minutes would spend a department's work each
             # time and say nothing. Blocked is visible in every review until someone
             # looks at it.
-            repo.set_step_status(step["id"], company_id, "blocked",
-                                 f"Could not be run automatically: {str(e)[:300]}")
-            self._tell(company, step, {"status": "blocked", "summary": str(e)[:300]}, [], all_steps)
+            if step.get("claim_updated_at"):
+                result = {**(result if isinstance(result, dict) else {}),
+                          "status": "blocked", "summary": str(e)[:300]}
+                return self._save_and_finish(company, step, result, all_steps, started,
+                                             failed=True)
+            saved = repo.set_step_status(step["id"], company_id, "blocked",
+                                 f"Could not be run automatically: {str(e)[:300]}",
+                                 **self._claim_filter(step))
+            if not saved:
+                return "failed"
+            self._tell(company, step, {**(result if isinstance(result, dict) else {}),
+                                      "status": "blocked", "summary": str(e)[:300]}, [], all_steps)
             return "failed"
 
+        if step.get("claim_updated_at"):
+            return self._save_and_finish(company, step, result, all_steps, started)
+
         status = "done" if result["status"] == "done" else "blocked"
-        repo.set_step_status(step["id"], company_id, status,
-                             result.get("summary") if status == "blocked" else None)
+        saved = repo.set_step_status(step["id"], company_id, status,
+                             result.get("summary") if status == "blocked" else None,
+                             **self._claim_filter(step))
+        if not saved:
+            log.error(f"initiative step {step['id']} result not saved or claim superseded")
+            return "failed"
         self._tell(company, step, result, self._approvals_since(company_id, started), all_steps)
         return status
+
+    def _save_and_finish(self, company, step, result, all_steps, started, *, failed=False):
+        from app.services.company import initiative_step_receipts as receipts
+        try:
+            receipt = receipts.save(company, step, result,
+                                    self._approvals_since(company["id"], started), all_steps)
+            outcome = self._finish_receipt(company, receipt)
+            return "failed" if failed else outcome
+        except Exception as exc:
+            log.warning(f"initiative result retained for recovery if recorded: {exc}")
+            return "failed"
+
+    def _finish_receipt(self, company: dict, receipt: dict) -> str:
+        from app.repositories.initiative_repository import InitiativeRepository
+        from app.services.company import initiative_step_receipts as receipts
+        payload = receipt["payload"]
+        step, result = payload["step"], payload["result"]
+        if receipt.get("outcome") in ("reported", "superseded"):
+            return ("done" if result.get("status") == "done" else "blocked") if (
+                receipt["outcome"] == "reported") else "superseded"
+        repo = InitiativeRepository()
+        current = repo.get_step(step["id"], company["id"])
+        status = "done" if result.get("status") == "done" else "blocked"
+        completed_at = receipt["created_at"]
+        claim = step.get("claim_updated_at")
+        own_completion = bool(current and current.get("status") == status
+                              and _moment(current.get("updated_at")) == _moment(completed_at))
+        if not own_completion:
+            if not (current and current.get("status") == "in_progress"
+                    and _moment(current.get("updated_at")) == _moment(claim)):
+                receipts.amend(receipt, company["id"], status="superseded",
+                               note="The step was changed or claimed by another worker.")
+                return "superseded"
+            saved = repo.set_step_status(step["id"], company["id"], status,
+                        result.get("summary") if status == "blocked" else None,
+                        claimed_at=claim, completed_at=completed_at)
+            if not saved:
+                return "failed"
+        if receipt.get("outcome") != "committed":
+            receipt = receipts.amend(receipt, company["id"], status="committed")
+        delivery = self._tell(company, {**step, "report_id": receipt["id"]}, result,
+                              payload.get("approvals") or [], payload.get("all_steps") or [])
+        if not delivery or not (delivery.get("chat") or delivery.get("saved_to_probe")):
+            return "failed"
+        receipts.amend(receipt, company["id"], status="reported", delivery=delivery)
+        return status
+
+    @staticmethod
+    def _claim_filter(step: dict) -> dict:
+        return ({"claimed_at": step["claim_updated_at"]}
+                if step.get("claim_updated_at") else {})
 
     def _made_good(self, company: dict, step: dict, all_steps: list[dict], result: dict,
                    started: datetime) -> dict:
@@ -350,6 +478,8 @@ class InitiativeRunner:
         company_id = company["id"]
         team = result.get("team") or {}
         verdict = what_was_delivered(step, team, self._approvals_since(company_id, started))
+        if verdict.get("unchecked"):
+            return self._unverified(result)
         if verdict["delivered"] == "the_work":
             return result
         missing = "; ".join(verdict["missing"]) or "the work the step asked for"
@@ -386,12 +516,22 @@ class InitiativeRunner:
         except Exception as e:
             log.warning(f"initiative step retry failed: {e}")
             again = None
-        if again and again.get("status") == "done":
+        if again:
             second = again.get("team") or {}
             team = {"makers": list(dict.fromkeys((team.get("makers") or []) + (second.get("makers") or []))),
                     "sections": "\n\n".join(x for x in (team.get("sections"), second.get("sections")) if x),
                     "files": (team.get("files") or []) + (second.get("files") or [])}
+            if again.get("status") == "blocked":
+                # Trying the missing work can uncover a real external dependency. Keep
+                # everything both runs produced and say what actually stopped this one.
+                return {**again, "team": team, "status": "blocked",
+                        "summary": again.get("summary") or
+                                   f"{step['team']} could not finish: {missing}.",
+                        "needs_founder": again.get("needs_founder") or
+                                         result.get("needs_founder") or ""}
             verdict = what_was_delivered(step, team, self._approvals_since(company_id, started))
+            if verdict.get("unchecked"):
+                return self._unverified({**again, "team": team})
             if verdict["delivered"] == "the_work":
                 return {**again, "team": team}
             missing = "; ".join(verdict["missing"]) or missing
@@ -400,6 +540,13 @@ class InitiativeRunner:
                             f"there to open: {missing}. It was sent back once and is still "
                             "missing."),
                 "needs_founder": result.get("needs_founder") or ""}
+
+    @staticmethod
+    def _unverified(result: dict) -> dict:
+        return {**result, "status": "blocked",
+                "summary": "The team returned work, but its delivery check was unavailable. "
+                           "The work is preserved below; completion has not been verified.",
+                "needs_founder": "Review the returned work before marking this step done."}
 
     def _run_team(self, company: dict, step: dict, all_steps: list[dict], *,
                   correction: str = "") -> dict:
@@ -425,6 +572,9 @@ class InitiativeRunner:
         agent._response_contract = STEP_BRIEF
         agent._tools_override = STEP_TOOLS
         agent._drafts_allowed = True
+        # A step's emails wait for the founder, whatever the workspace's direct delivery
+        # says - see OutreachSpecialist._sends_directly. Carried through every delegation.
+        agent._hold_sends = True
         agent._max_iterations_override = 6
         agent._max_autonomous_actions = 0
         agent._max_delegations = 1
@@ -485,7 +635,8 @@ class InitiativeRunner:
             # One conversation per initiative - the one it was started in, when it was
             # started from a chat (CeoAgent._start_initiative gives that chat this ref).
             kind="initiative", subject_id=str(step.get("initiative_id")),
-            chat_title=name, broadcast=False, chat_body=chat_body)
+            chat_title=name, broadcast=False, chat_body=chat_body,
+            chat_message_id=step.get("report_id"))
 
 
 def message(step: dict, result: dict, approvals: list[dict],

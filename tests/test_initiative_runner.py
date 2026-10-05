@@ -208,6 +208,7 @@ def test_a_step_whose_team_broke_is_blocked_with_the_reason_never_done(monkeypat
     class FakeRepo:
         def set_step_status(self, step_id, company_id, status, reason=None):
             marked.append((status, reason))
+            return {"id": step_id, "status": status}
 
     monkeypatch.setattr(initiative_repository, "InitiativeRepository", FakeRepo)
     runner = InitiativeRunner()
@@ -309,14 +310,14 @@ def test_a_step_already_stuck_is_not_checked(monkeypatch):
     assert calls["checks"] == []
 
 
-def test_a_check_that_cannot_run_does_not_fail_the_step(monkeypatch):
+def test_a_check_that_cannot_run_cannot_certify_delivery(monkeypatch):
     from app.services.company.initiative_runner import what_was_delivered
     from app.services.outreach import public_contacts
 
     monkeypatch.setattr(public_contacts, "_ask",
                         lambda system, user: (_ for _ in ()).throw(RuntimeError("model down")))
     assert what_was_delivered(S, CLAIM["team"], []) == {
-        "delivered": "the_work", "missing": [], "unchecked": True}
+        "delivered": "unverified", "missing": [], "unchecked": True}
     monkeypatch.setattr(public_contacts, "_ask", lambda system, user: {"delivered": "probably"})
     assert what_was_delivered(S, CLAIM["team"], [])["unchecked"] is True
 

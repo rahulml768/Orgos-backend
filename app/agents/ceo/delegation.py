@@ -366,6 +366,7 @@ class DelegationMixin:
         # An unsupervised run's boundary has to survive the handoff, or delegating IS the
         # way around it - see EmployeeAgent._apply_restriction.
         sub._drafts_allowed = getattr(self, "_drafts_allowed", False)
+        sub._hold_sends = getattr(self, "_hold_sends", False)
         sub._restricted = (getattr(self, "_tools_override", None) is not None
                            or getattr(self, "_chat_readonly", False))
         sub._director_reply_fn = self._make_alex_reply_fn(task)
@@ -850,6 +851,7 @@ class DelegationMixin:
         agent._chat_session_id = getattr(self, "_thread_id", None)
         agent._orch_node_id = director_id
         agent._drafts_allowed = getattr(self, "_drafts_allowed", False)
+        agent._hold_sends = getattr(self, "_hold_sends", False)
         agent._restricted = (getattr(self, "_tools_override", None) is not None
                              or getattr(self, "_chat_readonly", False))
         agent._director_reply_fn = self._make_alex_reply_fn(task)

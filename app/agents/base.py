@@ -2365,6 +2365,7 @@ class EmployeeAgent:
             consulted = agent_for(self.company_id, node, depth=_MAX)
             consulted._restricted = getattr(self, "_restricted", False)
             consulted._drafts_allowed = getattr(self, "_drafts_allowed", False)
+            consulted._hold_sends = getattr(self, "_hold_sends", False)
             consulted._human_departments = getattr(self, "_human_departments", None)
             # The teammate answers INTO this job, so they read the same file. Without it
             # they are answering a bare question with no idea what it is for.
@@ -2452,6 +2453,7 @@ class EmployeeAgent:
             consulted = agent_for(self.company_id, node, depth=MAX_DELEGATION_DEPTH)
             consulted._restricted = getattr(self, "_restricted", False)
             consulted._drafts_allowed = getattr(self, "_drafts_allowed", False)
+            consulted._hold_sends = getattr(self, "_hold_sends", False)
             consulted._human_departments = getattr(self, "_human_departments", None)
             # Cross-team is exactly where a bare question goes wrong: the other department
             # cannot tell what the answer is for, so it answers the general case. Same file,
@@ -3146,6 +3148,7 @@ class EmployeeAgent:
         # the restricted caller would simply delegate the forbidden thing one level deeper.
         sub._restricted = getattr(self, "_restricted", False)
         sub._drafts_allowed = getattr(self, "_drafts_allowed", False)
+        sub._hold_sends = getattr(self, "_hold_sends", False)
         # Same rule for the departments the person may direct: carried to every hop.
         sub._human_departments = getattr(self, "_human_departments", None)
         sub._founder_register = getattr(self, "_founder_register", "")

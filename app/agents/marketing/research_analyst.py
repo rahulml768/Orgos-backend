@@ -595,6 +595,23 @@ class ResearchAnalyst(EmployeeAgent):
         context["options"] = options
         if args.get("criteria"):
             context["criteria"] = args["criteria"]
+        # A public name lookup can identify an unrelated business. The tenant's own
+        # comparison row always comes from its stored profile, site knowledge and domain.
+        from app.agents.marketing.research_identity import own_company_context, profile_text
+        try:
+            company = self._agents.get_company(self.company_id)
+            if not company:
+                raise ValueError("Workspace profile is unavailable")
+        except Exception as exc:
+            log.warning(f"Comparison identity unavailable: {exc}")
+            return ({"error": "Workspace identity could not be read; retry the comparison. "
+                              "Do not identify our company from a public name search."},
+                    {"type": "error", "tool": "compare_matrix"})
+        context.pop("own_company", None)
+        identity = own_company_context(company, options)
+        if identity:
+            context["own_company"] = identity
+            context["our_company"] = profile_text(identity)
         intent = f"Compare: {title} - options: {', '.join(options)}"
         return self._run_and_publish("comparison_matrix", intent, context)
 

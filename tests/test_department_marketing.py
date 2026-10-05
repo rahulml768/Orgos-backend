@@ -268,6 +268,52 @@ def run(now=NOW):
     return MarketingLoop(loop_mod.DepartmentLoop()).run(COMPANY, DEPT, MARKETING, {}, now)
 
 
+def test_empty_weekly_decision_is_failed_and_retried_with_a_limit(wired):
+    wired["store"].rows[WEEKLY] = {"created_at": ago(8)}
+    assert run() == "failed"
+    row = wired["store"].recorded[-1]
+    assert row["outcome"] == "failed" and row["payload"]["attempt"] == 1
+    row["created_at"] = NOW.isoformat()
+    wired["store"].rows[WEEKLY] = row
+    assert run(NOW + timedelta(minutes=5)) == "retry_wait"
+    assert len(wired["decided"]) == 1
+    assert run(NOW + timedelta(minutes=31)) == "failed"
+    assert wired["store"].recorded[-1]["payload"]["attempt"] == 2
+    assert len(wired["closed"]) == 1  # retry does not close this week's plan
+    row["payload"]["attempt"] = 3
+    assert run(NOW + timedelta(minutes=35)) == "retry_wait"
+
+
+def test_partial_mission_save_is_not_reported_done(wired):
+    wired["store"].rows[WEEKLY] = {"created_at": ago(8)}
+    wired["decide"] = {"mission": "Improve the homepage message", "work": [{
+        "who": "Blake", "what": "Rewrite the homepage introduction",
+        "done_when": "Two paragraphs", "waits_on": "nothing"}]}
+    wired["opening"] = {"initiative_id": "init-9", "why": "Its steps could not be recorded."}
+    assert run() == "weekly"
+    assert wired["store"].amended[-1][1]["outcome"] == "failed"
+    fields = wired["store"].amended[-1][1]
+    row = {**wired["store"].recorded[-1], **fields, "created_at": NOW.isoformat()}
+    wired["store"].rows[WEEKLY] = row
+    wired["opening"] = {"initiative_id": "init-9", "why": ""}
+    assert run(NOW + timedelta(minutes=31)) == "weekly"
+    assert wired["decided"][-1]["team"] is None
+    assert len(wired["closed"]) == 1
+    assert wired["opened"][-1]["mission"] == row["payload"]["mission"]
+    assert wired["store"].amended[-1][1]["outcome"] == "done"
+
+
+def test_empty_retry_keeps_existing_mission_and_plan_link(wired):
+    wired["store"].rows[WEEKLY] = {"created_at": (NOW - timedelta(hours=1)).isoformat(),
+        "outcome": "failed", "initiative_id": "init-9", "payload": {
+            "attempt": 1, "mission": "Improve the homepage", "work": [{"what": "Rewrite it"}]}}
+    assert run() == "failed"
+    row = wired["store"].recorded[-1]
+    assert row["initiative_id"] == "init-9"
+    assert row["payload"]["mission"] == "Improve the homepage"
+    assert wired["closed"] == []
+
+
 def test_a_department_with_nothing_to_stop_at_wakes_nobody(wired):
     wired["connected"] = ["linkedin"]
     wired["items"] = [{"platform": "linkedin", "status": "published", "published_at": ago(1)}]
@@ -576,8 +622,10 @@ def test_the_weekly_look_takes_a_mission_and_opens_the_week_with_it(wired):
     row = wired["store"].recorded[0]
     assert row["decision"] == "existing" and row["payload"]["mission"] == "The site says who it is for."
     assert wired["opened"][0]["work"][0]["who"] == "Reese"
-    assert wired["store"].amended[0] == ("sig-1", {"initiative_id": "init-9", "outcome": "done",
-                                                    "outcome_note": None})
+    signal_id, fields = wired["store"].amended[0]
+    assert signal_id == "sig-1"
+    assert fields["initiative_id"] == "init-9" and fields["outcome"] == "done"
+    assert fields["outcome_note"] is None and fields["payload"]["mission_open_error"] == ""
     assert wired["told"][0]["week"]["mission"] == "The site says who it is for."
 
 
@@ -598,7 +646,7 @@ def test_a_week_that_could_not_be_opened_says_why(wired):
                                                  "done_when": "it is written out",
                                                  "waits_on": "nothing"}]}
     run()
-    assert wired["store"].amended[0][1]["outcome"] == "blocked"
+    assert wired["store"].amended[0][1]["outcome"] == "failed"
     assert wired["told"][0]["opened"]["why"].startswith("5 plans are already running")
 
 

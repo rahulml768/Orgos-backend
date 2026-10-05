@@ -124,18 +124,25 @@ class InitiativeRepository(BaseRepository):
             return None
 
     def set_step_status(self, step_id: str, company_id: str, status: str,
-                        blocked_reason: str | None = None) -> dict | None:
+                        blocked_reason: str | None = None, *,
+                        claimed_at: str | None = None,
+                        completed_at: str | None = None) -> dict | None:
         patch = {
             "status": status,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": completed_at or datetime.now(timezone.utc).isoformat(),
             # Cleared on any move away from blocked, so a step that got unstuck does not
             # keep advertising the reason it used to be stuck.
             "blocked_reason": (blocked_reason or "").strip()[:500] or None
                               if status == "blocked" else None,
         }
         try:
-            res = (self._db.table("initiative_steps").update(patch)
-                   .eq("id", step_id).eq("company_id", company_id).execute())
+            query = (self._db.table("initiative_steps").update(patch)
+                     .eq("id", step_id).eq("company_id", company_id))
+            if claimed_at:
+                # A worker reclaimed after a crash owns a new timestamp. The old worker
+                # must not overwrite its result if it eventually returns.
+                query = query.eq("status", "in_progress").eq("updated_at", claimed_at)
+            res = query.execute()
             return res.data[0] if res.data else None
         except Exception as e:
             log.warning(f"initiative step update failed: {e}")
@@ -170,6 +177,11 @@ class InitiativeRepository(BaseRepository):
         except Exception as e:
             log.warning(f"initiative step claim failed: {e}")
         return None
+
+    def get_step(self, step_id: str, company_id: str) -> dict | None:
+        rows = (self._db.table("initiative_steps").select("*")
+                .eq("id", step_id).eq("company_id", company_id).limit(1).execute()).data or []
+        return rows[0] if rows else None
 
     def set_status(self, initiative_id: str, company_id: str, status: str) -> dict | None:
         try:

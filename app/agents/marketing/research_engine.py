@@ -353,10 +353,18 @@ class ResearchEngine:
 
     def _plan(self, report_type: str, intent: str, context: dict) -> InvestigationPlan:
         schema_hint = OUTPUT_MODELS[report_type].model_json_schema()
+        own = context.get("own_company")
+        own_rule = (f"OWN COMPANY: {own['name']} at {own.get('website') or 'domain not on file'}. "
+                    f"Options {json.dumps(own['options'])} refer to the current workspace. "
+                    "Its facts are already on file: do not search its name, identity, headquarters "
+                    "or competitors. Research only the OTHER named options. Do not replace the "
+                    "requested options with competitors discovered for a same-name business.\n"
+                    if isinstance(own, dict) else "")
         prompt = (
             "You are a senior research planner. Design an investigation plan as JSON only.\n"
             f"REPORT TYPE: {report_type}\n"
             f"INTENT: {intent}\n"
+            f"{own_rule}"
             f"CONTEXT: {json.dumps(context, ensure_ascii=False)[:1200]}\n"
             f"TARGET OUTPUT SCHEMA (for synthesis later): {json.dumps(schema_hint)[:2000]}\n\n"
             "Return JSON:\n"
@@ -423,11 +431,20 @@ class ResearchEngine:
         )
 
     def _gather(self, plan: InvestigationPlan, intent: str) -> list[EvidenceHit]:
+        from app.agents.marketing.research_identity import profile_text, references_own_company
+
         hits: list[EvidenceHit] = []
         jobs: list[tuple[str, str, str, Callable[[], list[EvidenceHit]]]] = []
+        own = plan.context.get("own_company")
+        if own:
+            hits.append(EvidenceHit(angle_key="workspace_identity", query="stored tenant profile",
+                                    source_type="workspace", text=profile_text(own),
+                                    title=f"Stored workspace profile: {own['name']}"))
 
         for angle in plan.angles:
             for q in angle.queries:
+                if own and references_own_company(q, own):
+                    continue      # own identity comes only from the tenant's stored facts
                 if plan.report_type == "competitor_dossier" and plan.context.get("trusted_domains"):
                     jobs.append((
                         angle.key, q, "web",
@@ -436,10 +453,10 @@ class ResearchEngine:
                 else:
                     jobs.append((angle.key, q, "web", lambda query=q, p=plan: self._search_web(query, p)))
 
-        if self._news:
+        if self._news and not own:
             jobs.append(("industry_news", intent, "news", lambda: self._search_news(7)))
 
-        if self._memory:
+        if self._memory and not own:
             jobs.append(("prior_work", intent, "memory", lambda: self._search_memory(intent)))
 
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
@@ -461,9 +478,11 @@ class ResearchEngine:
                     # 0 sources, and left 9 of 11 sections empty, despite excellent live
                     # evidence sitting right there. Per-angle keys keep each chunk small.
                     for h in got:
+                        if own and references_own_company(f"{h.title or ''}\n{h.text}", own):
+                            continue
                         if h.source_type not in ("news", "memory"):
                             h.angle_key = angle_key
-                    hits.extend(got)
+                        hits.append(h)
                 except Exception as e:
                     log.warning(f"evidence gather failed [{source_type}] {query[:40]}: {e}")
         return hits
@@ -587,6 +606,13 @@ class ResearchEngine:
         # rather than guess, because a wrong claim about our OWN product is the one error the
         # founder spots instantly and it discredits every sourced finding around it.
         ours = str(plan.context.get("our_company") or "").strip()
+        own = plan.context.get("own_company")
+        identity_rule = (f"The options {json.dumps(own['options'])} identify OUR COMPANY, {own['name']}. "
+                         "For those rows and every claim about us, use ONLY workspace evidence and "
+                         "the stored company facts above. Web snippets about another same-name "
+                         "company do not describe us. Unknown headquarters, prices, competitors "
+                         "and features stay 'not on file'. Keep exactly the requested options.\n"
+                         if isinstance(own, dict) else "")
         our_block = (
             f"OUR COMPANY (for the comparison grid's 'us' column and counter_moves - treat as "
             f"given, never search for it):\n{ours[:1500]}\n\n"
@@ -600,6 +626,7 @@ class ResearchEngine:
             f"TITLE: {plan.title}\n"
             f"CONSTRAINTS:\n{constraints}\n\n"
             f"{our_block}"
+            f"{identity_rule}"
             f"EVIDENCE (only source of facts):\n{evidence_block}\n\n"
             + (f"Return a single JSON object with ONLY these keys: {', '.join(only_fields)}. "
                f"Use EXACTLY the key names and shapes below - do not invent your own.\n"
@@ -743,6 +770,47 @@ class ResearchEngine:
                     {"option": o, "best_for": "", "pros": [], "cons": [], "evidence_strength": "low", "notes": ""}
                     for o in options
                 ]
+            own = ctx.get("own_company")
+            if own:
+                from app.agents.marketing.research_identity import profile_text, references_own_company
+
+                # Synthesis cannot replace our row with a public namesake, or introduce
+                # the namesake's competitors as if they were the requested options.
+                requested = {str(option).casefold() for option in options}
+                own_labels = {str(option).casefold() for option in own["options"]}
+                rows = [row for row in data.get("rows") or [] if isinstance(row, dict)
+                        and str(row.get("option") or "").casefold() in requested
+                        and str(row.get("option") or "").casefold() not in own_labels]
+                rows += [{"option": option, "best_for": "", "pros": [], "cons": [],
+                          "evidence_strength": "high", "notes": "Stored workspace profile; "
+                          "facts absent here are not on file.\n" + profile_text(own)}
+                         for option in own["options"]]
+                by_option = {str(row["option"]).casefold(): row for row in rows}
+                data["rows"] = [by_option.get(str(option).casefold()) or {
+                    "option": option, "best_for": "", "pros": [], "cons": [],
+                    "evidence_strength": "low", "notes": "No structured comparison was returned for this option."}
+                    for option in options]
+                findings = data.get("findings") or []
+                findings = findings if isinstance(findings, list) else [findings]
+                external = {"aliases": [option for option in options
+                                        if str(option).casefold() not in own_labels]}
+                data["findings"] = [finding for finding in findings
+                                    if isinstance(finding, dict) and not references_own_company(
+                                        f"{finding.get('headline') or ''}\n{finding.get('detail') or ''}", own)
+                                    and references_own_company(
+                                        f"{finding.get('headline') or ''}\n{finding.get('detail') or ''}", external)]
+                recommendation = str(data.get("recommendation") or "")
+                if recommendation and (references_own_company(recommendation, own)
+                                       or not references_own_company(recommendation, external)):
+                    data["recommendation"] = (f"For {own['name']}, use the stored workspace profile; facts "
+                                              "not present there remain not on file. Compare the other "
+                                              "options using their cited evidence.")
+                summary = own.get("description") or own.get("industry") or "Company identity is on file."
+                data["findings"].append({"headline": f"{own['name']}: {summary}"[:300],
+                                         "detail": profile_text(own), "confidence": "high",
+                                         "sources": [{"label": f"Stored workspace profile: {own['name']}",
+                                                      "source_type": "workspace", "url": None,
+                                                      "origin": "prior_work", "excerpt": summary}]})
             data.setdefault("criteria", ctx.get("criteria") or [])
         # Generalized "synthesis produced nothing usable" fallback - covers ANY report type
         # with a `findings` list (research_brief, competitor_dossier, comparison_matrix all

@@ -503,8 +503,7 @@ class OutreachSpecialist(ContentBaseAgent):
             return self._empty_llm("write_followup_reply")
 
         if lead:
-            from app.services.outreach.sales_delivery_service import SalesDeliveryService
-            if SalesDeliveryService(self.company_id).enabled:
+            if self._sends_directly():
                 import hashlib
                 response_key = hashlib.sha256(their_reply.encode()).hexdigest()[:24]
                 return self._send_outreach_email({"lead_id": lead["id"], "to": lead["email"],
@@ -640,6 +639,25 @@ class OutreachSpecialist(ContentBaseAgent):
             feedback = "COPY REFUSAL FROM DELIVERY TOOL: " + error
         return result
 
+    def _sends_directly(self, delivery=None) -> bool:
+        """Does an email written in this run go out now, or wait for the founder's yes?
+
+        Out now only when the workspace turned Sales direct delivery on AND this run is not
+        holding sends. A plan step holds them (`_hold_sends`, set by the plan runner and
+        carried through every delegation): its work is the week's thinking, done with
+        nobody watching, and the standing work is what writes to leads, on its own cadence.
+        Without the hold, "draft a follow-up for Surfe" as a step of the week would have
+        mailed Surfe a day after the first email - send_outreach_email was cleared for
+        unattended runs on 2026-10-04 because it then always raised an approval, and direct
+        delivery arrived the day after.
+        """
+        if getattr(self, "_hold_sends", False):
+            return False
+        if delivery is None:
+            from app.services.outreach.sales_delivery_service import SalesDeliveryService
+            delivery = SalesDeliveryService(self.company_id)
+        return bool(delivery.enabled)
+
     def _send_outreach_email(self, args: dict, *, reply_id=None):
         """Deliver a final saved-lead email under the workspace's Sales policy."""
         to = (args.get("to") or "").strip()
@@ -706,7 +724,7 @@ class OutreachSpecialist(ContentBaseAgent):
 
         from app.services.outreach.sales_delivery_service import SalesDeliveryService
         delivery = SalesDeliveryService(self.company_id)
-        if delivery.enabled:
+        if self._sends_directly(delivery):
             if getattr(self, "_claim_check_failed", False):
                 return self._err("send_outreach_email", "Product fact check unavailable; email was not sent.")
             if flagged:

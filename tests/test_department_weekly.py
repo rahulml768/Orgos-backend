@@ -6,6 +6,8 @@ many new companies may be found, and that the review is recorded before its work
 """
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from app.services.departments import loop as loop_mod
 from app.services.departments import weekly as mod
 from app.services.departments.charters import SALES
@@ -69,6 +71,24 @@ def test_failed_weekly_work_retries_in_the_day_with_a_limit():
     # A process that died after reserving the work also gets a bounded retry.
     assert weekly_due({**last, "outcome": None}, NOW)[0] is True
     assert weekly_due({**last, "outcome": None, "decision": "ignore"}, NOW)[0] is False
+
+
+def test_pending_mission_save_retries_even_when_no_prospecting_was_requested():
+    last = {"created_at": (NOW - timedelta(hours=1)).isoformat(),
+            "decision": "ignore", "outcome": None,
+            "payload": {"attempt": 1, "mission_status": "pending"}}
+    assert weekly_due(last, NOW) == (True, "retrying unfinished weekly work")
+    assert weekly_due({**last, "outcome": "done"}, NOW)[0] is True
+    assert weekly_due({**last, "payload": {**last["payload"], "attempt": 3}}, NOW)[0] is False
+
+
+def test_a_missing_mission_link_retries_if_only_the_completion_amendment_saved():
+    last = {"created_at": (NOW - timedelta(hours=1)).isoformat(),
+            "decision": "ignore", "outcome": "done",
+            "payload": {"attempt": 1, "mission": "Reach ten.", "work": [{"who": "Sam"}],
+                        "mission_status": "opened"}}
+    assert weekly_due(last, NOW)[0] is True
+    assert weekly_due({**last, "initiative_id": "plan-1"}, NOW)[0] is False
 
 
 # ── what is counted ─────────────────────────────────────────────────────────
@@ -597,6 +617,152 @@ def test_the_mission_survives_the_search_that_follows_it(monkeypatch):
     assert after_search["payload"]["mission"] == WEEK["mission"]
     assert len(after_search["payload"]["work"]) == 2
     assert order == [("prospect", 1)] and "opened" in told   # the plan was opened first
+
+
+@pytest.mark.parametrize("opening", [
+    {"why": "Plan could not be saved."},
+    {"initiative_id": "plan-1", "why": "Its steps could not be recorded."},
+    None,
+    RuntimeError("database down"),
+])
+def test_failed_or_partial_mission_opening_is_durable_and_retryable(monkeypatch, opening):
+    from app.services.departments import mission
+
+    store, told, order = wire(monkeypatch, WEEK)
+
+    def open_week(*a, **k):
+        # If the worker dies here, the durable reservation still asks for a retry.
+        assert store.recorded[0]["outcome"] is None
+        assert store.recorded[0]["payload"]["mission_status"] == "pending"
+        if isinstance(opening, Exception):
+            raise opening
+        return opening
+
+    monkeypatch.setattr(mission, "open_week", open_week)
+    WeeklyReview(loop_mod.DepartmentLoop()).run(
+        {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {}, NOW, "a new week")
+    final = {**store.recorded[0], **store.amended[-1][1], "created_at": NOW.isoformat()}
+    assert final["outcome"] == "failed"
+    assert final["payload"]["mission_status"] == "failed"
+    assert final["payload"]["mission"] == WEEK["mission"]
+    assert final["payload"]["work"]
+    assert weekly_due(final, NOW + timedelta(minutes=31))[0] is True
+    assert weekly_due(final, NOW + timedelta(minutes=5))[0] is False
+    assert not order
+
+
+@pytest.mark.parametrize("initiative_id", [None, "plan-1"])
+def test_saving_a_carried_mission_reuses_work_without_model_or_prospecting(monkeypatch, initiative_id):
+    store, told, order = wire(monkeypatch, WEEK)
+    saved_work = [{"who": "Sam", "role": "sales_analyst", "what": "Count the dropped accounts",
+                   "done_when": "A written account of why they were dropped.", "day": "2026-10-08"}]
+    store.last = {"created_at": (NOW - timedelta(hours=1)).isoformat(), "outcome": "failed",
+                  "initiative_id": initiative_id,
+                  "payload": {"attempt": 1, "mission": WEEK["mission"], "work": saved_work,
+                              "mission_status": "failed", "mission_error": "Steps did not save",
+                              "prospecting_outcome": "done",
+                              "raw_decision": {**WEEK, "who_we_sell_to": KNOWN,
+                                               "prospect": {"segment": "agencies", "how_many": 5}}}}
+
+    def no_model(*a, **k):
+        raise AssertionError("Saving the chosen mission does not require another director call")
+
+    monkeypatch.setattr(WeeklyReview, "_decide", no_model)
+    WeeklyReview(loop_mod.DepartmentLoop()).run(
+        {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {}, NOW,
+        "retrying unfinished weekly work")
+    assert told["opened"]["week"]["work"] == saved_work
+    assert told["opened"]["on_file"].startswith("THE PIPELINE AS IT STANDS")
+    assert store.recorded[0]["payload"]["attempt"] == 2
+    assert store.amended[-1][1]["outcome"] == "done"
+    assert store.amended[-1][1]["payload"]["mission_status"] == "opened"
+    assert store.amended[-1][1]["payload"]["mission_error"] == ""
+    assert not order
+
+
+def test_empty_director_response_preserves_the_same_weeks_mission_and_link(monkeypatch):
+    store, told, order = wire(monkeypatch, {})
+    carried = {"attempt": 1, "mission": "Reach ten.", "work": [{"who": "Sam", "what": "Count them"}],
+               "mission_status": "opened", "prospecting_outcome": "done"}
+    store.last = {"created_at": ago(1), "initiative_id": "plan-1", "outcome": "done",
+                  "payload": carried}
+    outcome = WeeklyReview(loop_mod.DepartmentLoop()).run(
+        {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {}, NOW,
+        "Alex answered what they raised")
+    assert outcome == "failed"
+    row = store.recorded[0]
+    assert row["initiative_id"] == "plan-1"
+    assert row["payload"]["mission"] == carried["mission"]
+    assert row["payload"]["work"] == carried["work"]
+    assert row["payload"]["mission_status"] == "opened"
+    assert row["payload"]["attempt"] == 2
+    assert "opened" not in told and not order
+
+
+def test_successful_prospecting_does_not_hide_or_repeat_a_failed_mission_save(monkeypatch):
+    from app.services.departments import mission
+
+    store, told, order = wire(monkeypatch, {**WEEK, "who_we_sell_to": KNOWN,
+        "prospect": {"segment": "agencies", "how_many": 5}},
+        {"segment": "agencies", "listed": 2, "new": 2, "approached": ["p1"],
+         "found": [{"id": "p1", "company": "Acme"}], "play": {"status": "done"}})
+    monkeypatch.setattr(mission, "open_week", lambda *a, **k: {
+        "initiative_id": "plan-1", "why": "Its steps could not be recorded."})
+    review = WeeklyReview(loop_mod.DepartmentLoop())
+    company, dept = {"id": "co"}, {"id": "d", "name": "Sales"}
+    review.run(company, dept, SALES, {}, NOW, "a new week")
+    final = {**store.recorded[0], "created_at": NOW.isoformat()}
+    for _, fields in store.amended:
+        final.update(fields)
+    assert final["outcome"] == "failed"
+    assert final["payload"]["mission_status"] == "failed"
+    assert final["payload"]["prospecting_outcome"] == "done"
+    assert final["acted_on"] == ["p1"]
+    store.last = final
+    monkeypatch.setattr(mission, "open_week", lambda *a, **k: {"initiative_id": "plan-1", "why": ""})
+    review.run(company, dept, SALES, {}, NOW + timedelta(minutes=31),
+               "retrying unfinished weekly work")
+    assert order == [("prospect", 1)]
+    assert store.recorded[-1]["acted_on"] == ["p1"]
+    assert store.amended[-1][1]["outcome"] == "done"
+    assert store.amended[-1][1]["payload"]["found"] == [{"id": "p1", "company": "Acme"}]
+
+
+@pytest.mark.parametrize("needs_prospects", [False, True])
+def test_worker_death_during_mission_opening_can_resume_the_reserved_mission(monkeypatch, needs_prospects):
+    from app.services.departments import mission
+
+    class WorkerStopped(BaseException):
+        pass
+
+    decision = {**WEEK, **({"who_we_sell_to": KNOWN,
+                           "prospect": {"segment": "agencies", "how_many": 5}}
+                          if needs_prospects else {})}
+    store, told, order = wire(monkeypatch, decision, {
+        "segment": "agencies", "approached": [], "found": [], "play": {"status": "done"}})
+
+    def interrupted(*a, **k):
+        raise WorkerStopped()
+
+    monkeypatch.setattr(mission, "open_week", interrupted)
+    review = WeeklyReview(loop_mod.DepartmentLoop())
+    company, dept = {"id": "co"}, {"id": "d", "name": "Sales"}
+    with pytest.raises(WorkerStopped):
+        review.run(company, dept, SALES, {}, NOW, "a new week")
+    store.last = {**store.recorded[0], "created_at": NOW.isoformat()}
+    assert store.last["payload"]["mission_status"] == "pending"
+    assert weekly_due(store.last, NOW + timedelta(minutes=31))[0] is True
+    monkeypatch.setattr(mission, "open_week", lambda *a, **k: {"initiative_id": "plan-1", "why": ""})
+
+    def no_model(*a, **k):
+        raise AssertionError("A reserved mission resumes from its saved director decision")
+
+    monkeypatch.setattr(WeeklyReview, "_decide", no_model)
+    review.run(company, dept, SALES, {}, NOW + timedelta(minutes=31),
+               "retrying unfinished weekly work")
+    assert store.amended[-1][1]["outcome"] == "done"
+    assert store.amended[-1][1]["payload"]["mission"] == WEEK["mission"]
+    assert order == ([("prospect", 2)] if needs_prospects else [])
 
 
 def test_work_that_prepares_for_an_answer_waits_until_a_lead_has_answered():

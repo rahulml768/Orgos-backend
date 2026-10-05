@@ -97,10 +97,14 @@ def weekly_due(last: dict | None, now: datetime, zone: str | None = None,
     if last_at and answered_at and answered_at > last_at:
         return True, "Alex answered what they raised"
     if last_at and last_at >= week_opens(now, zone):
+        payload = (last or {}).get("payload") or {}
         incomplete = ((last or {}).get("outcome") == "failed"
+                      or payload.get("mission_status") in ("pending", "failed")
+                      or (bool(payload.get("mission") and payload.get("work"))
+                          and not (last or {}).get("initiative_id"))
                       or ((last or {}).get("decision") == "existing"
                           and not (last or {}).get("outcome")))
-        attempts = ((last or {}).get("payload") or {}).get("attempt", 1)
+        attempts = payload.get("attempt", 1)
         try:
             attempts = int(attempts)
         except (TypeError, ValueError):
@@ -373,6 +377,14 @@ class WeeklyReview:
         this_week = bool(last_at and last_at >= opens)
         carried = ((last or {}).get("payload") or {}) if this_week else {}
         taken = bool(carried.get("mission"))
+        mission_pending = bool(taken and carried.get("work") and (
+            not (last or {}).get("initiative_id")
+            or carried.get("mission_status") in ("pending", "failed")))
+        # An opening retry is about saving the work already chosen. A completed search
+        # must not be run again just because its mission or some steps failed to save.
+        saved_mission_retry = bool(mission_pending and why == "retrying unfinished weekly work")
+        mission_only_retry = bool(saved_mission_retry
+                                  and carried.get("prospecting_outcome") not in ("pending", "failed"))
         max_items = int(caps.get("max_work_items_per_week") or 5)
         team = [] if taken else mission.team_of(
             AgentRepository().get_by_department(dept["id"]) or [], charter.director_role,
@@ -386,33 +398,49 @@ class WeeklyReview:
         days = mission.week_days(now.astimezone(_zone(company.get("timezone"))).date())
         before = [] if this_week else mission.close_last_week(company_id, last)
         log.info(f"[{dept['name']}] weekly review - {why}")
-        on_file = "" if taken else sales_week.pipeline_on_file(leads, now)
-        raw = self._decide(company, dept, charter, director, numbers, recent + before,
-                           limit_left, answer, team=None if taken else team, days=days,
-                           max_items=max_items, on_file=on_file, standing=standing)
+        on_file = sales_week.pipeline_on_file(leads, now) if not taken or mission_pending else ""
+        if saved_mission_retry:
+            raw = carried.get("raw_decision") or {
+                "read": (last or {}).get("reason") or "Saving this week's mission."}
+        else:
+            raw = self._decide(company, dept, charter, director, numbers, recent + before,
+                               limit_left, answer, team=None if taken else team, days=days,
+                               max_items=max_items, on_file=on_file, standing=standing)
         if not isinstance(raw, dict) or not raw:
             store.record({
                 "company_id": company_id, "department": dept["name"], "kind": WEEKLY_REVIEW,
-                "subject_ids": [], "acted_on": [], "decision": "ignore", "outcome": "failed",
+                **({"initiative_id": last["initiative_id"]}
+                   if this_week and (last or {}).get("initiative_id") else {}),
+                "subject_ids": ((last or {}).get("subject_ids") or []) if this_week else [],
+                "acted_on": ((last or {}).get("acted_on") or []) if this_week else [],
+                "decision": "ignore", "outcome": "failed",
                 "outcome_note": "The director returned no decision; weekly review needs retrying.",
-                "payload": {"numbers": numbers, "attempt": attempt},
+                "payload": {**carried, "numbers": numbers, "attempt": attempt},
                 "recheck_after": (now + RETRY_AFTER).isoformat()})
             return "failed"
         decision = validated_weekly(raw, limit_left)
+        if mission_only_retry:
+            decision["prospect"] = None
         week = ({"mission": carried["mission"], "work": carried.get("work") or [], "held": []}
                 if taken else sales_week.validated(raw, team, days, max_items, numbers, standing))
-        noted = {"numbers": numbers, "raw_decision": raw, "woke_because": why,
+        needs_opening = bool(week["work"] and (not taken or mission_pending))
+        noted = {**carried, "numbers": numbers, "raw_decision": raw, "woke_because": why,
                  "director": director.get("name"), "attempt": attempt,
-                 "mission": week["mission"], "work": week["work"]}
+                 "mission": week["mission"], "work": week["work"],
+                 **({"mission_status": "pending"} if needs_opening else {}),
+                 **({"prospecting_outcome": "pending"} if decision["prospect"] else {})}
 
         # Recorded before any work starts: a run that is cut short must not be a run that
         # happens again on the next tick, finding another fifteen companies.
         row = store.record({
             "company_id": company_id, "department": dept["name"], "kind": WEEKLY_REVIEW,
-            "subject_ids": [], "acted_on": [],
+            **({"initiative_id": last["initiative_id"]}
+               if taken and (last or {}).get("initiative_id") else {}),
+            "subject_ids": ((last or {}).get("subject_ids") or []) if mission_only_retry else [],
+            "acted_on": ((last or {}).get("acted_on") or []) if mission_only_retry else [],
             "payload": noted,
             "decision": "existing" if decision["prospect"] else "ignore",
-            "outcome": None if decision["prospect"] else "done",
+            "outcome": None if decision["prospect"] or needs_opening else "done",
             "reason": decision["read"] or None,
             "recheck_after": (opens + timedelta(days=7)).isoformat()})
         if not row:
@@ -433,16 +461,26 @@ class WeeklyReview:
         # day, run by the plan runner. Opened before prospecting, which can take the whole
         # tick - a week whose search ran long still has its plan.
         opened = None
-        if taken:
+        if taken and (last or {}).get("initiative_id"):
             store.amend(row["id"], company_id, {"initiative_id": (last or {}).get("initiative_id")})
-        elif week["work"]:
+        mission_failed = False
+        if needs_opening:
             try:
                 opened = mission.open_week(company, dept, week, now, on_file=on_file)
             except Exception as e:
                 log.error(f"[{dept['name']}] weekly: this week's plan was not opened: {e}")
                 opened = {"why": f"This week's plan could not be opened: {str(e)[:160]}"}
+            opened = opened or {"why": "This week's plan could not be recorded."}
             if opened.get("initiative_id"):
                 store.amend(row["id"], company_id, {"initiative_id": opened["initiative_id"]})
+            mission_failed = bool(not opened.get("initiative_id") or opened.get("why"))
+            noted = {**noted, "mission_status": "failed" if mission_failed else "opened",
+                     "mission_error": opened.get("why") or (
+                         "This week's plan could not be recorded." if mission_failed else "")}
+            store.amend(row["id"], company_id, {
+                "payload": noted,
+                "outcome": "failed" if mission_failed else (None if decision["prospect"] else "done"),
+                "outcome_note": noted["mission_error"] or None})
 
         prospecting = None
         if decision["prospect"] and row:
@@ -454,17 +492,20 @@ class WeeklyReview:
                 prospecting = {"segment": decision["prospect"]["segment"],
                                "error": f"The search broke before it finished: {str(e)[:160]}"}
             play = prospecting.get("play") or {}
+            prospecting_outcome = play.get("status") or ("failed" if prospecting.get("error") else "done")
             store.amend(row["id"], company_id, {
                 "acted_on": prospecting.get("approached") or [],
                 "payload": {**noted,
+                            "prospecting_outcome": prospecting_outcome,
                             "found": prospecting.get("found") or [],
                             "prospecting": {k: prospecting.get(k) for k in (
                                 "segment", "asked", "listed", "new", "already_known", "error")}},
-                "outcome": play.get("status") or ("failed" if prospecting.get("error") else "done"),
-                "outcome_note": (play.get("why") or prospecting.get("error") or "")[:1000] or None})
+                "outcome": "failed" if mission_failed else prospecting_outcome,
+                "outcome_note": (noted.get("mission_error") or play.get("why")
+                                 or prospecting.get("error") or "")[:1000] or None})
 
         self._report(company, dept, charter, director, numbers, decision, prospecting,
-                     after_days, opens, week=None if taken else week, opened=opened,
+                     after_days, opens, week=week if not taken or needs_opening else None, opened=opened,
                      before=before)
         return "weekly"
 

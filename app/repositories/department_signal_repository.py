@@ -107,6 +107,7 @@ class DepartmentSignalRepository(BaseRepository):
         """Decisions that put work in motion, newest first - what results are measured on."""
         q = (self._db.table(self._table).select("*")
              .eq("company_id", company_id).in_("decision", ["new", "existing"])
+             .neq("kind", "INITIATIVE_STEP_RESULT")
              .gte("created_at", self.since(days).isoformat()))
         if department:
             q = q.eq("department", department)

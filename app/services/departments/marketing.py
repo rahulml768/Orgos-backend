@@ -353,7 +353,9 @@ class MarketingLoop:
             now: datetime) -> str:
         from app.repositories.department_signal_repository import DepartmentSignalRepository
         from app.services.departments.loop import should_wake
-        from app.services.departments.weekly import weekly_due
+        from app.services.departments.weekly import (
+            weekly_due, week_opens, RETRY_AFTER, MAX_WEEKLY_ATTEMPTS,
+        )
 
         company_id = company["id"]
         caps = {**{"max_wakes_per_day": 4, "max_posts_per_week": 5,
@@ -384,6 +386,12 @@ class MarketingLoop:
                 answer = got
 
         weekly, why = weekly_due(last_weekly, now, company.get("timezone"), None)
+        # A failed review follows the bounded weekly retry schedule. Watch findings
+        # must not bypass the cooldown and spend another model call every heartbeat.
+        if (not weekly and last_weekly and last_weekly.get("outcome") == "failed"
+                and (_when(last_weekly.get("created_at")) or now) >= week_opens(
+                    now, company.get("timezone"))):
+            return "retry_wait"
         if not weekly:
             wake, why = should_wake([f["id"] for f in found], last, now, answer)
             if not wake:
@@ -411,31 +419,55 @@ class MarketingLoop:
         from app.repositories.agent_repository import AgentRepository
         from app.services.departments.weekly import _zone
         team = team_of(AgentRepository().get_by_department(dept["id"]) or [],
-                       charter.director_role)
+                       charter.director_role, company_id)
         days = week_days(now.astimezone(_zone(company.get("timezone"))).date())
-        before = self._close_last_week(company_id, last_weekly) if weekly else []
+        this_week = bool(last_weekly and (_when(last_weekly.get("created_at")) or now)
+                         >= week_opens(now, company.get("timezone")))
+        carried = (last_weekly.get("payload") or {}) if weekly and this_week else {}
+        taken = bool(carried.get("mission") and carried.get("work"))
+        try:
+            attempt = int((last_weekly.get("payload") or {}).get("attempt", 1)) + 1 if this_week else 1
+        except (TypeError, ValueError):
+            attempt = MAX_WEEKLY_ATTEMPTS
+        before = self._close_last_week(company_id, last_weekly) if weekly and not this_week else []
         raw = self._decide(company, dept, charter, director, state, found, earlier + before,
-                           posts_left, answer, team=team if weekly else None, days=days,
+                           posts_left, answer, team=team if weekly and not taken else None, days=days,
                            max_items=int(caps["max_work_items_per_week"]))
+        if not isinstance(raw, dict) or not raw:
+            store.record({
+                "company_id": company_id, "department": dept["name"],
+                "kind": WEEKLY if weekly else WATCH,
+                "subject_ids": [f["id"] for f in found], "acted_on": [],
+                "decision": "ignore", "outcome": "failed",
+                "outcome_note": "The director returned no decision; review needs retrying.",
+                "payload": {**carried, "attempt": attempt},
+                "initiative_id": (last_weekly or {}).get("initiative_id") if taken else None,
+                "recheck_after": (now + RETRY_AFTER).isoformat(),
+            })
+            return "failed"
         plan = validated_plan(raw, found, posts_left)
-        week = (validated_week(raw, team, days, int(caps["max_work_items_per_week"]),
+        week = ({"mission": carried["mission"], "work": carried["work"], "held": []}
+                if taken else validated_week(raw, team, days, int(caps["max_work_items_per_week"]),
                                can_publish=bool(state["connected"]))
                 if weekly else {"mission": "", "work": [], "held": []})
 
         # Recorded before any work starts, so a run cut short is not a second week of posts.
+        noted = {"state": state, "found": found, "raw_decision": raw,
+                 "posts": plan["posts"], "woke_because": why,
+                 "director": director.get("name"), "mission": week["mission"],
+                 "work": week["work"], "attempt": attempt}
         row = store.record({
             "company_id": company_id, "department": dept["name"],
             "kind": WEEKLY if weekly else WATCH,
             "subject_ids": [f["id"] for f in found], "acted_on": plan["act"],
-            "payload": {"state": state, "found": found, "raw_decision": raw,
-                        "posts": plan["posts"], "woke_because": why,
-                        "director": director.get("name"), "mission": week["mission"],
-                        "work": week["work"]},
+            "payload": noted,
             "decision": ("existing" if plan["act"] or week["work"]
                          else "escalate" if plan["ask"] and not weekly else "ignore"),
             "reason": (asked_of_alex(plan, found) if plan["ask"] and not plan["act"] and not weekly
                        else plan["read"]) or None,
             "recheck_after": (now + timedelta(days=plan["recheck_in_days"])).isoformat()})
+        if not row:
+            return "not_recorded"
         if plan["ask"] and (plan["act"] or weekly):
             # Beside the work or the weekly review, a request of its own for Alex.
             try:
@@ -455,11 +487,21 @@ class MarketingLoop:
         if week["work"] and row:
             # The mission becomes this week's plan: each part a step with its owner and its
             # day. From here the plan runs itself - nothing more is asked of anyone.
-            opened = self._open_week(company, dept, week, now)
+            if taken and last_weekly.get("initiative_id") and not carried.get("mission_open_error"):
+                opened = {"initiative_id": last_weekly["initiative_id"], "why": ""}
+            else:
+                try:
+                    opened = self._open_week(company, dept, week, now)
+                except Exception as exc:
+                    log.warning(f"[{dept['name']}] mission save failed: {exc}")
+                    opened = {"why": f"The mission could not be saved: {str(exc)[:160]}"}
+            noted["mission_open_error"] = (opened or {}).get("why") or (
+                "The mission could not be saved." if not (opened or {}).get("initiative_id") else "")
             store.amend(row["id"], company_id, {
                 "initiative_id": (opened or {}).get("initiative_id"),
-                "outcome": "done" if (opened or {}).get("initiative_id") else "blocked",
-                "outcome_note": (opened or {}).get("why") or None})
+                "payload": noted,
+                "outcome": "failed" if noted["mission_open_error"] else "done",
+                "outcome_note": noted["mission_open_error"] or None})
         work = None
         if plan["act"] and row:
             try:
@@ -469,12 +511,9 @@ class MarketingLoop:
                 work = {"status": "blocked", "why": f"The run broke: {str(e)[:200]}",
                         "approvals": [], "written": [], "to_check": [], "missing": []}
             store.amend(row["id"], company_id, {
-                "outcome": work["status"], "outcome_note": (work.get("why") or "")[:1000] or None,
-                "payload": {"state": state, "found": found, "raw_decision": raw,
-                            "posts": plan["posts"], "woke_because": why,
-                            "director": director.get("name"), "mission": week["mission"],
-                            "work": week["work"],
-                            "approval_ids": [str(a.get("id")) for a in work["approvals"]]}})
+                "outcome": "failed" if noted.get("mission_open_error") else work["status"],
+                "outcome_note": (noted.get("mission_open_error") or work.get("why") or "")[:1000] or None,
+                "payload": {**noted, "approval_ids": [str(a.get("id")) for a in work["approvals"]]}})
         if weekly or work or plan["ask"]:
             self._tell(company, dept, charter, director, state, found, plan, work, weekly, now,
                        week=week, opened=opened, before=before)
