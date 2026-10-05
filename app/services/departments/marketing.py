@@ -35,6 +35,9 @@ from datetime import datetime, timedelta, timezone
 
 from app.core.logger import get_logger
 from app.services.departments.charters import Charter
+from app.services.departments import mission
+from app.services.departments.mission import (  # noqa: F401 - the week's own parts
+    last_week_lines, member_named, team_of, week_days)
 
 log = get_logger(__name__)
 
@@ -259,96 +262,24 @@ def validated_plan(raw: dict, found: list[dict], max_posts: int) -> dict:
             "question": triage["question"][:600], "recheck_in_days": recheck}
 
 
-def team_of(nodes: list[dict], director_role: str) -> list[dict]:
-    """Who is on the team and what each of them owns - from the installed agents."""
-    out = []
-    for n in nodes or []:
-        role = str(n.get("role") or "").lower()
-        if not role or role == director_role or "director" in role:
-            continue
-        prompt = str(n.get("system_prompt") or "").strip()
-        owns = prompt.split(".")[0].split("\n")[0].strip()[:120] if prompt else role.replace("_", " ")
-        out.append({"name": n.get("name") or role.replace("_", " ").title(), "role": role,
-                    "owns": owns})
-    return out
-
-
-def week_days(today, through_sunday: bool = True) -> list[str]:
-    """Today to Sunday, as dates to choose from - a day is looked up, never worked out."""
-    last = today + timedelta(days=(6 - today.weekday()) if through_sunday else 0)
-    return [(today + timedelta(days=i)).isoformat()
-            for i in range((last - today).days + 1)]
-
-
 WAITS_ON = ("nothing", "a_channel", "an_open_decision")
-
-
-def member_named(who: str, team: list[dict]) -> dict | None:
-    """The teammate a piece of work was given to, however they were written down.
-
-    Asked for a role, the director wrote "Blake, content_writer" - and an exact match on
-    either half found nobody, so a week of five real pieces of work was dropped whole and
-    reported as "no work planned". A role anywhere in what was written decides it; a name
-    decides it only when exactly one person has that name (two Morgans are not one person).
-    """
-    text = " ".join(re.sub(r"[^a-z0-9]+", " ", str(who or "").lower()).split())
-    if not text:
-        return None
-    words = f" {text} "
-    by_role = [t for t in team if f" {t['role'].replace('_', ' ')} " in words]
-    if len(by_role) == 1:
-        return by_role[0]
-    by_name = [t for t in team if f" {str(t['name']).lower()} " in words]
-    pool = [t for t in by_role if t in by_name] or (by_name if not by_role else [])
-    return pool[0] if len(pool) == 1 else None
 
 
 def validated_week(raw: dict, team: list[dict], days: list[str], max_items: int, *,
                    can_publish: bool = True) -> dict:
-    """The director's mission and who does what, held to the team that exists.
+    """Marketing's week, held to the team and to what can be used (see mission.validated_week).
 
-    - work goes only to someone on the team, named by role or by name; the director does
-      not assign to themselves, to another department or to someone who is not installed
-    - each item says what will exist when it is done - one that does not is not an item
-    - a day is one of the days left in this week; anything else is the first of them
-    - at most `max_items`, and no mission without work to carry it
-    - work whose result waits on something that is not there is HELD, not started. Told
-      "do not add to the pile", with sixty-one drafts unplaced and no channel connected,
-      the director still opened the week with "write three fresh LinkedIn drafts ... for
-      once a channel is connected". Asked instead to say, for each item, what its result
-      waits on - nothing / a_channel / an_open_decision - it says so itself, and code holds
-      what cannot be used yet. An item with no answer is treated as waiting: the safe
-      reading. (The third option was first called "the_founder", and every item came back
-      with it - each result would be READ by the founder. What it waits on is what has to
-      happen before it is of use, not who reads it afterwards.)
+    Told "do not add to the pile", with sixty-one drafts unplaced and no channel connected,
+    the director still opened the week with "write three fresh LinkedIn drafts ... for once
+    a channel is connected". Asked instead to say, for each item, what its result waits on -
+    nothing / a_channel / an_open_decision - it says so itself, and code holds what cannot
+    be used yet. (The third option was first called "the_founder", and every item came back
+    with it - each result would be READ by the founder. What it waits on is what has to
+    happen before it is of use, not who reads it afterwards.)
     """
-    raw = raw if isinstance(raw, dict) else {}
-    work, held, seen = [], [], set()
-    for item in raw.get("work") or []:
-        if not isinstance(item, dict) or len(work) >= max(0, max_items):
-            continue
-        if str(item.get("this_week") or "work").strip().lower() == "nothing":
-            continue                  # the director looked at this remit and chose not to
-        member = member_named(item.get("who"), team)
-        what = " ".join(str(item.get("what") or "").split())[:300]
-        done = " ".join(str(item.get("done_when") or "").split())[:300]
-        key = (member or {}).get("role"), what.lower()
-        if not member or len(what) < 12 or not done or key in seen:
-            continue
-        seen.add(key)
-        waits = str(item.get("waits_on") or "").strip().lower()
-        waits = waits if waits in WAITS_ON else "an_open_decision"
-        if waits == "an_open_decision" or (waits == "a_channel" and not can_publish):
-            held.append({"who": member["name"], "what": what, "waits_on": (
-                "a channel to publish on" if waits == "a_channel"
-                else "a decision that is not Marketing's")})
-            continue
-        day = str(item.get("day") or "")[:10]
-        work.append({"who": member["name"], "role": member["role"], "what": what,
-                     "done_when": done, "day": day if day in days else (days[0] if days else "")})
-    mission = " ".join(str(raw.get("mission") or "").split())[:300]
-    return {"mission": mission if work else "", "work": work if mission else [],
-            "held": held}
+    return mission.validated_week(raw, team, days, max_items, options=WAITS_ON, holds={
+        "an_open_decision": "a decision that is not Marketing's",
+        **({} if can_publish else {"a_channel": "a channel to publish on"})})
 
 
 def drafts_text(items: list[dict], budget: int = 5200, each: int = 420) -> str:
@@ -381,21 +312,6 @@ def drafts_text(items: list[dict], budget: int = 5200, each: int = 420) -> str:
             "here because the team has no other way to read them"
             + (f" ({rest} more exist and did not fit)" if rest > 0 else "") + ":\n"
             + "\n".join(lines))
-
-
-def last_week_lines(initiative: dict | None, steps: list[dict]) -> list[str]:
-    """What last week's mission led to, step by step - what the director starts from."""
-    if not initiative:
-        return []
-    done = [s for s in steps if s.get("status") == "done"]
-    lines = [f"Last week's mission: {initiative.get('outcome') or initiative.get('name')} - "
-             f"{len(done)} of {len(steps)} part(s) done"]
-    for s in steps:
-        state = {"done": "done", "blocked": "stuck", "in_progress": "still running",
-                 "pending": "never started"}.get(str(s.get("status")), str(s.get("status")))
-        lines.append(f"- {s.get('title')}: {state}"
-                     + (f" - {str(s['blocked_reason'])[:200]}" if s.get("blocked_reason") else ""))
-    return lines
 
 
 def claims_in(unsourced) -> list[str]:
@@ -569,61 +485,14 @@ class MarketingLoop:
 
     @staticmethod
     def _close_last_week(company_id: str, last_weekly: dict | None) -> list[str]:
-        """Read what last week's mission led to, and close it: the week is over, and what
-        it did not finish is something the director decides about again - not a plan left
-        open to be run a week late."""
-        from app.repositories.initiative_repository import InitiativeRepository
-
-        initiative_id = (last_weekly or {}).get("initiative_id")
-        if not initiative_id:
-            return []
-        try:
-            repo = InitiativeRepository()
-            steps = repo.steps_for([str(initiative_id)]).get(str(initiative_id), [])
-            current = next((i for i in repo.active(company_id, limit=20)
-                            if str(i["id"]) == str(initiative_id)), None)
-            lines = last_week_lines(current or {"name": "last week's plan",
-                                                "outcome": (last_weekly.get("payload") or {}).get("mission")},
-                                    steps)
-            if current:
-                repo.set_status(str(initiative_id), company_id, "done")
-            return lines
-        except Exception as e:
-            log.warning(f"last week's plan could not be read: {e}")
-            return []
+        return mission.close_last_week(company_id, last_weekly)
 
     @staticmethod
     def _open_week(company: dict, dept: dict, week: dict, now: datetime) -> dict:
-        """This week's plan: the mission as its outcome, each part a step owned by the
-        department, due on its day, with a brief that names whose it is and what done means."""
-        from app.repositories.initiative_repository import MAX_ACTIVE, InitiativeRepository
-        from app.services.departments.weekly import _zone
-
-        repo = InitiativeRepository()
-        company_id = company["id"]
-        today = now.astimezone(_zone(company.get("timezone"))).date()
-        name = f"{dept['name']} - week of {today - timedelta(days=today.weekday()):%d %b}"
-        existing = repo.find_by_name(company_id, name)
-        if not existing and len(repo.active(company_id, limit=MAX_ACTIVE * 2)) >= MAX_ACTIVE:
-            return {"why": f"{MAX_ACTIVE} plans are already running, so this week's was not "
-                           "opened. Close one and it will be."}
-        on_file = MarketingLoop.drafts_on_file(company_id)
-        steps = [{"title": w["what"], "owner": dept["name"], "due_date": w["day"],
-                  "brief": (f"This part of the week is {w['who']}'s ({w['role'].replace('_', ' ')}) - "
-                            f"hand it to them.\nWhat: {w['what']}\nDone when: {w['done_when']}\n"
-                            f"It serves this week's mission: {week['mission']}"
-                            + (f"\n\n{on_file}" if on_file else ""))}
-                 for w in week["work"]]
-        initiative = existing or repo.create(
-            company_id, name=name, outcome=week["mission"],
-            target_date=(today + timedelta(days=6 - today.weekday())).isoformat())
-        if not initiative:
-            return {"why": "This week's plan could not be recorded."}
-        have = {str(s.get("title")) for s in repo.steps_for([str(initiative["id"])]).get(str(initiative["id"]), [])}
-        fresh = [s for s in steps if s["title"] not in have]
-        if fresh and not repo.add_steps(str(initiative["id"]), company_id, fresh):
-            return {"initiative_id": str(initiative["id"]), "why": "Its steps could not be recorded."}
-        return {"initiative_id": str(initiative["id"]), "name": name, "why": ""}
+        """This week's plan, with the department's unpublished drafts going with every part:
+        nobody on the team can read the calendar for old copy (see drafts_text)."""
+        return mission.open_week(company, dept, week, now,
+                                 on_file=MarketingLoop.drafts_on_file(company["id"]))
 
     # ── reading ──────────────────────────────────────────────────────────────
 
@@ -739,65 +608,51 @@ class MarketingLoop:
             "written here. What the founder turned down tells you what not to repeat.\n"
             "Also give your read: two to four plain sentences on what the numbers show and "
             "what Marketing does this week. Only what the numbers show.\n"
-            + ((
-                "IT IS THE START OF THE WEEK, so plan it. GO THROUGH YOUR TEAM ONE PERSON AT "
-                "A TIME and answer for EVERY one of them - their remits are below, and the "
-                "list you return has an entry for each person. WHAT YOUR TEAM CAN DO WITH "
-                "NOTHING CONNECTED: read anything public, the company's own site included; "
-                "research; write; design; analyse what is already on file. What they cannot "
-                "do without an account: publish, send, spend, or see numbers that live "
-                "behind a tool nobody connected. Judge each remit against that, not against "
-                "what would be ideal. AND THERE ARE TWO KINDS OF WORK. Something to PUBLISH "
-                "needs somewhere to publish it. Something to KNOW - what is wrong with a "
-                "page, who actually buys, which of the things already written are the best, "
-                "what a competitor is doing - needs only a reader: the founder, Sales, you. "
-                "It is used the day it is read, it adds to no pile, and it is how a waiting "
-                "decision gets easier to take. With nowhere to publish, the first kind "
-                "stops and the second does not. For each person, decide whether "
-                "something in THEIR remit is worth a day this week as things stand: "
-                "this_week is \"work\" with what it is, or \"nothing\" when it honestly is "
-                "not - a person given nothing is a decision, not an oversight, and filling a "
-                "week with work nobody needs is worse. Put the people whose work matters "
-                "most first. Each piece of work is something that person can finish on "
-                "their own in a day and has a day from the list below. done_when is what "
-                "will exist to READ when it is finished - their work comes back written "
-                "out; there is no drive, folder, dashboard or file store to put it in.\n"
-                "The work worth a day is work that moves one of your numbers above, or makes "
-                "a decision that is already waiting easier to take - for the founder, for "
-                "Sales, for you. A channel to publish on is one way your charter is met, not "
-                "the whole of it: your team also owns things that need no account and "
-                "nobody's permission to work on. Read each remit and ask what of it is worth "
-                "a day this week. What is waiting on someone else stops the work that "
-                "depends on it, not the rest.\n"
-                "For each item say what has to happen BEFORE its result is of any use - "
-                "not who will read it afterwards: \"nothing\" - once it exists, somebody "
-                "(the founder, Sales, a teammate) can read it and act on it this week as "
-                "things stand; \"a_channel\" - it is something to publish, and there is "
-                "nowhere to publish it; \"an_open_decision\" - it is only of use after "
-                "something already asked for and not yet answered: an approval that is "
-                "waiting, a question with Alex. That the founder will read a piece of work "
-                "does not make it wait. An item that only prepares for another item takes "
-                "that item's "
-                "answer: a brief for posts that cannot go out waits on what the posts wait "
-                "on. Work that only adds to a pile is not work.\n"
-                "Posts for a channel you are acting on go in `posts` and nowhere else: they "
-                "are written from that list and put to the founder as one approval. Giving "
-                "the same posts to somebody as work as well gets them written twice.\n"
-                "THEN take the mission, last: one sentence saying what the items that wait "
-                "on nothing will have made true by Sunday - your team's own work, never "
-                "something only somebody else can do; what you need from the founder is a "
-                "request to Alex, not a mission. If no item waits on nothing, the mission "
-                "is empty - say why in your read. Nothing in the week spends money or "
-                f"publishes: whatever would is prepared and waits for the founder. At most "
-                f"{max_items} people get work this week - the rest of the list is "
-                "\"nothing\", each with its reason.\n")
+            + (mission.week_brief(
+                ground=(
+                    "WHAT YOUR TEAM CAN DO WITH "
+                    "NOTHING CONNECTED: read anything public, the company's own site included; "
+                    "research; write; design; analyse what is already on file. What they cannot "
+                    "do without an account: publish, send, spend, or see numbers that live "
+                    "behind a tool nobody connected. Judge each remit against that, not against "
+                    "what would be ideal. AND THERE ARE TWO KINDS OF WORK. Something to PUBLISH "
+                    "needs somewhere to publish it. Something to KNOW - what is wrong with a "
+                    "page, who actually buys, which of the things already written are the best, "
+                    "what a competitor is doing - needs only a reader: the founder, Sales, you. "
+                    "It is used the day it is read, it adds to no pile, and it is how a waiting "
+                    "decision gets easier to take. With nowhere to publish, the first kind "
+                    "stops and the second does not. "),
+                worth=(
+                    "The work worth a day is work that moves one of your numbers above, or makes "
+                    "a decision that is already waiting easier to take - for the founder, for "
+                    "Sales, for you. A channel to publish on is one way your charter is met, not "
+                    "the whole of it: your team also owns things that need no account and "
+                    "nobody's permission to work on. Read each remit and ask what of it is worth "
+                    "a day this week. What is waiting on someone else stops the work that "
+                    "depends on it, not the rest.\n"),
+                waits=[
+                    ("nothing", "once it exists, somebody "
+                                "(the founder, Sales, a teammate) can read it and act on it this "
+                                "week as things stand"),
+                    ("a_channel", "it is something to publish, and there is "
+                                  "nowhere to publish it"),
+                    ("an_open_decision", "it is only of use after "
+                                         "something already asked for and not yet answered: an "
+                                         "approval that is waiting, a question with Alex")],
+                waits_like=(": a brief for posts that cannot go out waits on what the posts "
+                            "wait on"),
+                also=(
+                    "Posts for a channel you are acting on go in `posts` and nowhere else: they "
+                    "are written from that list and put to the founder as one approval. Giving "
+                    "the same posts to somebody as work as well gets them written twice.\n"),
+                never=("Nothing in the week spends money or "
+                       "publishes: whatever would is prepared and waits for the founder."),
+                max_items=max_items)
                if team is not None else "")
             + 'Return ONLY JSON: {"read": "...", "findings": [{"id": "...", "action": '
             '"act|wait|ask_alex", "why": "..."}], "posts": [{"channel": "...", "about": '
             '"..."}], '
-            + ('"work": [{"who": "their role, exactly as listed", "this_week": "work|nothing", "what": '
-               '"...", "done_when": "...", "waits_on": "nothing|a_channel|an_open_decision", '
-               '"day": "YYYY-MM-DD"}], "mission": "...", ' if team is not None else "")
+            + (mission.week_fields(WAITS_ON) if team is not None else "")
             + '"question_for_alex": "", "recheck_in_days": 3}'
         )
         context = {"your_numbers": state, "findings": found,
@@ -941,21 +796,7 @@ class MarketingLoop:
             lines += [""] + before
         if plan["read"]:
             lines += ["", f"*{who}'s read:* {plan['read']}"]
-        if week and week.get("work"):
-            lines += ["", f"*This week's mission:* {week['mission']}",
-                      "Who does what - each part runs on its day, and you are told as it "
-                      "lands:"]
-            lines += [f"- {w['day']} - {w['who']}: {w['what']} _(done when: {w['done_when']})_"
-                      for w in week["work"]]
-            if opened and opened.get("why"):
-                lines += [f"*Not started:* {opened['why']}"]
-        elif weekly:
-            lines += ["", f"*This week's mission:* none taken - {who} planned no work "
-                          "that can be used as things stand."]
-        if week and week.get("held"):
-            lines += ["", "*Planned but not started* - the result could not be used yet:"]
-            lines += [f"- {h['who']}: {h['what']} _(waits on {h['waits_on']})_"
-                      for h in week["held"][:6]]
+        lines += mission.week_lines(week, opened, who, weekly)
         if work:
             if work["approvals"]:
                 lines += ["", "*This week's posts, waiting for your yes* - one approval, "

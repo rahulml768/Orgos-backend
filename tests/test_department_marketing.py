@@ -215,7 +215,8 @@ class Store:
 DEPT = {"id": "d-mkt", "name": "Marketing"}
 TEAM = [{"name": "Taylor", "role": "marketing_director", "node_type": "director"},
         {"name": "Reese", "role": "seo_specialist",
-         "system_prompt": "You own organic search: audits, keywords and on-page fixes. More..."},
+         "system_prompt": ("You are Reese, the SEO Specialist. You own organic search: audits, "
+                           "keywords and on-page fixes. You never guess a ranking. More...")},
         {"name": "Blake", "role": "content_writer", "system_prompt": "You write long-form and copy."},
         {"name": "Quinn", "role": "social_media_manager"}]
 COMPANY = {"id": "co", "name": "Zavorik"}
@@ -467,8 +468,12 @@ def test_marketing_runs_its_own_loop_and_never_prepares_the_pipelines_meetings(m
 def test_the_team_is_who_is_installed_and_what_each_of_them_owns():
     team = team_of(TEAM, "marketing_director")
     assert [t["name"] for t in team] == ["Reese", "Blake", "Quinn"]        # not the director
+    # Past the line that only names them: "You are Reese, the SEO Specialist" was read as
+    # the remit, and told the director nothing about what Reese does.
     assert team[0] == {"name": "Reese", "role": "seo_specialist",
-                       "owns": "You own organic search: audits, keywords and on-page fixes"}
+                       "owns": ("You own organic search: audits, keywords and on-page fixes. "
+                                "You never guess a ranking.")}
+    assert team[1]["owns"] == "You write long-form and copy."              # nothing to skip
     assert team[2]["owns"] == "social media manager"                       # no prompt: the role
 
 

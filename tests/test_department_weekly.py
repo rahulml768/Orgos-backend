@@ -229,16 +229,44 @@ class Store:
         return []
 
 
+SALES_TEAM = [
+    {"name": "Dana", "role": "sales_director"},
+    {"name": "Jordan", "role": "sales_development_rep",
+     "system_prompt": "You are Jordan, the Sales Development Rep. You find who to talk to."},
+    {"name": "Sam", "role": "sales_analyst",
+     "system_prompt": "You are Sam, the Sales Analyst. You read the pipeline's numbers."},
+    {"name": "Morgan", "role": "account_executive",
+     "system_prompt": "You are Morgan, the Account Executive. You run the deal once they answer."}]
+
+
 def wire(monkeypatch, decide, prospecting=None):
-    from app.repositories import department_signal_repository, lead_repository
+    from app.repositories import agent_repository, department_signal_repository, lead_repository
+    from app.services.departments import mission
 
     store, told, order = Store(), {}, []
+    # The team is read from what is installed; what each can produce comes from their own
+    # tools, which is not what these tests are about.
+    monkeypatch.setattr(agent_repository.AgentRepository, "__init__", lambda self: None)
+    monkeypatch.setattr(agent_repository.AgentRepository, "get_by_department",
+                        lambda self, d: SALES_TEAM)
+    monkeypatch.setattr(mission, "crafts", lambda nodes, company_id: {})
+    monkeypatch.setattr(mission, "close_last_week", lambda company_id, last: (
+        told.setdefault("closed", []).append((last or {}).get("initiative_id"))
+        or (["Last week's mission: reach ten - 1 of 2 part(s) done"]
+            if (last or {}).get("initiative_id") else [])))
+
+    def open_week(company, dept, week, now, *, on_file=""):
+        told["opened"] = {"week": week, "on_file": on_file}
+        return {"initiative_id": "plan-1", "name": "Sales - week of 05 Oct", "why": ""}
+
+    monkeypatch.setattr(mission, "open_week", open_week)
     monkeypatch.setattr(department_signal_repository, "DepartmentSignalRepository", lambda: store)
     monkeypatch.setattr(lead_repository.LeadRepository, "__init__", lambda self: None)
     monkeypatch.setattr(lead_repository.LeadRepository, "list_for_company",
                         lambda self, cid, limit=0: LEADS)
     monkeypatch.setattr(WeeklyReview, "_approvals", staticmethod(lambda cid, dept: APPROVALS))
-    monkeypatch.setattr(WeeklyReview, "_decide", lambda self, *a: decide)
+    monkeypatch.setattr(WeeklyReview, "_decide",
+                        lambda self, *a, **k: told.update(asked=k, earlier=a[5]) or decide)
     monkeypatch.setattr(loop_mod.DepartmentLoop, "_director",
                         staticmethod(lambda dept, charter: {"name": "Dana", "role": "sales_director"}))
 
@@ -248,7 +276,7 @@ def wire(monkeypatch, decide, prospecting=None):
 
     monkeypatch.setattr(WeeklyReview, "_prospect", prospect)
     monkeypatch.setattr(WeeklyReview, "_report", staticmethod(
-        lambda *a: told.update(decision=a[5], prospecting=a[6])))
+        lambda *a, **k: told.update(decision=a[5], prospecting=a[6], reported=k)))
     return store, told, order
 
 
@@ -274,7 +302,8 @@ def test_a_week_that_needs_no_prospects_is_recorded_and_reported(monkeypatch):
 
 def test_empty_director_response_is_failure_not_a_completed_week(monkeypatch):
     out, store, told, order = run(monkeypatch, {})
-    assert out == "failed" and order == [] and told == {}
+    assert out == "failed" and order == []
+    assert "decision" not in told and "opened" not in told      # nothing reported or started
     assert store.recorded[0]["outcome"] == "failed"
     assert store.recorded[0]["payload"]["attempt"] == 1
 
@@ -285,7 +314,8 @@ def test_weekly_work_requires_its_durable_signal(monkeypatch):
     monkeypatch.setattr(store, "record", lambda row: None)
     outcome = WeeklyReview(loop_mod.DepartmentLoop()).run(
         {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {}, NOW, "a new week")
-    assert outcome == "not_recorded" and not order and not told
+    assert outcome == "not_recorded" and not order
+    assert "decision" not in told and "opened" not in told
 
 
 def test_weekly_retry_preserves_its_attempt_budget(monkeypatch):
@@ -462,3 +492,205 @@ def test_with_no_address_published_the_general_inbox_on_their_own_domain_is_used
     lead["email"] = None
     assert WeeklyReview._use_general_inbox(Repo(), "co", "p1", facts, {"company_addresses": [
         ["Acme", "press@some-agency.example", ""]]}) is False
+
+
+# ── the week's mission ──────────────────────────────────────────────────────
+
+def work(who, what, *, waits="nothing", day="2026-10-08", done="A page the founder can read.",
+         near="none", output=""):
+    return {"who": who, "this_week": "work", "what": what, "done_when": done,
+            "waits_on": waits, "nearest_standing_job": near, "its_output": output, "day": day}
+
+
+WEEK = {"read": "Nine accounts have no address.", "prospect": None,
+        "work": [work("sales_analyst", "Say what the nine accounts with no address have in common"),
+                 work("Jordan", "Name the buyer's title at each of the nine accounts"),
+                 {"who": "account_executive", "this_week": "nothing", "what": "", "done_when": ""}],
+        "mission": "By Sunday the founder knows which of the nine accounts are worth an address."}
+
+
+def test_the_director_is_asked_for_a_week_and_it_becomes_the_plan(monkeypatch):
+    """Sales had standing work and no week: the director was woken about one thing at a
+    time and nobody on the team had anything of their own to do between alarms."""
+    out, store, told, order = run(monkeypatch, WEEK)
+    assert out == "weekly"
+    # she is shown her team (not herself) and the days left, to plan from
+    assert [t["name"] for t in told["asked"]["team"]] == ["Jordan", "Sam", "Morgan"]
+    assert told["asked"]["team"][1]["owns"] == "You read the pipeline's numbers."
+    # each beside the standing work already theirs - with delivery off, the researcher's is
+    # this Monday's search and the lookup for what it chose
+    assert told["asked"]["team"][0]["standing_work_already_theirs"] == [
+        "finding_companies", "contact_lookup"]
+    assert dict(told["asked"]["standing"])["monday_count"].startswith("Sam's, without being asked")
+    assert told["asked"]["days"] == ["2026-10-07", "2026-10-08", "2026-10-09", "2026-10-10",
+                                     "2026-10-11"]
+    # the mission and its parts are on the record, and opened as this week's plan
+    row = store.recorded[0]
+    assert row["payload"]["mission"].startswith("By Sunday the founder knows")
+    assert [(w["who"], w["day"]) for w in row["payload"]["work"]] == [
+        ("Sam", "2026-10-08"), ("Jordan", "2026-10-08")]
+    assert told["opened"]["week"]["work"] == row["payload"]["work"]
+    assert ("sig-1", {"initiative_id": "plan-1"}) in store.amended
+    # and the founder is told
+    assert told["reported"]["week"]["mission"] == row["payload"]["mission"]
+    assert told["reported"]["opened"]["initiative_id"] == "plan-1"
+
+
+def test_the_pipeline_goes_with_every_part_of_the_week(monkeypatch):
+    """The week's work is to learn from the pipeline's rows, and not every role has a tool
+    that reads them."""
+    out, store, told, order = run(monkeypatch, WEEK)
+    on_file = told["opened"]["on_file"]
+    assert on_file.startswith("THE PIPELINE AS IT STANDS")
+    assert all(f"Co {lid}" in on_file for lid in ("a", "b", "c"))
+
+
+def test_a_second_look_in_the_same_week_does_not_take_a_second_mission(monkeypatch):
+    """Alex answers on Tuesday and the review runs again. Asked for the week a second time,
+    the director opens a second set of work for the same people."""
+    store, told, order = wire(monkeypatch, WEEK)
+    store.last = {"created_at": ago(1), "initiative_id": "plan-1", "outcome": "done",
+                  "payload": {"attempt": 1, "mission": "Reach ten.",
+                              "work": [{"who": "Sam", "what": "Count them"}]}}
+    WeeklyReview(loop_mod.DepartmentLoop()).run(
+        {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {}, NOW,
+        "Alex answered what they raised")
+    assert told["asked"]["team"] is None                 # not asked for the week again
+    assert "opened" not in told and "closed" not in told  # this week's plan is left alone
+    row = store.recorded[0]
+    assert row["payload"]["mission"] == "Reach ten."      # carried, so a third look sees it
+    assert ("sig-1", {"initiative_id": "plan-1"}) in store.amended
+    assert told["reported"]["week"] is None               # and not announced a second time
+
+
+def test_a_week_with_no_mission_yet_may_take_one_on_a_second_look(monkeypatch):
+    """Monday's look found nothing worth a day because nobody had said who buys. Alex
+    answers; the same week can still be given its work."""
+    store, told, order = wire(monkeypatch, WEEK)
+    store.last = {"created_at": ago(1), "outcome": "done", "payload": {"attempt": 1, "mission": ""}}
+    WeeklyReview(loop_mod.DepartmentLoop()).run(
+        {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {}, NOW,
+        "Alex answered what they raised")
+    assert told["asked"]["team"] and told["opened"]["week"]["work"]
+    assert "closed" not in told                           # nothing of an earlier week to close
+
+
+def test_last_weeks_plan_is_read_and_closed_when_a_new_week_opens(monkeypatch):
+    store, told, order = wire(monkeypatch, WEEK)
+    store.last = {"created_at": ago(7), "initiative_id": "plan-0", "outcome": "done",
+                  "payload": {"mission": "Reach ten."}}
+    WeeklyReview(loop_mod.DepartmentLoop()).run(
+        {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {}, NOW, "a new week")
+    assert told["closed"] == ["plan-0"]
+    # what it led to is what the director starts from, and what the founder reads first
+    assert told["earlier"][-1].startswith("Last week's mission: reach ten")
+    assert told["reported"]["before"][0].startswith("Last week's mission")
+
+
+def test_the_mission_survives_the_search_that_follows_it(monkeypatch):
+    """The row is rewritten when prospecting ends. Rewritten without the mission, next
+    Monday could not find last week's plan and a second look would take a second one."""
+    out, store, told, order = run(
+        monkeypatch, {**WEEK, "who_we_sell_to": KNOWN,
+                      "prospect": {"segment": "agencies", "how_many": 5}},
+        {"segment": "agencies", "listed": 3, "new": 2, "already_known": 1, "approached": [],
+         "found": [], "play": {"status": "done", "why": None}})
+    after_search = [f for _, f in store.amended if "payload" in f][0]
+    assert after_search["payload"]["mission"] == WEEK["mission"]
+    assert len(after_search["payload"]["work"]) == 2
+    assert order == [("prospect", 1)] and "opened" in told   # the plan was opened first
+
+
+def test_work_that_prepares_for_an_answer_waits_until_a_lead_has_answered():
+    """A discovery guide for a meeting nobody has booked is the pile a post for a channel
+    nobody connected is."""
+    from app.services.departments import mission, sales_week
+
+    team = mission.team_of(SALES_TEAM, "sales_director")
+    days = ["2026-10-08"]
+    raw = {"mission": "Ready for the first call.",
+           "work": [work("account_executive", "Write the questions for a first discovery call",
+                         waits="a_conversation"),
+                    work("sales_analyst", "Say why two leads were dropped")]}
+    nobody = {"at_stage": {"researched": 9, "contacted": 1, "replied": 0, "meeting": 0}}
+    quiet = sales_week.validated(raw, team, days, 5, nobody)
+    assert [w["who"] for w in quiet["work"]] == ["Sam"]
+    assert quiet["held"] == [{"who": "Morgan", "waits_on": "a lead who has answered",
+                              "what": "Write the questions for a first discovery call"}]
+    someone = {"at_stage": {"contacted": 3, "replied": 1}}
+    assert [w["who"] for w in sales_week.validated(raw, team, days, 5, someone)["work"]] == [
+        "Morgan", "Sam"]
+    # an answer that is not one of Sales' own is read as waiting - the safe reading
+    odd = {"mission": "x" * 20, "work": [work("sales_analyst", "Say why two leads were dropped",
+                                               waits="a_channel")]}
+    assert sales_week.validated(odd, team, days, 5, someone)["work"] == []
+
+
+def test_the_pipeline_on_file_says_why_a_lead_was_dropped_and_counts_what_did_not_fit():
+    from app.services.departments.sales_week import pipeline_on_file
+
+    dropped = lead("z", "disqualified", [("researched", 6), ("disqualified", 3)])
+    dropped["pipeline"][-1].update(by="sales_review", note="A band, not a software company.")
+    bare = lead("y", "researched", [("researched", 2)], email=None)
+    text = pipeline_on_file([dropped, bare], NOW)
+    assert "Co y - researched, quiet 2 day(s), no address on file" in text
+    assert "Co z - disqualified" in text and "last step by sales review: A band, not a software" in text
+    assert text.index("Co y") < text.index("Co z")              # the most recent first
+    short = pipeline_on_file([dropped, bare], NOW, budget=120)
+    assert "(1 more exist and did not fit)" in short
+    assert pipeline_on_file([], NOW) == ""
+
+
+def test_an_item_that_makes_what_a_standing_job_makes_anyway_is_not_handed_out():
+    """With the search already in `prospect`, the researcher was given "build a lead list of
+    3 new B2B SaaS companies" as his week - the same search twice. Asked only which job
+    "already does" an item, the director answered with the nearest one instead, and work
+    no job does - finding out why the lookup failed - was dropped as the lookup's."""
+    from app.services.departments import mission, sales_week
+
+    team = mission.team_of(SALES_TEAM, "sales_director")
+    raw = {"mission": "Know why nine accounts have no address.", "work": [
+        work("Jordan", "Build a lead list of 3 new B2B SaaS companies",
+             near="finding_companies", output="same_as_that_job"),
+        work("Jordan", "Find out why the lookup found no address at nine accounts",
+             near="contact_lookup", output="something_that_job_never_makes"),
+        work("Sam", "Say which stages the pipeline is at", near="monday_count"),     # no answer
+        work("Sam", "Count what moved since Friday", near="a_job_nobody_runs",
+             output="something_that_job_never_makes"),
+        work("Morgan", "Say which two accounts are worth a call first")]}
+    week = sales_week.validated(raw, team, ["2026-10-08"], 5,
+                                {"at_stage": {"replied": 1}})
+    assert [(w["who"], w["what"]) for w in week["work"]] == [
+        ("Jordan", "Find out why the lookup found no address at nine accounts"),
+        ("Morgan", "Say which two accounts are worth a call first")]
+    assert [(a["who"], a["by"]) for a in week["already"]] == [
+        ("Jordan", "finding companies"), ("Sam", "monday count"), ("Sam", "")]
+    text = "\n".join(mission.week_lines(week, {"initiative_id": "p", "why": ""}, "Dana"))
+    assert "*Not handed out* - it already runs without anyone asking:" in text
+    assert "- Jordan: Build a lead list of 3 new B2B SaaS companies _(done by: finding companies)_" in text
+
+
+def test_the_standing_work_is_what_this_workspace_actually_runs_and_whose_it_is():
+    from app.services.departments import mission, sales_week
+
+    team = mission.team_of(SALES_TEAM, "sales_director")
+    on = dict(sales_week.standing_work(True, 5, SALES, team))
+    off = dict(sales_week.standing_work(False, 5, SALES, team))
+    assert list(on) == list(off) == ["finding_companies", "contact_lookup", "first_emails",
+                                     "follow_ups", "replies", "meetings", "monday_count"]
+    assert on["finding_companies"].startswith("Jordan's, without being asked - the search you "
+                                              "ask for in `prospect`")
+    # the daily refill and the retried lookup run only with direct delivery on
+    assert "any other day the pipeline runs short" in on["finding_companies"]
+    assert "any other day" not in off["finding_companies"]
+    assert "looked up again on the day it was booked for" in on["contact_lookup"]
+    assert "chosen from that search" in off["contact_lookup"]
+    assert "waits for the founder's yes" in off["first_emails"]
+    assert on["meetings"].startswith("Morgan's") and on["follow_ups"].startswith("a lead quiet")
+    shown = {t["name"]: t.get("standing_work_already_theirs")
+             for t in sales_week.with_standing(team, SALES, True)}
+    assert shown == {"Jordan": ["finding_companies", "contact_lookup"],
+                     "Sam": ["monday_count"], "Morgan": ["meetings"]}
+    brief = sales_week.brief(4, sales_week.standing_work(True, 5, SALES, team))
+    assert "- finding_companies: Jordan's, without being asked" in brief
+    assert '"nearest_standing_job": "finding_companies|contact_lookup|' in sales_week.fields()

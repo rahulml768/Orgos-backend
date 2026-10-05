@@ -15,6 +15,10 @@ tick after the week opens (Monday morning, the company's own time):
     the director   chooses which of those are worth writing to now.
     the researcher finds who to write to at each.
     the writer     sends the first email under the workspace's Sales delivery policy.
+    the director   takes a mission for the week and gives each person on the team their
+                   part of it - the work nobody is doing because the standing work above
+                   runs without it (see mission.py and sales_week.py). Each part is a step
+                   of that week's plan, run on its day.
 
 One report goes to the founder, in the department's own standing thread.
 
@@ -360,8 +364,32 @@ class WeeklyReview:
         except Exception as e:
             log.warning(f"[{dept['name']}] weekly: earlier results unavailable: {e}")
             recent = []
+        # The week's mission is taken once. A second look in the same week - a retry, or
+        # Alex answering - carries the one already taken; asked again it would open a second
+        # set of work for the same people. And only an EARLIER week's plan is closed: the
+        # latest review is this week's own on a second look.
+        from app.repositories.agent_repository import AgentRepository
+        from app.services.departments import mission, sales_week
+        this_week = bool(last_at and last_at >= opens)
+        carried = ((last or {}).get("payload") or {}) if this_week else {}
+        taken = bool(carried.get("mission"))
+        max_items = int(caps.get("max_work_items_per_week") or 5)
+        team = [] if taken else mission.team_of(
+            AgentRepository().get_by_department(dept["id"]) or [], charter.director_role,
+            company_id)
+        # Read where the refill and the retries read it (prospect_discovery, resume_prospects),
+        # so the director is told what will actually run.
+        delivery_on = ((company.get("guardrails") or {}).get("sales_delivery") or {}).get(
+            "enabled") is True
+        standing = sales_week.standing_work(delivery_on, after_days, charter, team)
+        team = sales_week.with_standing(team, charter, delivery_on)
+        days = mission.week_days(now.astimezone(_zone(company.get("timezone"))).date())
+        before = [] if this_week else mission.close_last_week(company_id, last)
         log.info(f"[{dept['name']}] weekly review - {why}")
-        raw = self._decide(company, dept, charter, director, numbers, recent, limit_left, answer)
+        on_file = "" if taken else sales_week.pipeline_on_file(leads, now)
+        raw = self._decide(company, dept, charter, director, numbers, recent + before,
+                           limit_left, answer, team=None if taken else team, days=days,
+                           max_items=max_items, on_file=on_file, standing=standing)
         if not isinstance(raw, dict) or not raw:
             store.record({
                 "company_id": company_id, "department": dept["name"], "kind": WEEKLY_REVIEW,
@@ -371,14 +399,18 @@ class WeeklyReview:
                 "recheck_after": (now + RETRY_AFTER).isoformat()})
             return "failed"
         decision = validated_weekly(raw, limit_left)
+        week = ({"mission": carried["mission"], "work": carried.get("work") or [], "held": []}
+                if taken else sales_week.validated(raw, team, days, max_items, numbers, standing))
+        noted = {"numbers": numbers, "raw_decision": raw, "woke_because": why,
+                 "director": director.get("name"), "attempt": attempt,
+                 "mission": week["mission"], "work": week["work"]}
 
         # Recorded before any work starts: a run that is cut short must not be a run that
         # happens again on the next tick, finding another fifteen companies.
         row = store.record({
             "company_id": company_id, "department": dept["name"], "kind": WEEKLY_REVIEW,
             "subject_ids": [], "acted_on": [],
-            "payload": {"numbers": numbers, "raw_decision": raw, "woke_because": why,
-                        "director": director.get("name"), "attempt": attempt},
+            "payload": noted,
             "decision": "existing" if decision["prospect"] else "ignore",
             "outcome": None if decision["prospect"] else "done",
             "reason": decision["read"] or None,
@@ -397,6 +429,21 @@ class WeeklyReview:
             except Exception as e:
                 log.warning(f"[{dept['name']}] weekly: question for Alex not recorded: {e}")
 
+        # The mission becomes this week's plan: each part a step with its owner and its
+        # day, run by the plan runner. Opened before prospecting, which can take the whole
+        # tick - a week whose search ran long still has its plan.
+        opened = None
+        if taken:
+            store.amend(row["id"], company_id, {"initiative_id": (last or {}).get("initiative_id")})
+        elif week["work"]:
+            try:
+                opened = mission.open_week(company, dept, week, now, on_file=on_file)
+            except Exception as e:
+                log.error(f"[{dept['name']}] weekly: this week's plan was not opened: {e}")
+                opened = {"why": f"This week's plan could not be opened: {str(e)[:160]}"}
+            if opened.get("initiative_id"):
+                store.amend(row["id"], company_id, {"initiative_id": opened["initiative_id"]})
+
         prospecting = None
         if decision["prospect"] and row:
             try:
@@ -409,8 +456,7 @@ class WeeklyReview:
             play = prospecting.get("play") or {}
             store.amend(row["id"], company_id, {
                 "acted_on": prospecting.get("approached") or [],
-                "payload": {"numbers": numbers, "raw_decision": raw, "woke_because": why,
-                            "director": director.get("name"), "attempt": attempt,
+                "payload": {**noted,
                             "found": prospecting.get("found") or [],
                             "prospecting": {k: prospecting.get(k) for k in (
                                 "segment", "asked", "listed", "new", "already_known", "error")}},
@@ -418,7 +464,8 @@ class WeeklyReview:
                 "outcome_note": (play.get("why") or prospecting.get("error") or "")[:1000] or None})
 
         self._report(company, dept, charter, director, numbers, decision, prospecting,
-                     after_days, opens)
+                     after_days, opens, week=None if taken else week, opened=opened,
+                     before=before)
         return "weekly"
 
     # ── the pieces ───────────────────────────────────────────────────────────
@@ -439,7 +486,10 @@ class WeeklyReview:
 
     def _decide(self, company: dict, dept: dict, charter: Charter, director: dict,
                 numbers: dict, recent: list[str], limit_left: int,
-                answer: dict | None) -> dict:
+                answer: dict | None, *, team: list[dict] | None = None,
+                days: list[str] | None = None, max_items: int = 5,
+                on_file: str = "", standing: list[tuple[str, str]] | None = None) -> dict:
+        from app.services.departments import sales_week
         name = director.get("name") or "the director"
         role = (director.get("role") or charter.director_role).replace("_", " ")
         system = (
@@ -477,12 +527,20 @@ class WeeklyReview:
             "only by wanting our product), or \"nothing\" (nothing is written).\n"
             f"At most {max(limit_left, 0)} new companies may be found this week. Everything "
             "your team sends follows the workspace Sales delivery policy.\n"
-            'Return ONLY JSON: {"read": "...", "who_we_sell_to": {"on_file": "...", '
+            # The week's mission - asked only on the first look of a week (see run).
+            + (sales_week.brief(max_items, standing) if team is not None else "")
+            + 'Return ONLY JSON: {"read": "...", "who_we_sell_to": {"on_file": "...", '
             '"says": "what_they_are|only_that_they_want_what_we_sell|nothing"}, '
             '"prospect": {"segment": "...", "how_many": 10, "why": "..."}, '
-            '"question_for_alex": ""} - prospect is null when none are needed.'
+            + (sales_week.fields(standing) if team is not None else "")
+            + '"question_for_alex": ""} - prospect is null when none are needed.'
         )
         context = {"numbers": numbers, "what_your_earlier_moves_led_to": recent,
+                   # The rows themselves, not only their count: a week planned from "9
+                   # researched" cannot say anything about which nine or what they are.
+                   **({"your_team": team, "days_left_this_week": days,
+                       "your_pipeline": on_file}
+                      if team is not None else {}),
                    "what_the_company_says_about_itself": {
                        "description": str(company.get("description") or "")[:1500],
                        "industry": company.get("industry"),
@@ -818,7 +876,8 @@ class WeeklyReview:
     @staticmethod
     def _report(company: dict, dept: dict, charter: Charter, director: dict, numbers: dict,
                 decision: dict, prospecting: dict | None, after_days: float,
-                opens: datetime) -> None:
+                opens: datetime, *, week: dict | None = None, opened: dict | None = None,
+                before: list[str] | None = None) -> None:
         """One message, in the department's standing weekly thread."""
         from app.repositories.agent_repository import AgentRepository
         from app.services.social.digest_delivery import deliver, titled
@@ -830,8 +889,13 @@ class WeeklyReview:
                  (f"Counted by {analyst} from the pipeline" if analyst
                   else "Counted from the pipeline") + " - rows, not estimates:"]
         lines += [f"- {l}" for l in numbers_lines(numbers, after_days)]
+        if before:
+            lines += [""] + before
         if decision["read"]:
             lines += ["", f"*{who}'s read:* {decision['read']}"]
+        if week is not None:
+            from app.services.departments.mission import week_lines
+            lines += week_lines(week, opened, who)
 
         p = prospecting
         if p:
