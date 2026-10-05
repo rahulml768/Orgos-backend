@@ -14,7 +14,7 @@ tick after the week opens (Monday morning, the company's own time):
                    pipeline (build_lead_list drops the rest), up to a weekly limit.
     the director   chooses which of those are worth writing to now.
     the researcher finds who to write to at each.
-    the writer     drafts a first email to each one with an address - for approval.
+    the writer     sends the first email under the workspace's Sales delivery policy.
 
 One report goes to the founder, in the department's own standing thread.
 
@@ -33,6 +33,7 @@ from app.core.logger import get_logger
 from app.services.departments.charters import Charter
 from app.services.departments.watchers import lead_facts, quiet_leads
 from app.services.departments.outcomes import outreach_sent
+from app.services.outreach.sales_work import business_leads, internal_test, queue_priority, save_work, work_due
 
 log = get_logger(__name__)
 
@@ -116,6 +117,10 @@ def week_numbers(leads: list[dict], approvals: list[dict], now: datetime,
     """The pipeline's week, counted off the rows. Pure - no model, no estimate."""
     from app.repositories.lead_repository import STAGE_ORDER
 
+    test_ids = {str(l.get("id")) for l in leads if internal_test(l)}
+    leads = business_leads(leads)
+    approvals = [a for a in approvals or []
+                 if str((a.get("payload") or {}).get("lead_id") or "") not in test_ids]
     since = now - timedelta(days=days)
 
     def trail(lead):
@@ -233,7 +238,7 @@ def numbers_lines(n: dict, after_days: float) -> list[str]:
         f"Pipeline: {_n(n['open'], 'open lead')}" + (f" - {stages}" if stages else ""),
         f"This week: {w['new']} new, {w['moved_forward']} moved forward, {w['replied']} "
         f"replied, {_n(w['meetings'], 'meeting')} booked, {w['won']} won, {w['lost']} lost",
-        f"Emails this week: {e['sent']} sent after your yes, {e['turned_down']} turned down, "
+        f"Emails this week: {e['sent']} sent, {e['turned_down']} turned down, "
         f"{e['waiting']} waiting for you",
         f"Right now: {now['stalled']} quiet for {after_days:g}+ days"
         + (f" ({', '.join(x for x in now['stalled_names'] if x)})" if now["stalled_names"] else "")
@@ -498,7 +503,7 @@ class WeeklyReview:
 
     def _prospect(self, company: dict, dept: dict, charter: Charter, director: dict,
                   wanted: dict, caps: dict, now: datetime, *, existing: list | None = None) -> dict:
-        """Find them, choose among them, find who to write to, draft the first email."""
+        """Find accounts, let the director choose fit, research contacts, then hand off."""
         from app.agents.registry import agent_for
         from app.repositories.agent_repository import AgentRepository
         from app.repositories.lead_repository import LeadRepository
@@ -526,7 +531,7 @@ class WeeklyReview:
         else:
             new = existing
             result = {"success": True, "lead_count": 0, "already_known": len(new)}
-        out.update(listed=result.get("lead_count") or 0, new=len(new),
+        out.update(listed=result.get("lead_count") or 0, new=len(new) if existing is None else 0,
                    already_known=result.get("already_known") or 0,
                    error=None if result.get("success") else result.get("error"))
         if not new:
@@ -536,12 +541,18 @@ class WeeklyReview:
         chosen, left = self._choose(company, charter, director, facts,
                                     int(caps["max_leads_per_recovery"]))
         by_id = {f["id"]: f for f in facts}
-        out["left"] = [{"company": by_id[w["id"]]["company"], "why": w["why"]} for w in left]
+        rows_by_id = {str(l["id"]): l for l in new}
+        out["left"] = [{"id": w["id"], "company": by_id[w["id"]]["company"],
+                        "why": w["why"]} for w in left]
+        for wait in left:
+            save_work(repo, company_id, rows_by_id[wait["id"]], state="fit_deferred",
+                      owner=charter.director_role, reason=wait["why"], now=now)
         if not chosen:
             return {**out, "approached": [], "found": []}
 
         # Who to write to, per company - the tool, called, not asked for.
         general: list[str] = []
+        lookup_errors: dict[str, str] = {}
         for lead_id in chosen:
             try:
                 if by_id[lead_id]["email"]:
@@ -549,21 +560,42 @@ class WeeklyReview:
                 looked, _ = agent._find_contacts({"company": by_id[lead_id]["company"],
                                                   "limit": 1})
             except Exception as e:
+                lookup_errors[lead_id] = str(e)[:300]
                 log.warning(f"[{dept['name']}] weekly: contact lookup failed for "
                             f"{by_id[lead_id]['company']}: {e}")
                 continue
             if self._use_general_inbox(repo, company_id, lead_id, by_id[lead_id], looked):
                 general.append(by_id[lead_id]["company"])
         out["general_inbox"] = general
-        fresh = {str(l["id"]): lead_facts(l, now)
-                 for l in repo.list_for_company(company_id, limit=2000)
-                 if str(l["id"]) in set(chosen)}
-        found = [fresh.get(i) or by_id[i] for i in chosen]
+        fresh_rows = {str(l["id"]): l
+                      for l in repo.list_for_company(company_id, limit=2000)
+                      if str(l["id"]) in set(chosen)}
+        for lead_id in chosen:
+            row = fresh_rows.get(lead_id) or rows_by_id[lead_id]
+            has_address = bool(row.get("email")) and row.get("email_verified") is not False
+            save_work(repo, company_id, row,
+                      state="outreach_pending" if has_address else "contact_missing",
+                      owner=charter.outreach_role if has_address else charter.research_role,
+                      reason="First email is due" if has_address else
+                             (lookup_errors.get(lead_id) or
+                              "No usable public contact email found; retry contact research later."),
+                      now=now)
+        found = [lead_facts(fresh_rows.get(i) or rows_by_id[i], now) for i in chosen]
         play = self.loop._play(
             company, dept, charter, found, chosen,
             f"{director.get('name')}, your director, chose these new prospects to approach: "
             f"{wanted['why'] or 'the pipeline needs new companies to work'}",
             self.loop.FIRST_EMAIL, email="first email")
+        for row in repo.list_for_company(company_id, limit=2000):
+            if str(row["id"]) not in chosen:
+                continue
+            if row.get("status") == "contacted":
+                save_work(repo, company_id, row, state="contacted", owner=charter.outreach_role,
+                          reason="First email delivered; follow-up waits for reply or cooldown.", now=now)
+            elif row.get("email") and row.get("email_verified") is not False:
+                save_work(repo, company_id, row, state="outreach_blocked", owner=charter.outreach_role,
+                          reason=play.get("why") or "First-email delivery is not confirmed; review delivery evidence.",
+                          now=now)
         return {**out, "approached": chosen, "found": found, "play": play}
 
     def resume_prospects(self, company, dept, charter, guardrails, now):
@@ -584,13 +616,13 @@ class WeeklyReview:
         at = _when((last or {}).get("created_at"))
         if at and now - at < timedelta(days=1):
             return None
-        leads = [l for l in LeadRepository().list_for_company(company["id"], limit=2000)
+        leads = [l for l in business_leads(LeadRepository().list_for_company(company["id"], limit=2000))
                  if l.get("status") in ("researched", "qualified")
                  and not l.get("do_not_contact") and l.get("email_verified") is not False
-                 and "self-test:" not in str(l.get("source_detail") or "")]
+                 and work_due(l, now)]
         if not leads:
             return None
-        leads = sorted(leads, key=lambda l: str(l.get("last_touch_at") or l.get("created_at") or ""))[:3]
+        leads = sorted(leads, key=queue_priority)[:3]
         director = next((n for n in AgentRepository().get_by_department(dept["id"]) or []
                          if n.get("role") == charter.director_role), None)
         if not director:
@@ -670,11 +702,23 @@ class WeeklyReview:
             f"now, and why. At most {max_leads} may be approached. Judge only from what is "
             "written about each one and what the company says about itself; a company whose "
             "fit the facts do not show is a wait, and so is one that sells what we sell - "
-            "that is a competitor, not a customer.\n"
-            'Return ONLY JSON: {"leads": [{"id": "...", "action": "act|wait", "why": "..."}]}'
+            "that is a competitor, not a customer. Competitor requires evidence of the same "
+            "core product and buyer problem. Sharing the buyer segment, or selling CRM, "
+            "marketing or sales software, does not establish competition unless the "
+            "workspace actually sells a competing core product. Compare the workspace's "
+            "documented product, not the department name Sales. If fit or "
+            "product overlap is unknown, say which evidence is missing; do not label the "
+            "account a competitor from its industry alone. Selling to the same target "
+            "market is not product overlap. Recheck the facts independently of old work "
+            "decisions. First identify the workspace's core product from its description, "
+            "then compare each prospect's product before deciding.\n"
+            'Return ONLY JSON: {"workspace_core_product": "...", "leads": '
+            '[{"id": "...", "prospect_core_product": "...", "action": "act|wait", "why": "..."}]}'
         )
         context = {"companies_found": [{"id": f["id"], "company": f["company"],
-                                        "site": f["domain"], "why_it_fits": f["notes"]}
+                                        "site": f["domain"], "why_it_fits": f["notes"],
+                                        "previous_work": {k: v for k, v in (f.get("sales_work") or {}).items()
+                                                          if k != "reason"}}
                                        for f in facts],
                    "what_the_company_says_about_itself":
                        str(company.get("description") or "")[:1500]}

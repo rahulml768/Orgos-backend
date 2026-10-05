@@ -40,10 +40,15 @@ class SalesAutomationService(BaseRepository):
 
     def status(self, company_id: str) -> dict:
         config = self.find_one(company_id=company_id)
+        company = (self._db.table('companies').select('guardrails')
+                   .eq('id', company_id).limit(1).execute()).data or []
+        policy = ((company[0].get('guardrails') or {}).get('sales_delivery') or {}) if company else {}
         jobs = (self._db.table('sales_enrollments').select('*')
                 .eq('company_id', company_id).order('created_at', desc=True)
                 .limit(100).execute()).data or []
-        return {'config': config, 'enrollments': jobs,
+        return {'config': config, 'enrollments': jobs, 'direct_delivery': policy,
+                'inbound_enabled': bool((config or {}).get('enabled')),
+                'direct_enabled': policy.get('enabled') is True,
                 'sequence_owner': (config or {}).get('provider'),
                 'message': 'Enrolled means accepted into the campaign, not email delivered.'}
 
@@ -51,10 +56,24 @@ class SalesAutomationService(BaseRepository):
         if not isinstance(data.get('enabled'), bool):
             raise ValueError('enabled must be true or false')
         if not data['enabled']:
+            # Pause both entry points. Preserve the sender, caps and all other policies.
+            company = (self._db.table('companies').select('guardrails')
+                       .eq('id', company_id).limit(1).execute()).data or []
+            if not company:
+                raise RuntimeError('Cannot pause Sales: company policy could not be read')
+            guardrails = dict(company[0].get('guardrails') or {})
+            policy = {**(guardrails.get('sales_delivery') or {}), 'enabled': False}
+            guardrails['sales_delivery'] = policy
+            saved = (self._db.table('companies').update({'guardrails': guardrails})
+                     .eq('id', company_id).execute()).data or []
+            if not saved:
+                raise RuntimeError('Could not pause Sales direct delivery')
             rows = (self._db.table(self._table).update({'enabled': False})
                     .eq('company_id', company_id).execute()).data or []
             return {'enabled': False, 'config': rows[0] if rows else None,
-                    'message': 'New enrollments paused. Pause existing sequences in the email platform too.'}
+                    'direct_delivery': policy,
+                    'message': 'Sales direct delivery and Orgos campaign sending are paused. '
+                               'Pause external provider sequences in that email platform too.'}
         provider = str(data.get('provider') or '').strip().lower()
         campaign = str(data.get('campaign_id') or '').strip()
         if provider == 'gmail':

@@ -151,9 +151,14 @@ class SalesAnalyst(ContentBaseAgent):
             from app.repositories.conversation_repository import ConversationRepository
             from app.repositories.lead_repository import LeadRepository
 
-            leads = LeadRepository().list_for_company(self.company_id, limit=2000)
+            from app.services.outreach.sales_work import business_leads, internal_test
+            all_leads = LeadRepository().list_for_company(self.company_id, limit=2000)
+            test_ids = {str(l["id"]) for l in all_leads if internal_test(l)}
+            leads = business_leads(all_leads)
             waiting = ConversationRepository().awaiting_human(self.company_id, limit=200)
             to_answer = ConversationRepository().needing_reply(self.company_id, limit=200)
+            waiting = [row for row in waiting if str(row.get("lead_id")) not in test_ids]
+            to_answer = [row for row in to_answer if str(row.get("lead_id")) not in test_ids]
         except Exception as e:
             log.warning(f"pipeline unreadable: {e}")
             return self._err("pipeline_status",
@@ -272,7 +277,8 @@ class SalesAnalyst(ContentBaseAgent):
         try:
             from app.repositories.lead_repository import LeadRepository
 
-            leads = LeadRepository().list_for_company(self.company_id, limit=500)
+            from app.services.outreach.sales_work import business_leads, work_state
+            leads = business_leads(LeadRepository().list_for_company(self.company_id, limit=500))
         except Exception as e:
             log.warning(f"stored pipeline unreadable: {e}")
             return "", "pasted data"
@@ -283,7 +289,10 @@ class SalesAnalyst(ContentBaseAgent):
             lines.append(
                 f"{l.get('company_name') or l.get('target_domain') or 'unnamed'} | "
                 f"stage={l.get('status')} | score={l.get('score') if l.get('score') is not None else '-'} | "
-                f"last touch={(l.get('last_touch_at') or '-')[:10]}"
+                f"last touch={(l.get('last_touch_at') or '-')[:10]} | "
+                f"next action={work_state(l).get('state') or '-'} | "
+                f"owner={work_state(l).get('owner') or '-'} | "
+                f"reason={work_state(l).get('reason') or '-'}"
             )
         return "\n".join(lines), f"our own pipeline ({len(leads)} leads)"
 

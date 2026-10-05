@@ -295,14 +295,15 @@ class LeadReplies:
             fresh = self._reload(row)
             result = writer.draft(fresh)
             if result.get("failed"):
-                return "failed"              # draft_status stays null; retried next tick
+                return "failed"
             if result.get("draft_status") == "needs_you":
                 # Written, but what they asked is something only the founder knows. Kept as
                 # a draft for them to finish, not raised as an approval to reject.
                 self._take(row, f"Sales drafted a reply that needs you for: "
                                 f"{result.get('unknowns') or 'what they asked'}")
                 return "needs_founder"
-            self._take(row, f"Sales drafted the reply ({move['summary'][:120]})")
+            action = "sent" if result.get("draft_status") == "sent" else "drafted"
+            self._take(row, f"Sales {action} the reply ({move['summary'][:120]})")
             return "answered"
         self._take(row, f"Sales read it - nothing to reply ({move['stance']}: "
                         f"{move['summary'][:120]})", draft_status="skipped")

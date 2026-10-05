@@ -76,6 +76,17 @@ def test_disqualification_is_not_counted_as_moved_to_qualified():
                                                [score(verdict='disqualified')]) == (1, 0, 0)
 
 
+def test_qualification_keeps_the_directors_saved_work_handoff():
+    work = {'state': 'contact_missing', 'owner': 'sales_development_rep',
+            'next_review_at': '2026-10-06T05:00:00+00:00'}
+    with patch('app.repositories.lead_repository.LeadRepository') as repo:
+        repo.return_value.advance_stage.return_value = {'ok': True}
+        jordan([])._write_back_scores(
+            [{'id': 'one', 'company_name': 'Acme', 'qualification': {'sales_work': work}}],
+            [score(verdict='qualified')])
+        assert repo.return_value.update.call_args.args[2]['qualification']['sales_work'] == work
+
+
 @pytest.mark.parametrize('status,verified', [('valid', True), ('invalid', False),
                                           ('accept_all', None), ('unknown', None), ('', None)])
 def test_verification_keeps_unknown_separate_from_invalid(status, verified):

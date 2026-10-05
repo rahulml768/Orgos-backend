@@ -12,7 +12,7 @@ from app.services.workflow.approval_service import ApprovalService
 class Database:
     def __init__(self):
         self.rows = {"messages": [], "conversations": [], "sales_events": [],
-                     "sales_enrollments": [], "sales_automation": []}
+                     "sales_enrollments": [], "sales_automation": [], "companies": []}
         self.lock = Lock()
 
     def table(self, name):
@@ -246,6 +246,33 @@ def test_saved_prospects_resume_once_per_day_without_waiting_for_monday(monkeypa
     assert review.resume_prospects(company, dept, SALES, {}, now) == "prospects_done"
     assert review.resume_prospects(company, dept, SALES, {}, now + timedelta(minutes=30)) is None
     assert [r["id"] for r in state["worked"]] == ["candidate"] and state["outcome"] == "done"
+
+
+def test_pause_disables_both_sales_modes_preserving_other_guardrails():
+    from app.services.outreach.sales_automation_service import SalesAutomationService
+    service = SalesAutomationService.__new__(SalesAutomationService)
+    service._db, service._table = Database(), "sales_automation"
+    service._db.rows["companies"] = [{"id": "co", "guardrails": {
+        "monitoring_enabled": True, "sales_delivery": {
+            "enabled": True, "sender_email": "owner@example.com", "max_daily_emails": 10}}}]
+    service._db.rows["sales_automation"] = [{"company_id": "co", "enabled": True, "provider": "gmail"}]
+    service.find_one = lambda **kwargs: service._db.rows["sales_automation"][0]
+    assert service.status("co")["direct_enabled"] is True
+    result = service.configure("co", {"enabled": False})
+    status = service.status("co")
+    assert result["enabled"] is False
+    assert status["direct_enabled"] is False and status["inbound_enabled"] is False
+    assert status["direct_delivery"]["sender_email"] == "owner@example.com"
+    assert status["direct_delivery"]["max_daily_emails"] == 10
+    assert service._db.rows["companies"][0]["guardrails"]["monitoring_enabled"] is True
+
+
+def test_pause_fails_visibly_when_company_policy_cannot_be_read():
+    from app.services.outreach.sales_automation_service import SalesAutomationService
+    service = SalesAutomationService.__new__(SalesAutomationService)
+    service._db, service._table = Database(), "sales_automation"
+    with pytest.raises(RuntimeError, match="company policy could not be read"):
+        service.configure("missing", {"enabled": False})
 
 
 def test_internal_email_description_is_outside_the_product_claim_check(monkeypatch):

@@ -1,0 +1,78 @@
+"""The Sales work queue and business reports must agree about real lead work."""
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
+
+import pytest
+
+from app.services.outreach.sales_work import queue_priority, save_work, work_due, work_state
+from app.services.departments.watchers import quiet_leads
+from app.services.departments.weekly import week_numbers
+
+NOW = datetime(2026, 10, 5, 5, tzinfo=timezone.utc)
+
+
+def test_missing_contact_backoff_preserves_qualification_and_rotates_queue():
+    row = {"id": "a", "status": "researched", "qualification": {"budget": "unknown"}}
+    repo = Mock()
+    def update(lead_id, company_id, fields):
+        assert (lead_id, company_id) == ("a", "co")
+        row.update(fields)
+        return row
+    repo.update.side_effect = update
+    for attempt, days in enumerate([1, 2, 4, 7, 7], start=1):
+        work = save_work(repo, "co", row, state="contact_missing", owner="sales_development_rep",
+                         reason="No public email", now=NOW)
+        assert work["contact_attempts"] == attempt
+        assert work["next_review_at"] == (NOW + timedelta(days=days)).isoformat()
+        assert not work_due(row, NOW)
+        assert work_due(row, NOW + timedelta(days=days))
+    assert row["qualification"]["budget"] == "unknown" and row["status"] == "researched"
+    assert sorted([row, {"id": "untouched"}], key=queue_priority)[0]["id"] == "untouched"
+
+
+def test_failed_work_save_is_not_reported_as_success():
+    repo = Mock()
+    repo.update.return_value = None
+    with pytest.raises(RuntimeError, match="Could not save Sales work"):
+        save_work(repo, "co", {"id": "a"}, state="fit_deferred", owner="sales_director",
+                  reason="Competitor", now=NOW)
+
+
+def test_watcher_respects_director_defer_then_reopens_when_due():
+    lead = {"id": "a", "status": "researched", "captured_at": (NOW-timedelta(days=20)).isoformat(),
+            "qualification": {"sales_work": {"next_review_at": (NOW+timedelta(days=7)).isoformat()}}}
+    assert quiet_leads([lead], NOW, 5) == []
+    assert quiet_leads([lead], NOW+timedelta(days=7), 5)[0]["id"] == "a"
+    assert work_state({"qualification": "malformed"}) == {}
+
+
+def test_internal_delivery_proof_is_retained_but_not_counted_as_customer_sales():
+    test = {"id": "test", "source_detail": "sales-direct-self-test:run", "status": "replied",
+            "captured_at": NOW.isoformat(), "pipeline": [{"stage": "replied", "at": NOW.isoformat()}]}
+    business = {"id": "buyer", "status": "researched", "captured_at": NOW.isoformat()}
+    receipt = {"type": "outreach_email", "status": "executed", "created_at": NOW.isoformat(),
+               "payload": {"lead_id": "test"}, "execution_result": {"success": True, "status": "sent"}}
+    numbers = week_numbers([test, business], [receipt], NOW, 5)
+    assert numbers["this_week"]["new"] == 1 and numbers["this_week"]["replied"] == 0
+    assert numbers["forecast"]["contacted_ever"] == 0 and numbers["emails"]["sent"] == 0
+    assert test["status"] == "replied" and receipt["execution_result"]["status"] == "sent"
+
+
+def test_sam_excludes_test_leads_and_their_conversation_queues(monkeypatch):
+    from app.agents.sales.sales_analyst import SalesAnalyst
+    from app.repositories.lead_repository import LeadRepository
+    from app.repositories.conversation_repository import ConversationRepository
+    monkeypatch.setattr(LeadRepository, "__init__", lambda self: None)
+    monkeypatch.setattr(LeadRepository, "list_for_company", lambda *a, **k: [
+        {"id": "business", "status": "researched"},
+        {"id": "test", "source_detail": "sales-runtime-self-test:run", "status": "replied"}])
+    monkeypatch.setattr(ConversationRepository, "__init__", lambda self: None)
+    monkeypatch.setattr(ConversationRepository, "awaiting_human", lambda *a, **k: [{"lead_id": "test"}])
+    monkeypatch.setattr(ConversationRepository, "needing_reply", lambda *a, **k: [
+        {"lead_id": "business"}, {"lead_id": "test"}])
+    sam = SalesAnalyst.__new__(SalesAnalyst)
+    sam.company_id = "co"
+    sam._publish_table = Mock()
+    result, _ = sam._pipeline_status({})
+    assert result["total"] == 1 and result["reached"]["replied"] == 0
+    assert result["needs_a_reply"] == 1 and result["waiting_on_a_human"] == 0

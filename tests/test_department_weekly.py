@@ -386,6 +386,11 @@ def test_only_companies_the_director_chose_are_looked_up_and_written_to(monkeypa
     monkeypatch.setattr(lead_repository.LeadRepository, "__init__", lambda self: None)
     monkeypatch.setattr(lead_repository.LeadRepository, "list_for_company",
                         lambda self, cid, limit=0: list(pipeline))
+    def update_work(self, lead_id, company_id, fields):
+        row = next(l for l in pipeline if l["id"] == lead_id)
+        row.update(fields)
+        return row
+    monkeypatch.setattr(lead_repository.LeadRepository, "update", update_work)
     monkeypatch.setattr(WeeklyReview, "_choose", lambda self, company, charter, director, facts, n: (
         ["p1"], [{"id": "p2", "why": "fit not shown"}]))
     played = {}
@@ -402,7 +407,9 @@ def test_only_companies_the_director_chose_are_looked_up_and_written_to(monkeypa
     assert calls["list"] == {"segment": "B2B agencies", "count": 10}
     assert calls["contacts"] == ["Acme"]                  # nobody looked up for the one left
     assert out["new"] == 2 and out["already_known"] == 1 and out["approached"] == ["p1"]
-    assert out["left"] == [{"company": "Beta", "why": "fit not shown"}]
+    assert out["left"] == [{"id": "p2", "company": "Beta", "why": "fit not shown"}]
+    assert pipeline[2]["qualification"]["sales_work"]["owner"] == "sales_director"
+    assert pipeline[2]["qualification"]["sales_work"]["reason"] == "fit not shown"
     assert played["chosen"] == ["p1"] and played["email"] == "first email"
     assert played["ask"] == loop_mod.DepartmentLoop.FIRST_EMAIL
     assert played["found"][0]["email"] == "jo@acme.example"      # read again after the lookup

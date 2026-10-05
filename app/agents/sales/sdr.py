@@ -1019,6 +1019,9 @@ class SalesDevelopmentRep(ContentBaseAgent):
                                         "total", "floor", "band", "evidenced", "unknown",
                                         "verdict", "reach", "warm_path", "next_action",
                                         "notes")}}
+            previous = lead.get("qualification")
+            if isinstance(previous, dict) and isinstance(previous.get("sales_work"), dict):
+                patch["qualification"]["sales_work"] = previous["sales_work"]
             if not repo.update(lead["id"], self.company_id, patch):
                 continue
             saved += 1

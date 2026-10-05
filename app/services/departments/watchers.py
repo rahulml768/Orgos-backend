@@ -7,6 +7,7 @@ means nobody is woken.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from app.services.outreach.sales_work import internal_test, work_due, work_state
 
 #: Statuses that mean the road has ended. Everything else is a lead somebody owes a move.
 _CLOSED = frozenset({"won", "converted", "lost", "disqualified"})
@@ -44,7 +45,8 @@ def quiet_leads(rows: list[dict], now: datetime, after_days: float) -> list[dict
     """
     out = []
     for lead in rows or []:
-        if (lead.get("status") or "new") in _CLOSED or lead.get("do_not_contact"):
+        if ((lead.get("status") or "new") in _CLOSED or lead.get("do_not_contact")
+                or internal_test(lead) or not work_due(lead, now)):
             continue
         last = last_activity(lead)
         if not last:
@@ -74,6 +76,7 @@ def lead_facts(lead: dict, now: datetime) -> dict:
         "source": lead.get("source") or "",
         "last_stage_by": (trail[-1].get("by") if trail and isinstance(trail[-1], dict) else ""),
         "notes": (lead.get("notes") or lead.get("message") or "")[:240],
+        "sales_work": work_state(lead),
     }
 
 
