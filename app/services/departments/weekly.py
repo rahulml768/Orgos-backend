@@ -608,6 +608,10 @@ class WeeklyReview:
                                     {"segment": "saved target buyers", "how_many": len(leads),
                                      "why": "These researched companies have not received their first email."},
                                     {"max_leads_per_recovery": 3}, now, existing=leads)
+            store.amend(signal["id"], company["id"], {
+                "acted_on": result.get("approached") or [],
+                "payload": {"attempt": 1, "found": result.get("found") or [],
+                            "left": result.get("left") or []}})
             status = (result.get("play") or {}).get("status") or ("failed" if result.get("error") else "done")
             store.set_outcome(signal["id"], company["id"], status,
                               json.dumps(result, default=str)[:1000])
@@ -636,6 +640,12 @@ class WeeklyReview:
         for row in (looked or {}).get("company_addresses") or []:
             address = str(row[1] if isinstance(row, (list, tuple)) and len(row) > 1 else "").strip()
             source = str(row[2] if isinstance(row, (list, tuple)) and len(row) > 2 else "")
+            # A published privacy, security or jobs inbox is not a sales contact.
+            import re
+            local_parts = set(re.split(r"[._+\-]", address.split("@")[0].lower()))
+            if local_parts & {"privacy", "legal", "dpo", "abuse", "security", "press", "media",
+                              "careers", "jobs", "billing", "support", "help", "noreply", "unsubscribe"}:
+                continue
             # Their own domain only: a page can print a partner's or an agency's address.
             if usable_email(address) and _domain_of(address) == _domain_of(facts["domain"]):
                 note = (f"Address is the company's general inbox, printed on their own site"

@@ -236,10 +236,11 @@ def test_saved_prospects_resume_once_per_day_without_waiting_for_monday(monkeypa
             state["last"] = {"id": "signal", "created_at": now.isoformat(), **row}
             return state["last"]
         def set_outcome(self, *a): state["outcome"] = a[2]
+        def amend(self, sid, cid, fields): state["last"].update(fields)
     monkeypatch.setattr("app.repositories.department_signal_repository.DepartmentSignalRepository", Store)
     def approach(self, *a, **k):
         state["worked"].extend(k["existing"])
-        return {"play": {"status": "done"}}
+        return {"approached": ["candidate"], "play": {"status": "done"}}
     monkeypatch.setattr(WeeklyReview, "_prospect", approach)
     review = WeeklyReview(None)
     assert review.resume_prospects(company, dept, SALES, {}, now) == "prospects_done"
@@ -258,3 +259,19 @@ def test_internal_email_description_is_outside_the_product_claim_check(monkeypat
         choices=[SimpleNamespace(message=SimpleNamespace(content=text))]))
     assert casey._unsupported_product_claims("Test", "This is an internal email delivery test.") == []
     assert casey._claim_check_failed is False
+
+
+def test_public_general_inbox_must_be_a_business_contact():
+    from app.services.departments.weekly import WeeklyReview
+    lead = {"id": "buyer", "email": None}
+    class Leads:
+        def list_for_company(self, *a, **k): return [lead]
+        def update(self, lid, cid, fields):
+            lead.update(fields)
+            return lead
+    source = "https://buyer.example/contact"
+    looked = {"company_addresses": [["", "privacy@buyer.example", source],
+                                     ["", "support@buyer.example", source],
+                                     ["", "sales@buyer.example", source]]}
+    assert WeeklyReview._use_general_inbox(Leads(), "co", "buyer", {"domain": "buyer.example"}, looked)
+    assert lead["email"] == "sales@buyer.example"

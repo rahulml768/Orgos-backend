@@ -54,4 +54,11 @@ the test importer; both were corrected before the passing run.
 Regression coverage includes concurrent delivery claims, mailbox failure, recipient
 suppression, daily limits, reply deduplication, tracking failure, unknown prices, daily
 prospect resumption and the existing Alex, Sales, department, model recovery and scheduling
-tests: 460 passed. No schema migration is required.
+tests: 461 passed. No schema migration is required.
+
+Both Railway production deployments of `8adf60e` succeeded; `/health` and
+`/health/renderer` returned 200 with the new version. The deployed heartbeat independently
+created `SALES_PROSPECT_BACKLOG` at 05:32:58 UTC, before the local verification tick.
+Dana selected Freshworks and left HubSpot as a competitor. Jordan found no usable public
+Freshworks email, so the first-contact play was correctly blocked without sending. This
+proves the autonomous pass runs; it does not establish delivery to a real customer.
