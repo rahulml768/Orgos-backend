@@ -42,7 +42,9 @@ class ConversationRepository(BaseRepository):
         super().__init__("conversations")
 
     def for_lead(self, company_id: str, lead_id: str, *,
-                 create: bool = True, assigned_agent: str | None = None) -> dict | None:
+                 create: bool = True, assigned_agent: str | None = None,
+                 initial_status: str = AWAITING_REPLY,
+                 needs_human_reason: str | None = None) -> dict | None:
         """The lead's thread, opened on first use.
 
         A lead worked twice - Q1 outbound, Q3 re-engagement - is still one thread to the
@@ -57,7 +59,9 @@ class ConversationRepository(BaseRepository):
             if not create:
                 return None
             record = {"company_id": company_id, "lead_id": lead_id,
-                      "status": AWAITING_REPLY}
+                      "status": initial_status}
+            if needs_human_reason:
+                record["needs_human_reason"] = needs_human_reason[:200]
             if assigned_agent:
                 record["assigned_agent"] = assigned_agent
             res = self._db.table(self._table).insert(record).execute()
@@ -124,7 +128,7 @@ class MessageRepository(BaseRepository):
                body: str, subject: str | None = None,
                conversation_id: str | None = None, campaign_id: str | None = None,
                provider: str | None = None, provider_message_id: str | None = None,
-               channel: str = "email") -> dict | None:
+               channel: str = "email", sent: bool = True) -> dict | None:
         """Store one message. Returns None if it could not be stored - never silently.
 
         A provider redelivers, a retry runs, an import is re-run. The unique index on
@@ -140,7 +144,7 @@ class MessageRepository(BaseRepository):
             "provider": provider, "provider_message_id": provider_message_id,
             "subject": (subject or "").strip() or None,
             "body": (body or "").strip() or None,
-            "sent_at": at if direction == OUTBOUND else None,
+            "sent_at": at if direction == OUTBOUND and sent else None,
             "received_at": at if direction == INBOUND else None,
         }.items() if v is not None}
         try:
@@ -170,6 +174,8 @@ class MessageRepository(BaseRepository):
         lines = []
         for m in messages:
             who = us if m.get("direction") == OUTBOUND else them
+            if m.get("direction") == OUTBOUND and not m.get("sent_at"):
+                who += " (draft; not sent)"
             when = (m.get("sent_at") or m.get("received_at") or "")[:16]
             subject = f" — {m['subject']}" if m.get("subject") else ""
             lines.append(f"[{when}] {who}{subject}\n{(m.get('body') or '').strip()}")

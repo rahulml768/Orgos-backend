@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from app.core.logger import get_logger
 from app.services.departments.charters import Charter, charter_for
 from app.services.departments.watchers import STALE_PIPELINE, stale_pipeline
+from app.services.departments.outcomes import follow_up_state
 
 log = get_logger(__name__)
 
@@ -191,8 +192,6 @@ def validated_decision(raw: dict, found: list[dict], initiatives: dict[str, dict
     return out
 
 
-_FOLLOW_UP_STATE = {"approved": "approved", "executed": "approved", "sent": "approved",
-                    "rejected": "rejected", "pending": "waiting for approval"}
 _CLOSED = ("won", "converted", "lost", "disqualified")
 
 
@@ -221,7 +220,7 @@ def results_of(row: dict, leads_now: dict[str, dict], approvals: list[dict]) -> 
         before = then.get(lead_id, {})
         now = leads_now.get(lead_id)
         a = latest.get(lead_id)
-        follow_up = _FOLLOW_UP_STATE.get(str((a or {}).get("status") or ""), "never queued")
+        follow_up = follow_up_state(a or {})
         stage_then = before.get("status") or "new"
         stage_now = (now or {}).get("status") or ("gone" if now is None else "new")
         counts["acted_on"] += 1
@@ -265,7 +264,7 @@ def measure(company_id: str, rows: list[dict]) -> list[dict]:
 def results_line(result: dict) -> str:
     """One line a person can read: what a department did and what came of it."""
     c = result["counts"]
-    said = [f"{c[k]} {k}" for k in ("approved", "rejected", "waiting for approval",
+    said = [f"{c[k]} {k}" for k in ("sent", "approved", "send failed", "expired", "rejected", "waiting for approval",
                                      "never queued") if c.get(k)]
     moved = [f"{c[k]} {k}" for k in ("moved forward", "replied", "closed") if c.get(k)]
     many = "s" if c["acted_on"] != 1 else ""
@@ -302,8 +301,10 @@ def last_follow_ups(company_id: str, lead_ids: list[str]) -> dict[str, dict]:
     for r in rows:
         lead_id = str((r.get("payload") or {}).get("lead_id") or "")
         if lead_id in wanted:
-            out[lead_id] = {"status": "turned down by the founder" if r.get("status") == "rejected"
-                            else "approved and sent",
+            state = follow_up_state(r)
+            out[lead_id] = {"status": {"rejected": "turned down by the founder",
+                                      "sent": "approved and sent",
+                                      "approved": "approved; delivery not confirmed"}.get(state, state),
                             "on": str(r.get("reviewed_at") or r.get("created_at") or "")[:10],
                             "founder_said": (r.get("feedback") or "")[:300],
                             "subject": (r.get("payload") or {}).get("subject")}
@@ -387,7 +388,8 @@ class DepartmentLoop:
         out: dict[str, int] = {}
         for dept in DepartmentRepository().get_by_company(company_id) or []:
             charter = charter_for(dept.get("name"))
-            if not charter or dept.get("is_temporary"):
+            if (not charter or dept.get("is_temporary")
+                    or dept.get("status", "active") != "active"):
                 continue
             try:
                 company = company or CompanyRepository().get_by_id(company_id)
@@ -399,6 +401,10 @@ class DepartmentLoop:
                 log.error("department loop is OFF: migrations/124_department_signals.sql "
                           "has not been run")
                 return {"no_memory": 1}
+            except Exception as e:
+                # A failed review must not prevent the closer preparing today's calls.
+                log.warning(f"[{dept.get('name')}] department review failed: {e}")
+                result = "failed"
             out[result] = out.get(result, 0) + 1
             # Meetings the department has booked: prepared before, followed through after.
             try:

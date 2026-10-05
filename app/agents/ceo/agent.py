@@ -651,6 +651,7 @@ def _llm_call(
     """
     import time as _time
     _t0 = _time.perf_counter()
+    allow_empty_retry = kwargs.pop("_allow_empty_retry", True)
     # Cerebras-only knob. Stripped everywhere else rather than guarded at each call
     # site, so a caller can request it once and every fallback path stays valid -
     # Groq and Gemini reject an unknown field outright.
@@ -774,6 +775,21 @@ def _llm_call(
     except Exception:
         pass
 
+    if not kwargs.get("stream"):
+        choices = getattr(resp, "choices", None) or []
+        message = getattr(choices[0], "message", None) if choices else None
+        if not (str(getattr(message, "content", None) or "").strip()
+                or getattr(message, "tool_calls", None)):
+            if allow_empty_retry:
+                # A successful HTTP response can still exhaust its budget on reasoning.
+                # Retry once with room for an answer; tools have not executed yet.
+                retry_kwargs = dict(kwargs)
+                retry_kwargs["max_tokens"] = min(32768, max(4096, (kwargs.get("max_tokens") or 0) * 2))
+                retry_kwargs["reasoning_effort"] = "low"
+                log.warning("model returned no text or tools; retrying once with a larger answer budget")
+                return _llm_call(use_primary, model_override, provider_override=provider_override,
+                                 grok_fast=grok_fast, _allow_empty_retry=False, **retry_kwargs)
+            raise RuntimeError("Model response unavailable: no text or tool calls after retry")
     return resp
 
 

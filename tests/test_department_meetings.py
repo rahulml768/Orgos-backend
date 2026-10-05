@@ -142,7 +142,7 @@ def test_the_work_is_recorded_before_it_runs_and_once_per_tick(monkeypatch):
     class Store:
         recorded, outcomes = [], []
 
-        def subjects(self, cid, dept, kind):
+        def subjects(self, cid, dept, kind, **kwargs):
             return set()
 
         def record(self, row):
@@ -184,6 +184,81 @@ def test_call_prep_and_proposal_drafts_are_not_measured_as_emails(monkeypatch):
     rows = [{"id": "s1", "kind": MEETING_PREP, "acted_on": ["L1"]},
             {"id": "s2", "kind": PROPOSAL_DRAFT, "acted_on": ["L1"]}]
     assert loop_mod.measure("co", rows) == []
+
+
+def test_failed_meeting_work_is_retried_and_success_is_not(monkeypatch):
+    from app.repositories import department_signal_repository
+    from app.repositories.department_signal_repository import handled_subjects
+    import app.db.client as client
+
+    class Store:
+        def __init__(self):
+            self.rows = []
+
+        def subjects(self, cid, dept, kind, *, now):
+            return handled_subjects([r for r in self.rows if r["kind"] == kind], now)
+
+        def record(self, row):
+            saved = {**row, "id": str(len(self.rows)), "created_at": clock[0].isoformat()}
+            self.rows.append(saved)
+            return saved
+
+        def set_outcome(self, sid, cid, outcome):
+            self.rows[int(sid)]["outcome"] = outcome
+
+    class Query:
+        def __getattr__(self, name):
+            return lambda *a, **k: self
+
+        def execute(self):
+            return type("R", (), {"data": [meeting("soon", 20)]})()
+
+    clock, calls = [NOW], []
+    store = Store()
+    monkeypatch.setattr(department_signal_repository, "DepartmentSignalRepository", lambda: store)
+    monkeypatch.setattr(client, "supabase", type("S", (), {"table": lambda self, t: Query()})())
+    monkeypatch.setattr(MeetingWork, "_lead", staticmethod(lambda *args: LEAD))
+
+    def prepare(*args):
+        calls.append(1)
+        return "failed" if len(calls) == 1 else "prepared"
+
+    monkeypatch.setattr(MeetingWork, "_prepare", prepare)
+    work = MeetingWork(loop_mod.DepartmentLoop())
+    assert work.run(COMPANY, DEPT, SALES, clock[0]) == {"failed": 1}
+    assert work.run(COMPANY, DEPT, SALES, clock[0]) == {}
+    clock[0] += timedelta(minutes=31)
+    assert work.run(COMPANY, DEPT, SALES, clock[0]) == {"prepared": 1}
+    clock[0] += timedelta(minutes=31)
+    assert work.run(COMPANY, DEPT, SALES, clock[0]) == {}
+    assert len(calls) == 2
+
+
+def test_meeting_work_never_runs_without_a_durable_record(monkeypatch):
+    from app.repositories import department_signal_repository
+    import app.db.client as client
+
+    class Store:
+        def subjects(self, *args, **kwargs):
+            return set()
+
+        def record(self, row):
+            return None
+
+    class Query:
+        def __getattr__(self, name):
+            return lambda *a, **k: self
+
+        def execute(self):
+            return type("R", (), {"data": [meeting("soon", 20)]})()
+
+    monkeypatch.setattr(department_signal_repository, "DepartmentSignalRepository", Store)
+    monkeypatch.setattr(client, "supabase", type("S", (), {"table": lambda self, t: Query()})())
+    monkeypatch.setattr(MeetingWork, "_lead", staticmethod(lambda *args: LEAD))
+    called = []
+    monkeypatch.setattr(MeetingWork, "_prepare", lambda *args: called.append(1))
+    assert MeetingWork(loop_mod.DepartmentLoop()).run(COMPANY, DEPT, SALES, NOW) == {"not_recorded": 1}
+    assert called == []
 
 
 # ── one tool call returns its own piece ──────────────────────────────────────

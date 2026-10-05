@@ -6,6 +6,8 @@ There is no timeout - a user can return hours later and the run resumes from
 the same gate. On rejection the workflow service builds a revised plan.
 """
 
+from datetime import datetime, timezone
+
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.department_authority_repository import DepartmentAuthorityRepository
 from app.repositories.company_repository import CompanyRepository
@@ -871,7 +873,7 @@ class ApprovalService:
             if type_ == "email_campaign":
                 return self._execute_email_campaign(payload)
             if type_ == "outreach_email":
-                return self._execute_outreach_email(payload)
+                return self._execute_outreach_email({**payload, "approval_id": approval.get("id")})
             if type_ == "inbound_reply":
                 return self._execute_inbound_reply(payload)
             if type_ == "chase_ack":
@@ -1854,6 +1856,27 @@ class ApprovalService:
                 "url_path": f"/blog/{slug}",
                 "message": f"Live at /blog/{slug}."}
 
+    @staticmethod
+    def _outreach_lead(company_id: str, lead_id: str | None, to: str) -> tuple[dict | None, str | None]:
+        """Re-read suppression at execution, including approvals drafted before an opt-out."""
+        from app.repositories.lead_repository import LeadRepository
+
+        try:
+            query = LeadRepository()._db.table("leads").select("*").eq("company_id", company_id)
+            query = query.eq("id", lead_id) if lead_id else query.ilike("email", to)
+            rows = query.limit(1).execute().data or []
+        except Exception:
+            return None, "Lead status could not be checked; nothing was sent."
+        lead = rows[0] if rows else None
+        if lead_id and not lead:
+            return None, "The lead is unavailable in this workspace; nothing was sent."
+        if lead and str(lead.get("email") or "").strip().lower() != to.lower():
+            return lead, "The recipient no longer matches the lead; prepare a new approval."
+        if lead and (lead.get("do_not_contact") or lead.get("email_verified") is False
+                     or lead.get("status") in ("won", "converted", "lost", "disqualified")):
+            return lead, "This lead is suppressed, closed or undeliverable; nothing was sent."
+        return lead, None
+
     def _execute_outreach_sequence(self, payload: dict) -> dict:
         """Hand an approved person to the cold-email platform's campaign.
 
@@ -1868,6 +1891,10 @@ class ApprovalService:
         if not company_id or not provider or not to or not campaign_id:
             return {"status": "error",
                     "message": "provider, recipient and campaign id are all required"}
+
+        lead, refusal = self._outreach_lead(company_id, payload.get("lead_id"), to)
+        if refusal:
+            return {"status": "not_added", "message": refusal}
 
         try:
             from app.services.outreach.outreach_send_service import OutreachSendService
@@ -1887,13 +1914,7 @@ class ApprovalService:
                     "error": result.get("error"),
                     "message": f"Approved, but the push failed: {result.get('error')}"}
 
-        lead_id = payload.get("lead_id")
-        if lead_id:
-            try:
-                from app.repositories.lead_repository import LeadRepository
-                LeadRepository().update(lead_id, company_id, {"status": "contacted"})
-            except Exception as e:
-                log.warning(f"[outreach] lead status not updated: {e}")
+        # Enrollment is not delivery. The provider's SENT event moves the pipeline.
         return {"status": "added_to_campaign", "to": to, "provider": provider,
                 "campaign_id": campaign_id, "message": result.get("message")}
 
@@ -1912,6 +1933,10 @@ class ApprovalService:
         if not company_id or not to or not subject or not body:
             return {"status": "error", "message": "recipient, subject and body are all required"}
 
+        lead, refusal = self._outreach_lead(company_id, payload.get("lead_id"), to)
+        if refusal:
+            return {"status": "not_sent", "message": refusal}
+
         provider = (payload.get("provider") or "gmail").strip().lower()
         try:
             from app.services.integrations.integration_action_service import IntegrationActionService
@@ -1929,17 +1954,41 @@ class ApprovalService:
                     "error": result.get("error"),
                     "message": f"Approved, but the send failed: {result.get('error')}"}
 
-        # Mark the lead as contacted so nobody emails them twice from a different screen.
-        lead_id = payload.get("lead_id")
-        if lead_id:
+        warnings = []
+        if lead:
             try:
+                from app.repositories.conversation_repository import (
+                    ConversationRepository, MessageRepository, OUTBOUND)
                 from app.repositories.lead_repository import LeadRepository
-                LeadRepository().update(lead_id, company_id, {"status": "contacted"})
+                conversations = ConversationRepository()
+                convo = conversations.for_lead(company_id, lead["id"], assigned_agent="outreach_specialist")
+                message = MessageRepository().record(
+                    company_id, lead_id=lead["id"], direction=OUTBOUND, subject=subject, body=body,
+                    conversation_id=(convo or {}).get("id"), provider=provider,
+                    provider_message_id=(f"approval:{payload['approval_id']}"
+                                         if payload.get("approval_id") else None))
+                if not message:
+                    warnings.append("Delivery succeeded, but its message record could not be confirmed.")
+                if convo and not conversations.touch(convo["id"], company_id, direction=OUTBOUND):
+                    warnings.append("Delivery succeeded, but the conversation could not be updated.")
+                repo = LeadRepository()
+                if not repo.update(lead["id"], company_id, {
+                        "last_touch_at": datetime.now(timezone.utc).isoformat()}):
+                    warnings.append("Delivery succeeded, but the lead's last touch could not be saved.")
+                # A follow-up to a meeting/proposal must not move it back to contacted.
+                from app.repositories.lead_repository import STAGE_ORDER
+                if STAGE_ORDER.get(lead.get("status") or "new", 0) < STAGE_ORDER["contacted"]:
+                    moved = repo.advance_stage(lead["id"], company_id, "contacted",
+                                               by="outreach_specialist", note=subject[:120],
+                                               delivery_message_id=(message or {}).get("id"))
+                    if not moved.get("ok"):
+                        warnings.append("Delivery succeeded; pipeline unchanged: " + str(moved.get("reason")))
             except Exception as e:
-                log.warning(f"[outreach] lead status not updated: {e}")
+                log.warning(f"[outreach] delivery not fully recorded: {e}")
+                warnings.append("Delivery succeeded, but tracking failed; check Sent mail before retrying.")
         log.info(f"[outreach] sent to {to} via {provider}")
         return {"status": "sent", "to": to, "provider": provider,
-                "message": f"Sent to {to}."}
+                "message": f"Sent to {to}.", "tracking_warnings": warnings}
 
     def _execute_scheduling_offer(self, payload: dict) -> dict:
         """Release an offer the founder held back, and only then call it offered.

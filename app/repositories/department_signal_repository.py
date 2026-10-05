@@ -13,6 +13,22 @@ class SignalStoreMissing(RuntimeError):
     """Migration 124 has not been run. Callers must not wake anyone without a memory."""
 
 
+def handled_subjects(rows: list[dict], now: datetime) -> set[str]:
+    """Completed work stays done; fresh attempts hold a lease, failed/stale ones retry."""
+    handled = set()
+    for row in rows:
+        try:
+            at = datetime.fromisoformat(str(row.get("created_at") or "").replace("Z", "+00:00"))
+            if not at.tzinfo:
+                at = at.replace(tzinfo=timezone.utc)
+        except ValueError:
+            at = None
+        if (row.get("outcome") in ("prepared", "proposed", "asked", "done")
+                or (at and now - at < timedelta(minutes=30))):
+            handled.update(str(i) for i in row.get("subject_ids") or [])
+    return handled
+
+
 class DepartmentSignalRepository(BaseRepository):
 
     def __init__(self):
@@ -26,10 +42,13 @@ class DepartmentSignalRepository(BaseRepository):
                 raise SignalStoreMissing("run migrations/124_department_signals.sql") from e
             raise
 
-    def latest(self, company_id: str, department: str, kind: str) -> dict | None:
-        rows = self._run(self._db.table(self._table).select("*")
-                         .eq("company_id", company_id).eq("department", department)
-                         .eq("kind", kind).order("created_at", desc=True).limit(1))
+    def latest(self, company_id: str, department: str, kind: str, *,
+               exclude_escalations: bool = False) -> dict | None:
+        query = (self._db.table(self._table).select("*")
+                 .eq("company_id", company_id).eq("department", department).eq("kind", kind))
+        if exclude_escalations:
+            query = query.neq("decision", "escalate")
+        rows = self._run(query.order("created_at", desc=True).limit(1))
         return rows[0] if rows else None
 
     def count_since(self, company_id: str, department: str, since: datetime,
@@ -54,14 +73,15 @@ class DepartmentSignalRepository(BaseRepository):
         except Exception as e:
             log.warning(f"signal outcome not saved for {signal_id}: {e}")
 
-    def subjects(self, company_id: str, department: str, kind: str, days: int = 90) -> set[str]:
+    def subjects(self, company_id: str, department: str, kind: str, days: int = 90,
+                 *, now: datetime | None = None) -> set[str]:
         """Everything this department has already handled of one kind - the memory that
         makes a watcher's finding a thing done once."""
-        rows = self._run(self._db.table(self._table).select("subject_ids")
+        rows = self._run(self._db.table(self._table).select("subject_ids,outcome,created_at")
                          .eq("company_id", company_id).eq("department", department)
                          .eq("kind", kind).gte("created_at", self.since(days).isoformat())
-                         .limit(500))
-        return {str(i) for r in rows for i in (r.get("subject_ids") or [])}
+                         .order("created_at", desc=True).limit(500))
+        return handled_subjects(rows, now or datetime.now(timezone.utc))
 
     def amend(self, signal_id: str, company_id: str, fields: dict) -> None:
         """What a decision turned into once its work ran: who was acted on, and how it went."""

@@ -21,8 +21,21 @@ log = get_logger(__name__)
 class SalesAnalyst(ContentBaseAgent):
 
     ROLE = "sales_analyst"
+    _READ_ONLY_TOOLS = (
+        "pipeline_status", "pipeline_health_review", "sales_forecast",
+        "win_loss_analysis", "quota_capacity_plan",
+    )
     # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
     _NAMES_PEOPLE = True
+
+    def _finish_after_tool_round(self, done: list) -> bool:
+        # A pipeline snapshot is fully answered by this deterministic tool. Another
+        # open tool turn was measured drifting into image reads and blog approvals
+        # after the requested numbers had already been returned.
+        craft = [name for name in (self._plan or []) if name not in self._LEAN_CORE]
+        return craft == ["pipeline_status"] and any(
+            tc.function.name == "pipeline_status" and result.get("success")
+            for tc, (result, _action) in done)
 
     def _specialty_brief(self) -> str:
         return (
@@ -179,6 +192,9 @@ class SalesAnalyst(ContentBaseAgent):
             status = lead.get("status") or "new"
             here = self.FUNNEL.index(status) if status in self.FUNNEL else -1
             for i, stage in enumerate(self.FUNNEL):
+                if (stage == "qualified" and "qualified" not in trail and status != "qualified"
+                        and any(step.get("qualification_pending") for step in (lead.get("pipeline") or []))):
+                    continue
                 # In its trail, or implied by where it sits now - a lead moved straight to
                 # `contacted` was researched whether or not anything wrote that down.
                 if stage in trail or (here >= i) or stage == "researched":

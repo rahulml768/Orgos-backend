@@ -125,3 +125,16 @@ def test_hunter_accepts_wrapped_and_unwrapped_response():
     payload = {'emails': [{'value': 'buyer@example.com', 'first_name': 'Buyer'}]}
     assert ProspectEnrichmentService._people_from_hunter(payload) == \
         ProspectEnrichmentService._people_from_hunter({'data': payload})
+
+
+def test_real_empty_lead_extraction_is_distinct_from_a_broken_model_response():
+    agent = SalesDevelopmentRep.__new__(SalesDevelopmentRep)
+    agent.web_research = MagicMock(return_value='Evidence names suppliers, but no buyer companies.')
+    agent._llm_json_ctx = MagicMock(return_value={'leads': []})
+    result, _ = agent._build_lead_list({'segment': 'B2B SaaS companies', 'count': 3})
+    assert result['success'] and result['lead_count'] == 0
+    assert 'No leads were invented' in result['note']
+    assert agent.web_research.call_args.kwargs['factual'] is True
+    agent._llm_json_ctx.return_value = {}
+    result, _ = agent._build_lead_list({'segment': 'B2B SaaS companies', 'count': 3})
+    assert not result.get('success') and result['error']

@@ -14,7 +14,7 @@ import uuid
 import time
 from typing import Callable
 from app.agents.ceo.agent import (
-    _llm_call, _msg_to_dict, _is_rate_limit, _is_tool_malformed, _is_billing_error,
+    _llm_call, _msg_to_dict, _is_rate_limit, _is_tool_malformed, _is_billing_error, _should_failover,
     _fallback_primary_provider, NEEDS_FOUNDER,
     GROQ_MODEL, GROQ_TEMPERATURE_TOOL, GROQ_TEMPERATURE_CHAT, GROQ_MAX_TOKENS,
 )
@@ -188,7 +188,7 @@ def llm(messages: list, tools: list | None, temperature: float,
         try:
             return _llm_call(True, provider_override=provider_override, **pk)
         except Exception as e:
-            if not (_is_rate_limit(e) or _is_tool_malformed(e) or _is_billing_error(e)):
+            if not _should_failover(e):
                 raise
             log.info(f"provider_override {provider_override} unavailable - normal routing")
 
@@ -215,8 +215,7 @@ def llm(messages: list, tools: list | None, temperature: float,
     # except Cerebras which tries DeepSeek first if that key is also configured.
     def _recoverable(exc) -> bool:
         """Worth trying somebody else: throttled, out of credit, or malformed tools."""
-        return bool(_is_rate_limit(exc) or _is_tool_malformed(exc)
-                    or _is_billing_error(exc))
+        return _should_failover(exc)
 
     def _walk_chain(first_error):
         """Try each fallback in order. Raise the ORIGINAL error if none answers.
@@ -1424,6 +1423,9 @@ class EmployeeAgent:
             for tc, result in merged_results:
                 messages.append({"role": "tool", "tool_call_id": tc.id,
                                  "content": for_model(result, 0)})
+            if self._finish_after_tool_round(done):
+                self._remember_workflow(task)
+                return self._result(self._final_synthesis(messages, delegations), actions, delegations)
 
         return self._result(self._final_synthesis(messages, delegations), actions, delegations)
 
@@ -2141,6 +2143,10 @@ class EmployeeAgent:
         if key and not result[1].get("deferred"):
             cache[key] = result
         return result
+
+    def _finish_after_tool_round(self, done: list) -> bool:
+        """A specialist may finish a fully answered factual query before another tool turn."""
+        return False
 
     def _before_dispatch(self, name: str, args: dict):
         """A subclass veto that runs BEFORE any handler. Return None to let the call run.
@@ -3344,7 +3350,7 @@ class EmployeeAgent:
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
-    def web_research(self, queries: list[str]) -> str:
+    def web_research(self, queries: list[str], *, factual: bool = False) -> str:
         """Run several contextual searches CONCURRENTLY and concatenate - used by
         richer research tools. Bounded pool so independent searches overlap (each
         is ~1-2s) instead of running one after another."""
@@ -3355,7 +3361,8 @@ class EmployeeAgent:
 
         def one(q: str) -> str:
             try:
-                out = self._search.search(self.company_id, q, max_results=3)
+                options = {"factual": True} if factual else {}
+                out = self._search.search(self.company_id, q, max_results=3, **options)
                 return f"### {q}\n{out['results']}"
             except Exception as e:
                 log.warning(f"web_research sub-query failed: {e}")

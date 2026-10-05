@@ -84,8 +84,11 @@ class SalesAutomationService(BaseRepository):
         previous = self.find_one(company_id=company_id) or {}
         record = {'company_id': company_id, 'enabled': True, 'provider': provider,
                   'campaign_id': campaign, 'sources': sources, 'include_qualified': include,
-                  'sender_email': sender, 'account_ref': account_ref, 'steps': steps,
-                  'enabled_at': previous.get('enabled_at') or datetime.now(timezone.utc).isoformat()}
+                  'sender_email': sender, 'account_ref': account_ref, 'steps': steps}
+        # Lead capture uses the database clock. Let the same clock set the initial
+        # cutoff; a worker clock a few seconds ahead otherwise drops fresh inbound leads.
+        if previous.get('enabled_at'):
+            record['enabled_at'] = previous['enabled_at']
         rows = self._db.table(self._table).upsert(record).execute().data or []
         if not rows:
             raise RuntimeError('Could not save sales automation')
@@ -242,11 +245,31 @@ class SalesAutomationService(BaseRepository):
             if index + 1 < len(steps):
                 patch['next_send_at'] = (now + timedelta(days=steps[index + 1]['delay_days'])).isoformat()
             self._db.table('sales_enrollments').update(patch).eq('id', job['id']).eq('company_id', cid).execute()
-            convo = ConversationRepository().for_lead(cid, lead['id'], assigned_agent='outreach_specialist')
-            MessageRepository().record(cid, lead_id=lead['id'], direction=OUTBOUND,
-                                       subject=subject, body=body, conversation_id=(convo or {}).get('id'),
-                                       provider='gmail', provider_message_id=f'sales:{job["id"]}:{index}')
-            self._leads.advance_stage(lead['id'], cid, 'contacted', by='outreach_specialist', note=subject[:120])
+            # Delivery is already recorded. A tracking failure must not turn it into
+            # a failed send or make a person restart a message that actually went out.
+            try:
+                conversations = ConversationRepository()
+                convo = conversations.for_lead(cid, lead['id'], assigned_agent='outreach_specialist')
+                recorded = MessageRepository().record(cid, lead_id=lead['id'], direction=OUTBOUND,
+                                           subject=subject, body=body, conversation_id=(convo or {}).get('id'),
+                                           provider='gmail', provider_message_id=f'sales:{job["id"]}:{index}')
+                if not recorded:
+                    raise RuntimeError('message record unavailable')
+                if convo:
+                    conversations.touch(convo['id'], cid, direction=OUTBOUND)
+                self._leads.update(lead['id'], cid, {'last_touch_at': now.isoformat()})
+                moved = self._leads.advance_stage(lead['id'], cid, 'contacted', by='outreach_specialist', note=subject[:120],
+                    delivery_message_id=recorded.get('id') if isinstance(recorded, dict) else None)
+                if isinstance(moved, dict) and not moved.get('ok'):
+                    raise RuntimeError(str(moved.get('reason') or 'stage unchanged'))
+            except Exception as exc:
+                log.warning(f'Sales email sent; tracking incomplete for {job["id"]}: {exc}')
+                try:
+                    self._db.table('sales_enrollments').update({
+                        'last_error': f'Sent; tracking incomplete: {exc}'[:300],
+                    }).eq('id', job['id']).eq('company_id', cid).execute()
+                except Exception:
+                    log.exception('Could not persist sales delivery tracking warning')
             return 'sent'
         except Exception as exc:
             self._finish(job, 'needs_review', f'Check sent mail before retrying: {exc}'[:300])

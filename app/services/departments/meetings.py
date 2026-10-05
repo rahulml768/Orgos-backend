@@ -95,8 +95,8 @@ class MeetingWork:
             return {}
         store = DepartmentSignalRepository()
         to_prepare, to_propose = due_meetings(
-            rows, store.subjects(company_id, dept["name"], MEETING_PREP),
-            store.subjects(company_id, dept["name"], PROPOSAL_DRAFT), now)
+            rows, store.subjects(company_id, dept["name"], MEETING_PREP, now=now),
+            store.subjects(company_id, dept["name"], PROPOSAL_DRAFT, now=now), now)
         out: dict[str, int] = {}
         # One of each per tick: each is research plus a document, and a founder with five
         # calls booked must not turn the heartbeat into one long job.
@@ -116,6 +116,9 @@ class MeetingWork:
                     "reason": ("Call prep" if kind == MEETING_PREP else "Proposal draft")
                               + f" for {lead.get('company_name') or lead.get('target_domain')}",
                     "recheck_after": (now + timedelta(days=365)).isoformat()})
+                if not row:
+                    out["not_recorded"] = out.get("not_recorded", 0) + 1
+                    continue
                 try:
                     result = work(company, dept, charter, m, lead, now)
                 except Exception as e:

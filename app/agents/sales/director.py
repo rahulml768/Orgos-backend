@@ -19,6 +19,10 @@ log = get_logger(__name__)
 class SalesDirector(EmployeeAgent):
 
     ROLE = "sales_director"
+    _READ_ONLY_TOOLS = (
+        "sales_readiness", "prospect_market_research", "buyer_insight",
+        "competitor_deal_scan", "plan_sales_play", "decompose_task", "delegate_to",
+    )
     # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
     _NAMES_PEOPLE = True
     # Measured sending prospect lists to the analyst - see EmployeeAgent.
@@ -366,6 +370,23 @@ class SalesDirector(EmployeeAgent):
             )
         return (result, {"type": "sales_readiness", "blocked": len(blocked),
                          "agent": self.ROLE})
+
+    def _publish_table(self, title: str, headers: list[str], rows: list[list]) -> dict | None:
+        """Readiness runs on EmployeeAgent, which has no content publishing mixin."""
+        if not rows:
+            return None
+        try:
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
+            manifest = ResearchDeliverableService().write_table(
+                self.company_id, agent_role=self.ROLE,
+                department_id=self.node.get("department_id"),
+                title=title, headers=headers, rows=rows)
+            if manifest:
+                self.__dict__.setdefault("_artifacts", []).append(manifest)
+            return manifest
+        except Exception as exc:
+            log.warning(f"Readiness export unavailable; returning setup facts: {exc}")
+            return None
 
     def _department_tool_count(self) -> int:
         """How many tools this department actually has, asked of the department."""

@@ -22,6 +22,9 @@ log = get_logger(__name__)
 class AccountExecutive(ContentBaseAgent):
 
     ROLE = "account_executive"
+    _READ_ONLY_TOOLS = (
+        "discovery_call_plan", "demo_script", "negotiation_prep", "close_plan",
+    )
     # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
     _NAMES_PEOPLE = True
 

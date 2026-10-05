@@ -77,3 +77,29 @@ def test_a_company_with_nothing_is_told_the_honest_limitation():
 
     res2, _ = _director(connected=("gmail",))._sales_readiness({})
     assert "presses send themselves" not in res2["instruction"]
+
+
+def test_real_director_exports_readiness_without_a_content_mixin(monkeypatch):
+    from unittest.mock import MagicMock
+    from app.services.analytics import research_deliverable_service
+    exporter = MagicMock()
+    exporter.write_table.return_value = {"id": "readiness-artifact"}
+    monkeypatch.setattr(research_deliverable_service, "ResearchDeliverableService", lambda: exporter)
+    director = _director(("gmail",))
+    del director._publish_table
+    director.node = {"department_id": "sales"}
+    result, _ = director._sales_readiness({})
+    assert result["success"] and director._artifacts == [{"id": "readiness-artifact"}]
+    assert exporter.write_table.call_args.kwargs["department_id"] == "sales"
+
+
+def test_readiness_still_returns_connection_facts_when_export_fails(monkeypatch):
+    from app.services.analytics import research_deliverable_service
+    def unavailable():
+        raise RuntimeError("artifact storage unavailable")
+    monkeypatch.setattr(research_deliverable_service, "ResearchDeliverableService", unavailable)
+    director = _director(("gmail",))
+    del director._publish_table
+    director.node = {"department_id": "sales"}
+    result, _ = director._sales_readiness({})
+    assert result["success"] and result["connected"] == ["Gmail"]

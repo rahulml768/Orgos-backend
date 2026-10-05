@@ -153,6 +153,8 @@ def _band(total: int) -> str:
 class SalesDevelopmentRep(ContentBaseAgent):
 
     ROLE = "sales_development_rep"
+    _READ_ONLY_TOOLS = ("define_icp", "research_prospect", "find_contacts")
+    _DRAFTING_TOOLS = ContentBaseAgent._DRAFTING_TOOLS | {"build_lead_list", "qualify_leads"}
     # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
     _NAMES_PEOPLE = True
     # A lead list is read out of search results, and the company profile goes in front
@@ -351,7 +353,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
             f"{segment} startup raises funding",
             f"{segment} startup launches",
             f"{segment} companies list",
-        ])
+        ], factual=True)
         if not evidence.strip():
             return ({"success": False, "segment": segment,
                      "error": "Live research returned nothing for this segment - no leads "
@@ -363,6 +365,8 @@ class SalesDevelopmentRep(ContentBaseAgent):
             f"(target ~{count} leads){self._opt_list('prioritise signals', signals)}.\n"
             "STRICT: only companies actually present in the evidence. Skip any you can't "
             "ground. Do NOT fabricate contact names or emails - give the likely buyer ROLE.\n"
+            "They must BE members of the requested buyer segment. An agency, consultant, "
+            "directory or vendor serving that segment is not a member of it. Skip them.\n"
             "A LEAD IS A COMPANY THAT COULD BUY FROM US. A company that sells what we sell "
             "is a competitor, not a lead - leave it out, however well it matches the words "
             "of the segment. why_fit says why they would buy, from the evidence.\n"
@@ -380,6 +384,12 @@ class SalesDevelopmentRep(ContentBaseAgent):
             max_tokens=2800,
         )
         raw_leads = data.get("leads")
+        if raw_leads == []:
+            return ({"success": True, "segment": segment, "lead_count": 0,
+                     "new_leads": 0, "already_known": 0, "leads": [],
+                     "note": "Research completed, but no evidence-backed companies in the "
+                             "requested buyer segment were found. No leads were invented."},
+                    {"type": "lead_list_empty", "segment": segment, "agent": self.ROLE})
         leads = [r for r in raw_leads if isinstance(r, dict)] if isinstance(raw_leads, list) else []
         if not leads:
             return self._empty_llm("build_lead_list")

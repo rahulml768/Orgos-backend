@@ -76,6 +76,20 @@ def test_different_timezone_is_compared_as_time():
     assert not eligible({**LEAD, 'captured_at': '2026-09-01T01:00:00+05:30'}, CONFIG)
 
 
+@pytest.mark.parametrize('previous', [None, CONFIG])
+def test_enable_cutoff_uses_database_clock_and_preserves_existing_cutoff(service, monkeypatch, previous):
+    from app.services.outreach import sales_automation_service as module
+    monkeypatch.setattr(module, 'is_provider_connected', lambda *args: True)
+    service.find_one.return_value = previous
+    service.configure('company', {'enabled': True, 'provider': 'gmail',
+        'sender_email': 'sender@example.com', 'steps': STEPS})
+    record = service._db.table.return_value.upsert.call_args.args[0]
+    if previous:
+        assert record['enabled_at'] == previous['enabled_at']
+    else:
+        assert 'enabled_at' not in record
+
+
 def gmail_call(service, responses, job=None):
     client = MagicMock()
     client.execute = AsyncMock(side_effect=responses)
@@ -126,6 +140,17 @@ def test_ambiguous_send_is_not_automatically_retried(service):
         {'success': True, 'data': {'messages': []}}, TimeoutError('timeout')])
     assert outcome == 'needs_review'
     assert service._db.table.return_value.update.call_args.args[0]['status'] == 'needs_review'
+
+
+def test_successful_delivery_survives_failed_secondary_tracking(service):
+    service._leads.update.side_effect = RuntimeError('tracking offline')
+    outcome, client = gmail_call(service, [
+        {'success': True, 'data': {'messages': []}}, {'success': True}])
+    assert outcome == 'sent' and client.execute.call_count == 2
+    patches = [call.args[0] for call in service._db.table.return_value.update.call_args_list]
+    assert any(p.get('first_sent_at') and p.get('step_index') == 1 for p in patches)
+    assert patches[-1]['last_error'].startswith('Sent; tracking incomplete:')
+    assert not any(p.get('status') == 'needs_review' for p in patches)
 
 
 def test_final_message_completes_sequence(service):

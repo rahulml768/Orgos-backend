@@ -25,6 +25,31 @@ def test_sales_roles_registered():
     assert _REGISTRY["sales_analyst"] is SalesAnalyst
 
 
+@pytest.mark.parametrize("cls,role,read,blocked", [
+    (SalesDirector, "sales_director", "sales_readiness", "use_external_tool"),
+    (SalesDevelopmentRep, "sales_development_rep", "research_prospect", "build_lead_list"),
+    (OutreachSpecialist, "outreach_specialist", "sales_automation_status", "configure_sales_automation"),
+    (AccountExecutive, "account_executive", "discovery_call_plan", "book_meeting"),
+    (SalesAnalyst, "sales_analyst", "pipeline_status", "use_external_tool"),
+])
+def test_restricted_sales_capabilities_reject_unlisted_writes(cls, role, read, blocked):
+    agent = _make(cls, role)
+    agent._restricted = True
+    assert agent._restricted_tool_allowed(read)
+    assert not agent._restricted_tool_allowed(blocked)
+    result, action = agent._execute(blocked, {}, [])
+    assert result["error"] and action["type"] == "error"
+
+
+def test_unattended_sdr_can_save_research_when_internal_work_is_enabled():
+    agent = _make(SalesDevelopmentRep, "sales_development_rep")
+    agent._restricted = True
+    agent._drafts_allowed = True
+    assert agent._restricted_tool_allowed("build_lead_list")
+    assert agent._restricted_tool_allowed("qualify_leads")
+    assert not agent._restricted_tool_allowed("use_external_tool")
+
+
 def test_sales_roles_known_to_validator():
     for role in ("sales_director", "sales_development_rep", "outreach_specialist",
                  "account_executive", "sales_analyst"):

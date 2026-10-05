@@ -345,7 +345,8 @@ class LeadRepository(BaseRepository):
         return None
 
     def advance_stage(self, lead_id: str, company_id: str, stage: str, *,
-                      by: str = "system", note: str | None = None) -> dict:
+                      by: str = "system", note: str | None = None,
+                      delivery_message_id: str | None = None) -> dict:
         """Move a lead, appending to its trail. Returns what happened, never raises.
 
         The caller is always told the outcome - a refused move that logs and returns None
@@ -363,6 +364,22 @@ class LeadRepository(BaseRepository):
         lead = rows[0]
 
         refusal = self.stage_refusal(lead.get("status"), stage)
+        qualification_pending = False
+        if (refusal and stage == "contacted" and lead.get("status") in ("new", "researched")
+                and delivery_message_id):
+            # An approved/inbound email really contacted this person even when
+            # qualification is unknown. Require stored delivery proof, and keep that
+            # missing qualification visible instead of fabricating a qualified stage.
+            try:
+                proof = (self._db.table("messages").select("id,sent_at")
+                         .eq("id", delivery_message_id).eq("company_id", company_id)
+                         .eq("lead_id", lead_id).eq("direction", "outbound")
+                         .limit(1).execute()).data or []
+                if proof and proof[0].get("sent_at"):
+                    refusal = None
+                    qualification_pending = True
+            except Exception as exc:
+                log.warning(f"Delivery proof unavailable for lead {lead_id}: {exc}")
         if refusal:
             log.warning(f"stage refused for lead {lead_id}: {refusal}")
             return {"ok": False, "reason": refusal, "status": lead.get("status")}
@@ -372,6 +389,8 @@ class LeadRepository(BaseRepository):
         at = datetime.now(timezone.utc).isoformat()
         trail = list(lead.get("pipeline") or [])
         entry = {"stage": stage, "at": at, "by": by}
+        if qualification_pending:
+            entry.update(qualification_pending=True, delivery_message_id=delivery_message_id)
         if note:
             entry["note"] = note[:200]
         trail.append(entry)

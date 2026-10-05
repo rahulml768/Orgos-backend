@@ -6,6 +6,9 @@ found last week, how many were emailed, how many replied, how many have a meetin
 """
 
 from app.repositories.lead_repository import LeadRepository, STAGE_ORDER, _domain_of
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+import pytest
 
 
 def test_a_company_is_recognised_by_its_domain_not_its_name():
@@ -71,3 +74,29 @@ def test_the_researcher_reports_what_it_could_not_save():
     assert "upsert_researched" in src
     assert '"new_leads"' in src and '"already_known"' in src
     assert "could NOT be" in src
+
+
+@pytest.mark.parametrize('proof', [[], [{'id': 'draft', 'sent_at': None}],
+                                  [{'id': 'sent', 'sent_at': '2026-10-05T04:00:00Z'}]])
+def test_contact_without_qualification_requires_tenant_scoped_delivery_proof(proof):
+    repo = LeadRepository.__new__(LeadRepository)
+    repo._table = 'leads'
+    repo._db = MagicMock()
+    query = repo._db.table.return_value
+    for name in ('select', 'eq', 'limit'):
+        getattr(query, name).return_value = query
+    query.execute.side_effect = [SimpleNamespace(data=[{'id': 'lead', 'status': 'new'}]),
+                                 SimpleNamespace(data=proof)]
+    repo.update = MagicMock(return_value={'id': 'lead'})
+    result = repo.advance_stage('lead', 'tenant', 'contacted', delivery_message_id='sent')
+    if proof and proof[0]['sent_at']:
+        assert result['ok']
+        entry = repo.update.call_args.args[2]['pipeline'][0]
+        assert entry['stage'] == 'contacted' and entry['qualification_pending']
+        assert entry['delivery_message_id'] == 'sent'
+    else:
+        assert not result['ok']
+        repo.update.assert_not_called()
+    assert ('company_id', 'tenant') in [c.args for c in query.eq.call_args_list]
+    assert ('lead_id', 'lead') in [c.args for c in query.eq.call_args_list]
+    assert ('direction', 'outbound') in [c.args for c in query.eq.call_args_list]

@@ -58,6 +58,19 @@ def test_alexs_answer_to_the_weekly_question_brings_the_review_back():
     assert weekly_due(last, NOW, None, {"recheck_after": ago(2)})[0] is False
 
 
+def test_failed_weekly_work_retries_in_the_day_with_a_limit():
+    last = {"created_at": (NOW - timedelta(hours=1)).isoformat(),
+            "decision": "existing", "outcome": "failed", "payload": {"attempt": 1}}
+    assert weekly_due(last, NOW)[0] is True
+    assert weekly_due({**last, "payload": {"attempt": 3}}, NOW)[0] is False
+    assert weekly_due({**last, "outcome": "done"}, NOW)[0] is False
+    assert weekly_due({**last, "created_at": (NOW - timedelta(minutes=5)).isoformat()}, NOW)[0] is False
+    assert weekly_due(last, NOW.replace(hour=23))[0] is False
+    # A process that died after reserving the work also gets a bounded retry.
+    assert weekly_due({**last, "outcome": None}, NOW)[0] is True
+    assert weekly_due({**last, "outcome": None, "decision": "ignore"}, NOW)[0] is False
+
+
 # ── what is counted ─────────────────────────────────────────────────────────
 
 def lead(lid, status, trail, *, captured=20, email="x@y.example", **more):
@@ -101,6 +114,16 @@ def test_the_week_is_counted_off_each_leads_own_trail():
 def test_arriving_in_the_pipeline_is_new_not_a_move_forward():
     n = week_numbers([lead("d", "researched", [("researched", 3)], captured=3)], [], NOW, 5)
     assert n["this_week"]["new"] == 1 and n["this_week"]["moved_forward"] == 0
+
+
+def test_actual_contact_does_not_invent_missing_qualification():
+    row = lead('inbound', 'contacted', [('contacted', 1)])
+    row['pipeline'][0]['qualification_pending'] = True
+    n = week_numbers([row], [], NOW, 5)
+    assert n['forecast']['contacted_ever'] == 1
+    assert n['at_stage']['qualified'] == 0
+    row['pipeline'].append({'stage': 'qualified', 'at': NOW.isoformat()})
+    assert week_numbers([row], [], NOW, 5)['at_stage']['contacted'] == 1
 
 
 def test_the_forecast_is_arithmetic_over_the_companys_own_history():
@@ -188,7 +211,7 @@ class Store:
     def __init__(self, last=None):
         self.last, self.recorded, self.amended = last, [], []
 
-    def latest(self, company_id, department, kind):
+    def latest(self, company_id, department, kind, **kwargs):
         return self.last if kind == WEEKLY_REVIEW else {"subject_ids": [],
                                                        "created_at": NOW.isoformat()}
 
@@ -242,10 +265,41 @@ def test_a_week_that_needs_no_prospects_is_recorded_and_reported(monkeypatch):
     assert out == "weekly" and order == []
     row = store.recorded[0]
     assert row["kind"] == WEEKLY_REVIEW and row["decision"] == "ignore"
+    assert row["outcome"] == "done"
     assert row["reason"] == "Two replies came in." and row["payload"]["numbers"]["open"] == 4
     # next due when next week opens
     assert row["recheck_after"] == datetime(2026, 10, 12, 8, tzinfo=timezone.utc).isoformat()
     assert told["prospecting"] is None
+
+
+def test_empty_director_response_is_failure_not_a_completed_week(monkeypatch):
+    out, store, told, order = run(monkeypatch, {})
+    assert out == "failed" and order == [] and told == {}
+    assert store.recorded[0]["outcome"] == "failed"
+    assert store.recorded[0]["payload"]["attempt"] == 1
+
+
+def test_weekly_work_requires_its_durable_signal(monkeypatch):
+    store, told, order = wire(monkeypatch, {"who_we_sell_to": KNOWN,
+        "prospect": {"segment": "agencies", "how_many": 5}})
+    monkeypatch.setattr(store, "record", lambda row: None)
+    outcome = WeeklyReview(loop_mod.DepartmentLoop()).run(
+        {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {}, NOW, "a new week")
+    assert outcome == "not_recorded" and not order and not told
+
+
+def test_weekly_retry_preserves_its_attempt_budget(monkeypatch):
+    store, told, order = wire(monkeypatch, {"read": "Retrying the search.",
+        "who_we_sell_to": KNOWN, "prospect": {"segment": "agencies", "how_many": 5}},
+        {"segment": "agencies", "error": "model unavailable"})
+    store.last = {"created_at": (NOW - timedelta(hours=1)).isoformat(),
+                  "outcome": "failed", "payload": {"attempt": 2}}
+    WeeklyReview(loop_mod.DepartmentLoop()).run(
+        {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {}, NOW,
+        "retrying unfinished weekly work")
+    assert store.recorded[0]["payload"]["attempt"] == 3
+    assert store.amended[0][1]["payload"]["attempt"] == 3
+    assert store.amended[0][1]["outcome"] == "failed"
 
 
 def test_the_review_is_recorded_before_the_search_starts(monkeypatch):

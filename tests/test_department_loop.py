@@ -228,7 +228,7 @@ class FakeStore:
     def __init__(self, last=None, wakes=0, new=0, missing=False):
         self.last, self.wakes, self.new, self.missing, self.recorded = last, wakes, new, missing, []
 
-    def latest(self, company_id, department, kind):
+    def latest(self, company_id, department, kind, **kwargs):
         if self.missing:
             from app.repositories.department_signal_repository import SignalStoreMissing
             raise SignalStoreMissing("run migration 124")
@@ -318,6 +318,23 @@ def test_a_quiet_pipeline_wakes_nobody(wired):
     wired["found"] = []
     out = loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co"}, now=NOW)
     assert out == {"quiet": 1} and wired["decided"] == []
+
+
+def test_paused_sales_department_does_not_work(wired, monkeypatch):
+    from app.repositories.department_repository import DepartmentRepository
+    monkeypatch.setattr(DepartmentRepository, "get_by_company", lambda self, cid: [
+        {"id": "d-sales", "name": "Sales", "status": "paused"}])
+    assert loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co"}, now=NOW) == {}
+    assert wired["decided"] == []
+
+
+def test_failed_review_does_not_prevent_booked_meeting_work(wired, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("review unavailable")
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_weekly_or_watch", broken)
+    wired["meetings"] = {"prepared": 1}
+    assert loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co"}, now=NOW) == {
+        "failed": 1, "prepared": 1}
 
 
 # ── done means a follow-up is waiting for every lead acted on ───────────────

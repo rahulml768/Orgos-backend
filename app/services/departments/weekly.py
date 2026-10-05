@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 from app.core.logger import get_logger
 from app.services.departments.charters import Charter
 from app.services.departments.watchers import lead_facts, quiet_leads
+from app.services.departments.outcomes import outreach_sent
 
 log = get_logger(__name__)
 
@@ -42,8 +43,9 @@ OPENS_AT_HOUR = 8
 CLOSES_AT_HOUR = 20
 #: Fewer leads than this through a stage, and a rate worked out from them is noise.
 MIN_HISTORY = 5
+MAX_WEEKLY_ATTEMPTS = 3
+RETRY_AFTER = timedelta(minutes=30)
 FUNNEL = ("researched", "qualified", "contacted", "replied", "meeting", "proposal")
-_SENT = ("approved", "executed", "sent")
 _WON, _GONE = ("won", "converted"), ("lost", "disqualified")
 
 
@@ -90,6 +92,17 @@ def weekly_due(last: dict | None, now: datetime, zone: str | None = None,
     if last_at and answered_at and answered_at > last_at:
         return True, "Alex answered what they raised"
     if last_at and last_at >= week_opens(now, zone):
+        incomplete = ((last or {}).get("outcome") == "failed"
+                      or ((last or {}).get("decision") == "existing"
+                          and not (last or {}).get("outcome")))
+        attempts = ((last or {}).get("payload") or {}).get("attempt", 1)
+        try:
+            attempts = int(attempts)
+        except (TypeError, ValueError):
+            attempts = MAX_WEEKLY_ATTEMPTS
+        if (incomplete and now - last_at >= RETRY_AFTER and attempts < MAX_WEEKLY_ATTEMPTS
+                and OPENS_AT_HOUR <= now.astimezone(_zone(zone)).hour < CLOSES_AT_HOUR):
+            return True, "retrying unfinished weekly work"
         return False, "already reviewed this week"
     if not OPENS_AT_HOUR <= now.astimezone(_zone(zone)).hour < CLOSES_AT_HOUR:
         return False, "waiting for the founder's morning"
@@ -129,13 +142,16 @@ def week_numbers(leads: list[dict], approvals: list[dict], now: datetime,
         status = l.get("status") or "new"
         here = FUNNEL.index(status) if status in FUNNEL else -1
         for i, s in enumerate(FUNNEL):
+            if (s == "qualified" and "qualified" not in seen and status != "qualified"
+                    and any(e.get("qualification_pending") for e in trail(l))):
+                continue
             if s in seen or here >= i:
                 reached[s] += 1
 
     sent_to: dict[str, list[dict]] = {}
     for a in sorted(approvals or [], key=lambda a: str(a.get("created_at") or "")):
         lead_id = str((a.get("payload") or {}).get("lead_id") or "")
-        if a.get("type") == "outreach_email" and a.get("status") in _SENT and lead_id:
+        if a.get("type") == "outreach_email" and outreach_sent(a) and lead_id:
             sent_to.setdefault(lead_id, []).append(a)
 
     week = {"new": 0, "moved_forward": 0, "replied": 0, "meetings": 0, "won": 0, "lost": 0}
@@ -174,7 +190,7 @@ def week_numbers(leads: list[dict], approvals: list[dict], now: datetime,
         if not made or made < since:
             continue
         status = a.get("status")
-        key = ("sent" if status in _SENT else "turned_down" if status == "rejected"
+        key = ("sent" if outreach_sent(a) else "turned_down" if status == "rejected"
                else "waiting" if status == "pending" else None)
         if key:
             emails[key] += 1
@@ -293,7 +309,7 @@ class WeeklyReview:
         self.loop = loop                     # the department loop: its team, its play
 
     def due(self, store, company: dict, dept: dict, now: datetime):
-        last = store.latest(company["id"], dept["name"], WEEKLY_REVIEW)
+        last = store.latest(company["id"], dept["name"], WEEKLY_REVIEW, exclude_escalations=True)
         try:
             answer = store.answered(company["id"], dept["name"], WEEKLY_REVIEW)
         except Exception as e:
@@ -325,6 +341,13 @@ class WeeklyReview:
         limit_left = int(caps["max_new_prospects_per_week"]) - found_this_week
 
         store = DepartmentSignalRepository()
+        last = store.latest(company_id, dept["name"], WEEKLY_REVIEW, exclude_escalations=True)
+        last_at = _when((last or {}).get("created_at"))
+        try:
+            attempt = int(((last or {}).get("payload") or {}).get("attempt", 1)) + 1 if (
+                last_at and last_at >= opens) else 1
+        except (TypeError, ValueError):
+            attempt = MAX_WEEKLY_ATTEMPTS
         try:
             from app.services.departments.loop import measure, results_line
             recent = [results_line(r) for r in
@@ -334,6 +357,14 @@ class WeeklyReview:
             recent = []
         log.info(f"[{dept['name']}] weekly review - {why}")
         raw = self._decide(company, dept, charter, director, numbers, recent, limit_left, answer)
+        if not isinstance(raw, dict) or not raw:
+            store.record({
+                "company_id": company_id, "department": dept["name"], "kind": WEEKLY_REVIEW,
+                "subject_ids": [], "acted_on": [], "decision": "ignore", "outcome": "failed",
+                "outcome_note": "The director returned no decision; weekly review needs retrying.",
+                "payload": {"numbers": numbers, "attempt": attempt},
+                "recheck_after": (now + RETRY_AFTER).isoformat()})
+            return "failed"
         decision = validated_weekly(raw, limit_left)
 
         # Recorded before any work starts: a run that is cut short must not be a run that
@@ -342,10 +373,14 @@ class WeeklyReview:
             "company_id": company_id, "department": dept["name"], "kind": WEEKLY_REVIEW,
             "subject_ids": [], "acted_on": [],
             "payload": {"numbers": numbers, "raw_decision": raw, "woke_because": why,
-                        "director": director.get("name")},
+                        "director": director.get("name"), "attempt": attempt},
             "decision": "existing" if decision["prospect"] else "ignore",
+            "outcome": None if decision["prospect"] else "done",
             "reason": decision["read"] or None,
             "recheck_after": (opens + timedelta(days=7)).isoformat()})
+        if not row:
+            log.warning(f"[{dept['name']}] weekly: signal not stored; no work started")
+            return "not_recorded"
         if decision["question"]:
             try:
                 store.record({
@@ -370,7 +405,7 @@ class WeeklyReview:
             store.amend(row["id"], company_id, {
                 "acted_on": prospecting.get("approached") or [],
                 "payload": {"numbers": numbers, "raw_decision": raw, "woke_because": why,
-                            "director": director.get("name"),
+                            "director": director.get("name"), "attempt": attempt,
                             "found": prospecting.get("found") or [],
                             "prospecting": {k: prospecting.get(k) for k in (
                                 "segment", "asked", "listed", "new", "already_known", "error")}},

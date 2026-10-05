@@ -21,6 +21,8 @@ log = get_logger(__name__)
 class OutreachSpecialist(ContentBaseAgent):
 
     ROLE = "outreach_specialist"
+    _READ_ONLY_TOOLS = ("sales_automation_status", "outreach_route", "design_cadence",
+                        "objection_playbook")
     # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
     _NAMES_PEOPLE = True
 
@@ -657,7 +659,7 @@ class OutreachSpecialist(ContentBaseAgent):
                 "to": to,
                 "subject": subject,
                 "body": body,
-                "lead_id": (args.get("lead_id") or "").strip() or None,
+                "lead_id": (lead or {}).get("id") or (args.get("lead_id") or "").strip() or None,
                 "why_them": (args.get("why_them") or "").strip(),
                 "deliverability": deliverability,
                 "provider": "gmail",
@@ -829,16 +831,20 @@ class OutreachSpecialist(ContentBaseAgent):
             return False
         try:
             from app.repositories.conversation_repository import (
-                ConversationRepository, MessageRepository, OUTBOUND)
+                ConversationRepository, MessageRepository, OUTBOUND, AWAITING_REPLY, NEEDS_HUMAN)
             from app.repositories.lead_repository import LeadRepository
 
             convo = ConversationRepository().for_lead(
-                self.company_id, lead["id"], assigned_agent=self.ROLE)
-            MessageRepository().record(
+                self.company_id, lead["id"], assigned_agent=self.ROLE,
+                initial_status=AWAITING_REPLY if sent else NEEDS_HUMAN,
+                needs_human_reason=None if sent else "Outreach draft is waiting for approval.")
+            message = MessageRepository().record(
                 self.company_id, lead_id=lead["id"], direction=OUTBOUND,
                 subject=subject, body=body,
-                conversation_id=(convo or {}).get("id"), campaign_id=campaign_id)
-            if convo:
+                conversation_id=(convo or {}).get("id"), campaign_id=campaign_id, sent=sent)
+            if not message:
+                return False
+            if convo and sent:
                 ConversationRepository().touch(convo["id"], self.company_id,
                                                direction=OUTBOUND)
             if sent:

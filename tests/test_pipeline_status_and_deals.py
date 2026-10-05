@@ -7,8 +7,49 @@ word, and nothing could say what a deal was worth.
 """
 
 import inspect
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from app.agents.sales.sales_analyst import SalesAnalyst
+
+
+def test_pipeline_snapshot_finishes_before_unrelated_tool_calls(monkeypatch):
+    from app.agents import base
+    agent = SalesAnalyst.__new__(SalesAnalyst)
+    agent.company_id = 'tenant'
+    agent.node = {'name': 'Sam', 'role': 'sales_analyst'}
+    agent.depth = 1
+    agent._children = []
+    agent._job = None
+    agent._orch_emit = None
+    agent._load_memory = lambda task: ''
+    tools = [{'type': 'function', 'function': {'name': name}} for name in (
+        'pipeline_status', 'recall', 'web_search', 'save_learning', 'read_image', 'request_approval')]
+    agent._tools = lambda: tools
+    agent._scope_tools = lambda all_tools, task: tools
+    agent._make_plan = lambda task, tools: ['pipeline_status']
+    agent._system_prompt = lambda *args: 'Read actual pipeline numbers.'
+    call = SimpleNamespace(id='call', function=SimpleNamespace(name='pipeline_status', arguments='{}'))
+    agent._execute = MagicMock(return_value=({'success': True, 'total': 0}, {'type': 'pipeline_status'}))
+    agent._remember_workflow = MagicMock()
+    agent._final_synthesis = MagicMock(return_value='There are no leads in the pipeline.')
+    agent._result = lambda output, actions, delegations: {'output': output, 'actions': actions}
+    model = MagicMock(return_value=SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content=None, tool_calls=[call]))]))
+    monkeypatch.setattr(base, 'llm', model)
+    result = agent.run('Report our pipeline status')
+    assert 'no leads' in result['output']
+    assert model.call_count == 1 and agent._execute.call_count == 1
+    agent._final_synthesis.assert_called_once()
+
+
+def test_failed_or_multistep_pipeline_work_does_not_finish_early():
+    agent = SalesAnalyst.__new__(SalesAnalyst)
+    call = SimpleNamespace(function=SimpleNamespace(name='pipeline_status'))
+    agent._plan = ['pipeline_status']
+    assert not agent._finish_after_tool_round([(call, ({'error': 'unavailable'}, {}))])
+    agent._plan = ['pipeline_status', 'sales_forecast']
+    assert not agent._finish_after_tool_round([(call, ({'success': True}, {}))])
 
 
 def test_the_funnel_is_counted_not_estimated():
