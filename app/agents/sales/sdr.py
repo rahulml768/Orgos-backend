@@ -346,14 +346,21 @@ class SalesDevelopmentRep(ContentBaseAgent):
             return self._err('build_lead_list', 'count must be an integer')
         signals = args.get("signals") or []
 
-        evidence = self.web_research([
-            # Where companies are NAMED: funding and launch news name the company in the
-            # first line. "Top 10 ..." listicles mostly name agencies selling to the
-            # segment, which the model rightly refused to call members of it.
-            f"{segment} startup raises funding",
-            f"{segment} startup launches",
-            f"{segment} companies list",
-        ], factual=True)
+        # Search for buyers' own pages as well as news. Broad "companies list"
+        # searches were dominated by directories and agencies rather than buyers.
+        excluded = [str(d).strip().lower() for d in args.get("exclude_domains") or []
+                    if isinstance(d, str) and d.replace(".", "").replace("-", "").isalnum()]
+        omit = "".join(f" -site:{d}" for d in excluded[:8])
+        import re
+        buyer = re.sub(r"\s+companies$", "", segment, flags=re.I)
+        queries = [
+            f'{buyer} "contact us" "email"',
+            f'{buyer} founder product "contact"',
+            f"{buyer} bootstrapped startup",
+            f"{buyer} startup launches product",
+            f'{buyer} "hello@" OR "sales@"',
+        ]
+        evidence = self.web_research([q + omit for q in queries], factual=True)
         if not evidence.strip():
             return ({"success": False, "segment": segment,
                      "error": "Live research returned nothing for this segment - no leads "
@@ -367,9 +374,18 @@ class SalesDevelopmentRep(ContentBaseAgent):
             "ground. Do NOT fabricate contact names or emails - give the likely buyer ROLE.\n"
             "They must BE members of the requested buyer segment. An agency, consultant, "
             "directory or vendor serving that segment is not a member of it. Skip them.\n"
+            f"Do not return accounts already in the pipeline: {', '.join(excluded) or 'none supplied'}.\n"
             "A LEAD IS A COMPANY THAT COULD BUY FROM US. A company that sells what we sell "
             "is a competitor, not a lead - leave it out, however well it matches the words "
-            "of the segment. why_fit says why they would buy, from the evidence.\n"
+            "of the segment. Compare actual core products: sharing a SaaS category or a "
+            "single feature does not establish competition. why_fit identifies a plausible "
+            "use case from evidence; do not invent buying intent or require evidence of "
+            "a purchase decision before a first discovery conversation.\n"
+            "Within the confirmed segment, prioritise reachable accounts with published "
+            "business contact details and evidenced founder-led or lean operations. "
+            "These are prioritisation preferences, not new exclusion criteria. Choose "
+            "the strongest supported accounts across all search results rather than "
+            "simply the first familiar enterprise names.\n"
             "Frame entry_angle as a discovery question. Do not promise integrations or "
             "capabilities of our product that the supplied context does not establish.\n"
             "Include the company's own website domain where the evidence shows it - it is "
@@ -538,7 +554,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
                  str(l.get("why_fit") or l.get("entry_angle") or segment or "").strip()
                  for l in need}
 
-        def look(company: str) -> tuple[str, list[str]]:
+        def look(company: str) -> tuple[str, dict]:
             """Two queries, because no single phrasing covers both cases.
 
             Measured against this workspace: "<name> official website" is the only phrasing
@@ -552,6 +568,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
             judgement below does, holding the description beside the URLs.
             """
             urls: list[str] = []
+            descriptions = []
             queries = [f"{company} official website"]
             described = (about.get(company) or "").strip()
             if described:
@@ -560,6 +577,9 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 try:
                     out = self._search.search(self.company_id, q, max_results=5, factual=True)
                     urls += [i.get("url") for i in (out.get("items") or []) if i.get("url")]
+                    descriptions += [f"{i.get('url')}: {i.get('title', '')}\n"
+                                     f"{str(i.get('content') or '')[:900]}"
+                                     for i in out.get("items") or [] if i.get("url")]
                 except Exception as e:                   # one bad lookup is not a failed list
                     log.warning(f"domain lookup '{q}' failed: {e}")
             seen: set[str] = set()
@@ -569,14 +589,15 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 if host and host not in seen:
                     seen.add(host)
                     keep.append(u)
-            return company, keep
+            return company, {"urls": keep, "descriptions": list(dict.fromkeys(descriptions))}
 
         with ThreadPoolExecutor(max_workers=min(len(names), 4)) as ex:
             found = dict(ex.map(look, names))
 
         evidence = "\n".join(
             f"{n} - known to be: {about.get(n) or 'unknown'}\n"
-            f"    urls: {', '.join(found.get(n) or []) or '(nothing found)'}"
+            f"    urls: {', '.join(found[n]['urls']) or '(nothing found)'}\n"
+            + "\n".join(found[n]["descriptions"])
             for n in names)
         data = self._llm_json_ctx(
             "For each company below, give the domain of THEIR OWN website.\n"
@@ -592,6 +613,11 @@ class SalesDevelopmentRep(ContentBaseAgent):
             "reused across industries and countries - so accept a domain only when the "
             "site is plainly that same company, and return null when the name matches but "
             "the business does not.\n"
+            "Use the search titles and page descriptions below to establish the business. "
+            "A list ranking founders is not a description of their product. When the "
+            "known description is insufficient, require evidence that the site belongs "
+            f"to a member of this buyer segment: {segment or 'the described business'}. "
+            "Do not infer the industry from the domain or company name alone.\n"
             "Return JSON: {\"domains\": [{\"company\": str, \"domain\": str or null}]}",
             evidence,
             max_tokens=900,
@@ -608,7 +634,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 continue
             # Grounded in what the lookup actually returned, or dropped. This is the whole
             # difference between a domain that was found and one that was invented.
-            if dom not in {_domain_of(u) for u in (found.get(name) or [])}:
+            if dom not in {_domain_of(u) for u in found[name]["urls"]}:
                 log.info(f"domain '{dom}' for '{name}' not in its search results - dropped")
                 continue
             picked[name] = dom

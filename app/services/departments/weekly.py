@@ -455,8 +455,13 @@ class WeeklyReview:
             "what Sales does about it this week. Say only what the numbers below show.\n"
             "2. Whether the pipeline needs new prospects this week. It does when too few "
             "open leads are left to work or too few are coming in; it does not when the team "
-            "already has leads nobody has written to yet. If it does, say what kind of "
-            "company to look for and how many - taken only from what the company says about "
+            "already has reachable leads ready for first contact. "
+            "Missing-contact or deferred leads do not provide reachable first-contact "
+            "coverage; when that coverage is low, fresh discovery can proceed alongside "
+            "contact research. If numbers.refill is present, use its coverage rather than "
+            "treating every open record as ready for outreach. "
+            "If new prospects are needed, say what kind of company to look for and how "
+            "many - taken only from what the company says about "
             "who it sells to, or from what Alex has told you. A segment a search can use "
             "says what the BUYER is: their business, their size, the situation they are in. "
             "\"Businesses that want what we sell\" does not say who they are - it describes "
@@ -471,7 +476,7 @@ class WeeklyReview:
             "of business they are), \"only_that_they_want_what_we_sell\" (it describes them "
             "only by wanting our product), or \"nothing\" (nothing is written).\n"
             f"At most {max(limit_left, 0)} new companies may be found this week. Everything "
-            "your team writes to them waits for the founder's approval.\n"
+            "your team sends follows the workspace Sales delivery policy.\n"
             'Return ONLY JSON: {"read": "...", "who_we_sell_to": {"on_file": "...", '
             '"says": "what_they_are|only_that_they_want_what_we_sell|nothing"}, '
             '"prospect": {"segment": "...", "how_many": 10, "why": "..."}, '
@@ -523,9 +528,13 @@ class WeeklyReview:
 
         repo = LeadRepository()
         if existing is None:
-            known = {str(l["id"]) for l in repo.list_for_company(company_id, limit=2000)}
-            result, _ = agent._build_lead_list({"segment": wanted["segment"],
-                                                "count": wanted["how_many"]})
+            known_rows = repo.list_for_company(company_id, limit=2000)
+            known = {str(l["id"]) for l in known_rows}
+            lookup = {"segment": wanted["segment"], "count": wanted["how_many"]}
+            domains = [l["target_domain"] for l in known_rows if l.get("target_domain")]
+            if domains:
+                lookup["exclude_domains"] = domains
+            result, _ = agent._build_lead_list(lookup)
             new = [l for l in repo.list_for_company(company_id, limit=2000)
                    if str(l["id"]) not in known][:wanted["how_many"]]
         else:
@@ -537,12 +546,42 @@ class WeeklyReview:
         if not new:
             return out
 
+        # Search lists and name-based domain lookups can select an unrelated business.
+        # The confirmed buyer segment must be evidenced on its actual website before
+        # contact enrichment or email writing can begin.
+        buyer = ((company.get("guardrails") or {}).get("sales_delivery") or {}).get("buyer_segment")
+        identity_wait = []
+        if buyer:
+            from app.services.outreach.prospect_identity import check_buyer_site
+            verified = []
+            for row in new:
+                try:
+                    check = check_buyer_site(row.get("company_name"), row.get("target_domain"), buyer)
+                except Exception as exc:
+                    check = {"confirmed": False, "reason": f"Buyer identity check failed: {str(exc)[:160]}"}
+                if check["confirmed"]:
+                    qualification = {**(row.get("qualification") or {}),
+                                     "buyer_identity": {**check, "checked_at": now.isoformat()}}
+                    if not repo.update(row["id"], company_id, {"qualification": qualification}):
+                        raise RuntimeError("Could not persist verified buyer identity")
+                    row["qualification"] = qualification
+                    verified.append(row)
+                else:
+                    reason = "Buyer identity check: " + check["reason"]
+                    save_work(repo, company_id, row, state="fit_deferred",
+                              owner=charter.research_role, reason=reason, now=now)
+                    identity_wait.append({"id": str(row["id"]), "company": row.get("company_name"),
+                                          "why": reason})
+            new = verified
+            if not new:
+                return {**out, "left": identity_wait, "approached": [], "found": []}
+
         facts = [lead_facts(l, now) for l in new]
         chosen, left = self._choose(company, charter, director, facts,
                                     int(caps["max_leads_per_recovery"]))
         by_id = {f["id"]: f for f in facts}
         rows_by_id = {str(l["id"]): l for l in new}
-        out["left"] = [{"id": w["id"], "company": by_id[w["id"]]["company"],
+        out["left"] = identity_wait + [{"id": w["id"], "company": by_id[w["id"]]["company"],
                         "why": w["why"]} for w in left]
         for wait in left:
             save_work(repo, company_id, rows_by_id[wait["id"]], state="fit_deferred",
@@ -720,10 +759,10 @@ class WeeklyReview:
             if usable_email(address) and _domain_of(address) == _domain_of(facts["domain"]):
                 note = (f"Address is the company's general inbox, printed on their own site"
                         + (f" ({source})" if source else "") + " - not a named person's.")
-                repo.update(lead_id, company_id, {
+                saved = repo.update(lead_id, company_id, {
                     "email": address, "email_verified": None,
                     "notes": (str(lead.get("notes") or "") + "\n" + note).strip()[-1500:]})
-                return True
+                return bool(saved and saved.get("email") == address)
         return False
 
     def _choose(self, company: dict, charter: Charter, director: dict, facts: list[dict],
@@ -749,12 +788,16 @@ class WeeklyReview:
             "account a competitor from its industry alone. Selling to the same target "
             "market is not product overlap. Recheck the facts independently of old work "
             "decisions. First identify the workspace's core product from its description, "
-            "then compare each prospect's product before deciding.\n"
+            "then compare each prospect's product before deciding. Verified buyer_identity "
+            "contains current own-site product evidence; use it ahead of a directory "
+            "ranking in old notes. A first discovery email does not require proof of "
+            "purchase intent; judge a plausible use case within the confirmed segment.\n"
             'Return ONLY JSON: {"workspace_core_product": "...", "leads": '
             '[{"id": "...", "prospect_core_product": "...", "action": "act|wait", "why": "..."}]}'
         )
         context = {"companies_found": [{"id": f["id"], "company": f["company"],
                                         "site": f["domain"], "why_it_fits": f["notes"],
+                                        "buyer_identity": f.get("buyer_identity"),
                                         "previous_work": {k: v for k, v in (f.get("sales_work") or {}).items()
                                                           if k != "reason"}}
                                        for f in facts],

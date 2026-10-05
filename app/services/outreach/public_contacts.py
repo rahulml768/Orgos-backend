@@ -101,8 +101,9 @@ def read_page(url: str) -> dict | None:
         page.feed(r.text)
     except Exception as e:
         log.debug(f"public page parse stopped early {url}: {e}")
-    text = " ".join(" ".join(page.words).split())[:_TEXT_PER_PAGE]
-    addresses = [a for a in dict.fromkeys(page.mailto + _EMAIL.findall(text))
+    visible = " ".join(" ".join(page.words).split())
+    text = visible[:_TEXT_PER_PAGE]
+    addresses = [a for a in dict.fromkeys(page.mailto + _EMAIL.findall(visible))
                  if not _NOT_AN_ADDRESS.search(a)]
     return {"url": final, "text": text, "links": page.links, "addresses": addresses}
 
@@ -128,12 +129,23 @@ def company_pages(domain: str, choose) -> list[dict]:
         if key not in seen and link["url"].startswith("http") and _same_site(link["url"], host):
             seen.add(key)
             links.append(link)
+    def priority(link):
+        path = urlparse(link["url"]).path.lower().rstrip("/")
+        words = path + " " + link["text"].lower()
+        return (0 if path == "/sales" or re.search(r"contact|talk[ /_-]+to|reach[ /_-]+us", words)
+                else 1 if re.search(r"about|team|founder|people", words) else 2)
+    links.sort(key=priority)
     offered = {l["url"] for l in links}
     wanted = []
     try:
         wanted = [u for u in (choose(links[:80]) or []) if u in offered][:PAGES]
     except Exception as e:
         log.warning(f"choosing which pages to read failed for {domain}: {e}")
+    # Keep actual contact links even if the model only chooses team/about pages.
+    contacts = [l["url"] for l in links if priority(l) == 0][:2]
+    wanted = list(dict.fromkeys(contacts + wanted))[:PAGES]
+    if not wanted:
+        wanted = [l["url"] for l in links if priority(l) < 2][:PAGES]
     pages = [home]
     for url in wanted:
         page = read_page(url)

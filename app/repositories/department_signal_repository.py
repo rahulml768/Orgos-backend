@@ -38,7 +38,9 @@ class DepartmentSignalRepository(BaseRepository):
         try:
             return query.execute().data or []
         except Exception as e:
-            if "department_signals" in str(e):
+            if (getattr(e, "code", None) in ("42P01", "PGRST205")
+                    or ("department_signals" in str(e) and any(s in str(e).lower()
+                        for s in ("does not exist", "could not find the table", "schema cache")))):
                 raise SignalStoreMissing("run migrations/124_department_signals.sql") from e
             raise
 

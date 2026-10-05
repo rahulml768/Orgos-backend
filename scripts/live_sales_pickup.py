@@ -20,6 +20,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--company-id", required=True)
     parser.add_argument("--request", action="store_true", help="Queue the owner-authorized bounded retry")
+    parser.add_argument("--discovery", action="store_true", help="Observe fresh buyer discovery instead of backlog retry")
     parser.add_argument("--max-wait-seconds", type=int, default=900)
     args = parser.parse_args()
     from app.repositories.company_repository import CompanyRepository
@@ -37,14 +38,17 @@ def main():
     policy = dict(guards.get("sales_delivery") or {})
     if policy.get("enabled") is not True:
         raise ValueError("Sales must already be enabled; this probe does not enable it")
+    request_key = "discovery_requested_at" if args.discovery else "resume_requested_at"
+    claim = "sales-discovery" if args.discovery else "sales-resume"
+    trigger = "owner_discovery" if args.discovery else "owner_retry"
     if args.request:
-        policy["resume_requested_at"] = datetime.now(timezone.utc).isoformat()
+        policy[request_key] = datetime.now(timezone.utc).isoformat()
         guards["sales_delivery"] = policy
         saved = companies.update(args.company_id, {"guardrails": guards})
-        if ((saved.get("guardrails") or {}).get("sales_delivery") or {}).get("resume_requested_at") != policy["resume_requested_at"]:
+        if ((saved.get("guardrails") or {}).get("sales_delivery") or {}).get(request_key) != policy[request_key]:
             raise RuntimeError("Could not save the retry request")
-    requested = datetime.fromisoformat(policy["resume_requested_at"])
-    sid = str(uuid5(NAMESPACE_URL, f"sales-resume:{args.company_id}:{dept['id']}:{requested.isoformat()}"))
+    requested = datetime.fromisoformat(policy[request_key])
+    sid = str(uuid5(NAMESPACE_URL, f"{claim}:{args.company_id}:{dept['id']}:{requested.isoformat()}"))
     path = ROOT / "storage" / "sales-live-tests" / f"sales-pickup-{sid}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     report = {"company_id": args.company_id, "requested_at": requested.isoformat(),
@@ -69,7 +73,7 @@ def main():
                     report["passed"] = bool(message and session and message["role"] == "assistant"
                         and (message.get("metadata") or {}).get("department_signal_id") == sid
                         and session.get("session_kind") == "alex"
-                        and payload.get("trigger") == "owner_retry" and signal.get("outcome"))
+                        and payload.get("trigger") == trigger and signal.get("outcome"))
                     break
             if time.monotonic()-last_log > 40:
                 print(json.dumps({"phase": "waiting_for_deployed_worker", "signal_id": sid,

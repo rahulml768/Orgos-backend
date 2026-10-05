@@ -426,8 +426,10 @@ class DepartmentLoop:
 
     def _weekly_or_watch(self, company: dict, dept: dict, charter: Charter,
                          guardrails: dict, now: datetime) -> str:
-        """The weekly review when the week has opened and it has not been done; otherwise
-        the watchers. One or the other per tick, so a tick stays one piece of work."""
+        """Review, replenish first-contact coverage, resume saved work, then watch.
+
+        At most one work pass runs per tick.
+        """
         from app.repositories.department_signal_repository import DepartmentSignalRepository
         from app.services.departments.weekly import WeeklyReview
 
@@ -435,6 +437,10 @@ class DepartmentLoop:
         due, why, answer = weekly.due(DepartmentSignalRepository(), company, dept, now)
         if due:
             return weekly.run(company, dept, charter, guardrails, now, why, answer)
+        from app.services.departments.prospect_discovery import ProspectDiscovery
+        discovered = ProspectDiscovery(weekly).run(company, dept, charter, guardrails, now)
+        if discovered:
+            return discovered
         resumed = weekly.resume_prospects(company, dept, charter, guardrails, now)
         if resumed:
             return resumed
@@ -784,6 +790,20 @@ class DepartmentLoop:
         if not writer:
             failed = True
             outputs.append(f"Nobody in {dept['name']} writes outreach ({charter.outreach_role}).")
+        elif reachable and direct and email == "first email":
+            # A background first-contact job must call the delivery tool, rather than
+            # leave an open-ended agent plan that may stop at a sequence spreadsheet.
+            from app.agents.registry import agent_for
+            agent = agent_for(company_id, {k: v for k, v in writer.items() if k != "department"})
+            for position, lead_id in enumerate(reachable):
+                if position and datetime.now(timezone.utc) - started > PLAY_BUDGET:
+                    break
+                try:
+                    result = agent.deliver_first_contact(by_id[lead_id], company, research, sender)
+                    outputs.append(f"{by_id[lead_id]['company']}: {json.dumps(result, default=str)}")
+                except Exception as exc:
+                    outputs.append(f"{by_id[lead_id]['company']}: delivery work failed: {str(exc)[:300]}")
+            makers.append(writer.get("name"))
         elif reachable:
             # First pass: every lead at once. Then each lead still without a follow-up gets
             # a pass of its own - a lead skipped in a list of four was skipped again in a
@@ -805,6 +825,12 @@ class DepartmentLoop:
                     f"{why_now}\n\nTHE LEADS, exactly as the pipeline has them:\n"
                     f"{brief_for(found, todo)}"
                     + (f"\n\nWHAT RESEARCH FOUND:\n{research}" if research else "")
+                      + "\n\nPROSPECT research describes THEIR product, not ours. Never turn "
+                      "their enrichment, CRM or integration features into sender capabilities. "
+                      "Use only the sender's documented product facts below. A first email "
+                      "can ask whether our documented Sales or Marketing work is relevant; "
+                      "it must not promise a custom workflow or integration.\n"
+                      + str(company.get("description") or "")[:1800]
                     + f"\n\nThere are {len(todo)} lead(s) above. For EACH one, {ask} "
                     "It goes from the founder's own mailbox, "
                     f"so it is signed {sender}. Mention no link, file, attachment or document "
@@ -913,7 +939,7 @@ class DepartmentLoop:
         from app.agents.registry import agent_for
 
         agent = agent_for(company["id"], {k: v for k, v in node.items() if k != "department"})
-        # Unattended: may prepare and ask, may not act; may not reach outside its department.
+        # Unattended: department tools remain scoped; Sales delivery follows company policy.
         agent._restricted = True
         agent._drafts_allowed = True
         agent._human_departments = [str(dept["id"])]

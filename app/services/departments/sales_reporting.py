@@ -11,7 +11,9 @@ def backlog_text(director: dict, result: dict, leads: list[dict], names: dict | 
     sent = sum(outreach_sent(row) for row in play.get("approvals") or [])
     sent_label = "not reconciled" if result.get("error") else str(sent)
     lines = ["Sales update from Alex",
-             f"{director.get('name') or 'Sales director'} reviewed the saved prospect backlog.",
+             (f"{director.get('name') or 'Sales director'}'s team searched for new buyer accounts. "
+              f"New accounts saved: {result.get('new', 0)}." if result.get("discovery") else
+              f"{director.get('name') or 'Sales director'} reviewed the saved prospect backlog."),
              f"Accounts selected: {len(selected)}. Confirmed emails sent in this pass: {sent_label}."]
     for lead in leads:
         if str(lead["id"]) not in selected:

@@ -77,6 +77,8 @@ def lead_facts(lead: dict, now: datetime) -> dict:
         "last_stage_by": (trail[-1].get("by") if trail and isinstance(trail[-1], dict) else ""),
         "notes": (lead.get("notes") or lead.get("message") or "")[:240],
         "sales_work": work_state(lead),
+        "buyer_identity": (lead["qualification"].get("buyer_identity")
+                           if isinstance(lead.get("qualification"), dict) else None),
     }
 
 

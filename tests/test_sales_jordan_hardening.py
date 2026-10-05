@@ -149,3 +149,17 @@ def test_real_empty_lead_extraction_is_distinct_from_a_broken_model_response():
     agent._llm_json_ctx.return_value = {}
     result, _ = agent._build_lead_list({'segment': 'B2B SaaS companies', 'count': 3})
     assert not result.get('success') and result['error']
+
+
+def test_domain_resolution_includes_business_descriptions_for_shared_names():
+    agent = SalesDevelopmentRep.__new__(SalesDevelopmentRep)
+    agent.company_id = 'test-company'
+    agent._search = MagicMock()
+    agent._search.search.return_value = {'items': [{'url': 'https://outshineofficial.com',
+        'title': 'Outshine - Rock Band', 'content': 'Albums, music videos and tour dates.'}]}
+    agent._llm_json_ctx = MagicMock(return_value={'domains': [{'company': 'Outshine', 'domain': None}]})
+    leads = [{'company': 'Outshine', 'why_fit': 'Named in a B2B SaaS founder list'}]
+    assert agent._resolve_domains(leads, segment='B2B SaaS companies') == (0, 1)
+    context = agent._llm_json_ctx.call_args.args[1]
+    assert 'Rock Band' in context and 'tour dates' in context
+    assert not leads[0].get('domain')

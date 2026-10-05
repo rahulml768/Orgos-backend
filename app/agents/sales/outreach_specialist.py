@@ -38,6 +38,10 @@ class OutreachSpecialist(ContentBaseAgent):
             "- Personalisation must reference something REAL about the prospect (from the "
             "context/lead data) - never 'I came across your profile'.\n"
             "- One clear ask per message. No feature dumps.\n"
+            "- Recipient research establishes THEIR business. It never establishes our "
+            "capabilities. Describe our product only using the sender company profile; "
+            "do not turn a prospect's data enrichment, CRM sync or integrations into our "
+            "offer. If a claim was refused, remove it instead of rephrasing it.\n"
             "- Cut every line that would read identically in a mail to anyone else. Warm-up "
             "openers, filler check-in phrases and inflated adjectives all fail the same test: "
             "they occupy the reader's first seconds while telling them nothing about THEM or "
@@ -106,8 +110,8 @@ class OutreachSpecialist(ContentBaseAgent):
             tool(
                 "write_cold_email_sequence",
                 "Write a multi-touch cold email sequence (subject, body, send-day, goal per "
-                "touch) for a segment or a specific prospect. DRAFT only - human approves "
-                "before send. Exports CSV/xlsx.",
+                "touch) for a segment or a specific prospect. Produces copy and exports "
+                "CSV/xlsx. Use send_outreach_email for delivery under workspace policy.",
                 {
                     "target": {"type": "string", "description": "Segment or specific prospect + what we know about them"},
                     "offer": {"type": "string", "description": "What we're selling / the value hook"},
@@ -281,6 +285,8 @@ class OutreachSpecialist(ContentBaseAgent):
             "- Sound like one busy human writing to another - contractions, plain words.\n"
             "- Personalisation slots in [brackets] where prospect-specific detail goes.\n"
             "- One ask per email. Later touches change the angle, never guilt-trip.\n"
+            "- Use the sender company profile for product capabilities. The Target "
+            "describes the recipient; do not sell their own product features as ours.\n"
             "- Delete any sentence that would survive unchanged in an email to a different "
             "prospect. Pleasantries and check-in filler spend the reader's attention without "
             "telling them anything about themselves, and a subject that hides what the mail "
@@ -597,6 +603,42 @@ class OutreachSpecialist(ContentBaseAgent):
              "sample": self._sample(objs)},
             {"type": "objection_playbook_built", "offer": offer[:60], "agent": self.ROLE},
         )
+
+    def deliver_first_contact(self, lead: dict, company: dict, research: str, sender: str) -> dict:
+        """Compose one first email and call the delivery tool; retry copy gaps at most twice.
+
+        Only pre-delivery copy refusals are rewritten. A provider failure, claim or
+        ambiguous outcome never causes another send attempt here.
+        """
+        import json
+
+        feedback = ""
+        for attempt in range(3):
+            data = self._llm_json_ctx(
+                "Write one first-contact email, under 100 words, subject under 6 words. "
+                "Return ONLY JSON: {\"subject\": \"...\", \"body\": \"...\"}. "
+                "Recipient research describes THEIR product. Sender facts below are the "
+                "ONLY source for OUR capabilities. Briefly describe the sender's actual "
+                "product and ask whether a conversation would be relevant. Do not promise "
+                "integrations, data freshness, outcomes or customised features. No invented "
+                "names, links, attachments or bracket placeholders. Address a general inbox "
+                "as its company team. Sign with the supplied sender. Include a simple "
+                "reply-to-opt-out sentence. If feedback lists an unsupported claim, REMOVE "
+                "it rather than rephrasing it.\n" + feedback,
+                json.dumps({"recipient": lead, "recipient_research": research[:10000],
+                            "sender_facts": company.get("description") or "",
+                            "sender": sender}, default=str),
+                max_tokens=700, include_company_context=False, critique_copy=False)
+            result, _ = self._send_outreach_email({"lead_id": lead["id"], "to": lead["email"],
+                "subject": str(data.get("subject") or ""), "body": str(data.get("body") or ""),
+                "why_them": (lead.get("buyer_identity") or {}).get("evidence")
+                            or lead.get("notes") or "Director-selected buyer"})
+            error = str(result.get("error") or "")
+            if not (error.startswith("Rewrite these unsupported product claims")
+                    or error.startswith("Not queued: it still has")):
+                return result
+            feedback = "COPY REFUSAL FROM DELIVERY TOOL: " + error
+        return result
 
     def _send_outreach_email(self, args: dict, *, reply_id=None):
         """Deliver a final saved-lead email under the workspace's Sales policy."""
