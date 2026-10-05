@@ -202,7 +202,7 @@ def test_the_team_is_handed_the_leads_exactly_as_the_pipeline_has_them():
 
 def test_an_installed_sales_team_works_under_the_sales_charter():
     assert charter_for("Sales") is SALES and charter_for("sales team") is SALES
-    assert charter_for("Marketing") is None            # not built yet - nothing runs for it
+    assert charter_for("Finance") is None              # not built yet - nothing runs for it
 
 
 def test_the_sales_director_carries_the_charter_into_every_conversation():
@@ -264,7 +264,7 @@ def wired(monkeypatch):
     monkeypatch.setattr(department_repository.DepartmentRepository, "__init__", lambda self: None)
     monkeypatch.setattr(department_repository.DepartmentRepository, "get_by_company",
                         lambda self, cid: [{"id": "d-sales", "name": "Sales"},
-                                           {"id": "d-mkt", "name": "Marketing"}])
+                                           {"id": "d-fin", "name": "Finance"}])
     monkeypatch.setattr(department_signal_repository, "DepartmentSignalRepository",
                         lambda: state["store"])
     monkeypatch.setattr(loop_mod, "stale_pipeline", lambda cid, now, days: state["found"])
@@ -288,7 +288,7 @@ def wired(monkeypatch):
 
 def test_a_decision_is_recorded_with_everything_the_director_was_shown(wired):
     out = loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co", "name": "Z"}, now=NOW)
-    assert out == {"ignore": 1}                          # Sales only: Marketing has no charter
+    assert out == {"ignore": 1}                          # Sales only: Finance has no charter
     row = wired["store"].recorded[0]
     assert row["subject_ids"] == ["a", "b"] and row["decision"] == "ignore"
     assert row["payload"]["found"] == wired["found"] and row["reason"] == "inbound noise"

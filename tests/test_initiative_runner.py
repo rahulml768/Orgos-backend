@@ -390,3 +390,26 @@ def test_a_specialists_own_specialist_is_carried_too_and_each_once():
                              "delegations": [{"to": "seo_specialist", "name": "Riley", "output": inner},
                                              {"to": "editor", "name": "Sam", "output": COPY}]}], "Done.")
     assert [who for who, _ in out] == ["Blake (content writer)", "Riley (seo specialist)"]
+
+
+def test_a_team_that_says_it_could_not_is_believed_and_not_sent_back(monkeypatch):
+    """Live: asked to refine drafts nobody on the team could read, three specialists said
+    so; sent back for 'the work itself', the director returned five briefs made from
+    nothing and the step was marked done."""
+    runner, calls = _runner(monkeypatch, [
+        {"delivered": "could_not", "missing": ["the text of the 61 drafts - nobody can read them"]}])
+    honest = {"status": "done", "summary": "", "needs_founder": "",
+              "team": {"makers": ["Taylor"], "files": [], "sections": "We cannot read the drafts."}}
+    out = runner._made_good({"id": "co"}, S, [S], honest, NOW)
+    assert out["status"] == "blocked" and calls["corrections"] == []          # not asked again
+    assert out["summary"] == ("Marketing could not do this: the text of the 61 drafts - nobody "
+                              "can read them.")
+    assert out["needs_founder"] == "the text of the 61 drafts - nobody can read them"
+
+
+def test_being_sent_back_comes_with_the_honest_way_out(monkeypatch):
+    runner, calls = _runner(monkeypatch, [{"delivered": "only_a_claim", "missing": ["the copy"]},
+                                          {"delivered": "the_work", "missing": []}], second=REAL)
+    runner._made_good({"id": "co"}, S, [S], CLAIM, NOW)
+    assert "say exactly what, and stop" in calls["corrections"][0]
+    assert "work made up to fill the gap is the wrong one" in calls["corrections"][0]

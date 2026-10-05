@@ -78,7 +78,7 @@ something only the founder knows. Say exactly what is missing in "summary".
 """
 
 
-DELIVERED = ("the_work", "part", "only_a_claim")
+DELIVERED = ("the_work", "part", "only_a_claim", "could_not")
 
 
 def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
@@ -95,6 +95,11 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
         the_work      what was asked for is there to open - in the reply, a file, an approval
         part          some of it is there, some is only said to exist
         only_a_claim  the reply says it was made; the thing itself is nowhere
+        could_not     the team says it could not be done and names what it lacked
+    could_not is its own answer because it is the honest one, and sending it back is how it
+    stops being honest. Measured: asked to refine sixty-one drafts nobody on the team could
+    read, three specialists each said so; the step was sent back for "the work itself", and
+    the director returned five briefs written from nothing and it was marked done.
     A check that cannot run does not fail the step: it answers the_work and says it did not
     check, because blocking every step during a model outage is the larger harm.
     """
@@ -115,11 +120,15 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
         "- part: some of it is there; the rest is only said to exist.\n"
         "- only_a_claim: the reply says the work was made, attached or completed, but the "
         "work itself is not in the reply and nothing listed holds it.\n"
+        "- could_not: the reply says the work could NOT be done, and says what was lacking "
+        "- something the team could not read or reach, something only somebody else "
+        "knows. Name what was lacking.\n"
         "A sentence saying a thing was written is not the thing. A file or an approval "
         "counts only for what its own title and contents show it holds - one that says "
         "something is attached holds nothing. For part and only_a_claim, name what is "
         "missing, in the step's own words.\n"
-        'Return ONLY JSON: {"delivered": "the_work|part|only_a_claim", "missing": ["..."]}'
+        'Return ONLY JSON: {"delivered": "the_work|part|only_a_claim|could_not", '
+        '"missing": ["..."]}'
     )
     user = json.dumps({
         "plan": step.get("initiative_name"), "step": step.get("title"),
@@ -331,6 +340,13 @@ class InitiativeRunner:
         if verdict["delivered"] == "the_work":
             return result
         missing = "; ".join(verdict["missing"]) or "the work the step asked for"
+        if verdict["delivered"] == "could_not":
+            # Said plainly and not sent back: a team that cannot do a thing and says why
+            # has given the right answer, and asking again for "the work" gets one made up.
+            log.info(f"initiative step '{step.get('title')}': could not be done - {missing}")
+            return {**result, "status": "blocked",
+                    "summary": f"{step['team']} could not do this: {missing}.",
+                    "needs_founder": result.get("needs_founder") or missing}
         log.info(f"initiative step '{step.get('title')}': reported done, but not there to "
                  f"open ({verdict['delivered']}: {missing}) - sent back once")
         try:
@@ -340,7 +356,9 @@ class InitiativeRunner:
                 "their reply - the copy written out, the list, the document, in full - or "
                 "queue it for approval with its content. A sentence saying it exists is "
                 "not the work. What the first run did produce stays; only what is missing "
-                "is needed now."))
+                "is needed now. If it cannot be done because something is lacking - a thing "
+                "nobody on the team can read or reach - say exactly what, and stop: that is "
+                "the right answer, and work made up to fill the gap is the wrong one."))
         except Exception as e:
             log.warning(f"initiative step retry failed: {e}")
             again = None

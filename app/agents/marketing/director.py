@@ -15,6 +15,7 @@ import re
 from app.agents.base import EmployeeAgent, tool, llm, _consolidate_by_role, GROQ_TEMPERATURE_CHAT
 from app.services.workflow.approval_service import ApprovalService
 from app.core.logger import get_logger
+from app.services.departments.charters import MARKETING as MARKETING_CHARTER
 
 log = get_logger(__name__)
 
@@ -567,6 +568,7 @@ class MarketingDirector(EmployeeAgent):
             "detect_risks, market_research / competitor_scan / audience_insight, and "
             "launch_ads_campaign (approval). Do not delegate a standup or a channel strategy "
             "to a specialist who does not own that cross-team view.\n\n"
+            f"{MARKETING_CHARTER.text()}\n\n"
             f"YOUR TEAM (live from company config):\n{team}\n\n"
             "STEP 1 - HOW MANY DIFFERENT CRAFTS does this need? Count the SPECIALISTS whose\n"
             "  expertise the work genuinely draws on - not the number of output files. A\n"

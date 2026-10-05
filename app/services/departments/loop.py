@@ -401,7 +401,13 @@ class DepartmentLoop:
                 continue
             try:
                 company = company or CompanyRepository().get_by_id(company_id)
-                result = self._weekly_or_watch(company, dept, charter, guardrails, now)
+                if charter.department == "Marketing":
+                    # Its own watchers and its own play, on the same memory and the same
+                    # bounds - see departments/marketing.
+                    from app.services.departments.marketing import MarketingLoop
+                    result = MarketingLoop(self).run(company, dept, charter, guardrails, now)
+                else:
+                    result = self._weekly_or_watch(company, dept, charter, guardrails, now)
             except SignalStoreMissing:
                 # Without a memory a director would be woken by the same leads every tick.
                 # Nothing runs until the table exists; said loudly, because the symptom
@@ -415,6 +421,10 @@ class DepartmentLoop:
                 result = "failed"
             out[result] = out.get(result, 0) + 1
             # Meetings the department has booked: prepared before, followed through after.
+            # Only for a department with someone who takes meetings - the pipeline's
+            # meetings are Sales', and a second department must not prepare them again.
+            if not charter.closer_role:
+                continue
             try:
                 from app.services.departments.meetings import MeetingWork
                 for key, value in MeetingWork(self).run(company, dept, charter, now).items():

@@ -74,7 +74,41 @@ SALES = Charter(
     closer_role="account_executive",
 )
 
-CHARTERS: dict[str, Charter] = {SALES.department: SALES}
+MARKETING = Charter(
+    department="Marketing",
+    director_role="marketing_director",
+    responsible_for=(
+        "The people the company sells to see it: something worth reading goes out on the "
+        "channels the company has, every week, without anyone having to ask.",
+        "What goes out can go out: work that has no way to reach an audience is not work "
+        "done, and a pile waiting for a yes is not helped by adding to it.",
+        "What goes out is true: nothing published says what the company cannot stand behind.",
+        "Attention that turns into people raising their hand, handed on to Sales.",
+    ),
+    measured_by=(
+        "What was actually published this week, per channel - not what was drafted.",
+        "How long a connected channel has gone with nothing published and nothing "
+        "scheduled, and how long finished work has waited for approval.",
+        "Leads that came in through marketing's own channels.",
+    ),
+    may_do_alone=(
+        "Research, write, design and schedule posts for the channels that are connected.",
+        "Put a week's posts in front of the founder as one thing to approve.",
+        "Decide that now is not the time to make more, and say why.",
+    ),
+    needs_someone_else=(
+        "Connecting or reconnecting an account - only the owner can sign in to it.",
+        "Money: ad spend, boosting, paid tools.",
+        "What is already waiting for the founder's approval - theirs to approve, change "
+        "or withdraw.",
+        "What the company says it is: positioning, pricing, a claim nobody has recorded.",
+    ),
+    research_role="research_analyst",
+    outreach_role="social_media_manager",
+    analyst_role="marketing_analyst",
+)
+
+CHARTERS: dict[str, Charter] = {SALES.department: SALES, MARKETING.department: MARKETING}
 
 
 def charter_for(department_name: str | None) -> Charter | None:

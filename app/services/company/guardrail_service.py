@@ -76,9 +76,19 @@ DEFAULT_GUARDRAILS: dict = {
         # New companies the weekly review may put in the pipeline. Found, not emailed:
         # how many are written to is max_leads_per_recovery, under Sales delivery policy.
         "max_new_prospects_per_week": 15,
+        # Posts Marketing may write in a week on its own. They go to the founder as one
+        # approval - this limits how much there is to read, not what is published.
+        "max_posts_per_week": 5,
+        # Pieces of work a director may hand their team in a week's mission. Each is a
+        # step of that week's plan, run on its day; none of them publishes or spends.
+        "max_work_items_per_week": 5,
     },
     # An open lead with no activity for this many days is a stalled one (Sales watcher).
     "sales_stale_after_days": 5,
+    # A connected channel with nothing published or scheduled for this many days is a
+    # quiet one, and finished work waiting this long for approval is a pile (Marketing).
+    "marketing_quiet_after_days": 7,
+    "marketing_waiting_after_days": 3,
     "sales_delivery": {"enabled": False, "sender_email": None, "max_daily_emails": 10},
 }
 
