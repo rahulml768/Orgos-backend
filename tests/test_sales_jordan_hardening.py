@@ -146,6 +146,8 @@ def test_real_empty_lead_extraction_is_distinct_from_a_broken_model_response():
     assert result['success'] and result['lead_count'] == 0
     assert 'No leads were invented' in result['note']
     assert agent.web_research.call_args.kwargs['factual'] is True
+    queries = agent.web_research.call_args.args[0]
+    assert len(queries) == 5 and any('software' in q and 'contact us' in q for q in queries)
     agent._llm_json_ctx.return_value = {}
     result, _ = agent._build_lead_list({'segment': 'B2B SaaS companies', 'count': 3})
     assert not result.get('success') and result['error']

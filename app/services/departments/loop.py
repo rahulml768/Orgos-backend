@@ -247,7 +247,8 @@ def measure(company_id: str, rows: list[dict]) -> list[dict]:
     # emails. A call prep or a proposal draft is work too, but "was its email approved"
     # is not a question it has an answer to.
     rows = [r for r in rows if not r.get("kind") or r["kind"] == STALE_PIPELINE
-            or r["kind"] == "SALES_PROSPECT_BACKLOG" or str(r["kind"]).endswith("WEEKLY_REVIEW")]
+            or r["kind"] in ("SALES_PROSPECT_BACKLOG", "SALES_PROSPECT_DISCOVERY")
+            or str(r["kind"]).endswith("WEEKLY_REVIEW")]
     ids = sorted({i for r in rows for i in (r.get("acted_on") or [])})
     if not ids:
         return []
@@ -273,7 +274,7 @@ def results_line(result: dict) -> str:
     # The weekly review's work is first emails to companies it found, not follow-ups.
     did, emails = ((f"approached {c['acted_on']} new prospect{many}", "first emails")
                    if (str(result.get("kind") or "").endswith("WEEKLY_REVIEW")
-                       or result.get("kind") == "SALES_PROSPECT_BACKLOG")
+                       or result.get("kind") in ("SALES_PROSPECT_BACKLOG", "SALES_PROSPECT_DISCOVERY"))
                    else (f"followed up {c['acted_on']} stalled lead{many}", "follow-ups"))
     return (f"{result['department']} {did} on {result['decided_on']}: {emails} "
             + (", ".join(said) or "none")

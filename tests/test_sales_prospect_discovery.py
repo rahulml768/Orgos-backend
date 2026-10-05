@@ -124,3 +124,14 @@ def test_signal_duplicate_keeps_database_error_code():
     with pytest.raises(RuntimeError) as caught:
         store._run(query)
     assert caught.value is error and not isinstance(caught.value, SignalStoreMissing)
+
+
+def test_discovery_outcomes_are_first_emails_in_later_alex_reports():
+    from app.services.departments.loop import results_of, results_line
+    row = {"id": "discovery", "department": "Sales", "kind": "SALES_PROSPECT_DISCOVERY",
+           "created_at": NOW.isoformat(), "acted_on": ["buyer"],
+           "payload": {"found": [{"id": "buyer", "company": "Buyer", "status": "researched"}]}}
+    result = results_of(row, {"buyer": {"status": "contacted"}}, [{"type": "outreach_email",
+        "status": "sent", "created_at": NOW.isoformat(), "payload": {"lead_id": "buyer"}}])
+    assert "first emails 1 sent" in results_line(result)
+    assert "follow-ups" not in results_line(result)

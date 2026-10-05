@@ -360,6 +360,17 @@ class SalesDevelopmentRep(ContentBaseAgent):
             f"{buyer} startup launches product",
             f'{buyer} "hello@" OR "sales@"',
         ]
+        if "b2b" in buyer.lower() and "saas" in buyer.lower():
+            from datetime import datetime, timezone
+            # Buyers describe their products as helpdesk/HR/etc., while "B2B SaaS"
+            # is often how agencies describe their customers. Rotate product examples
+            # inside the confirmed segment so an empty batch is not repeated forever.
+            products = ["customer support software", "HR software", "business analytics software",
+                        "project management software", "inventory management software",
+                        "accounting software", "appointment scheduling software"]
+            start = datetime.now(timezone.utc).weekday()
+            queries = [f'{products[(start+i) % len(products)]} "contact us" "email"'
+                       for i in range(3)] + queries[2:4]
         evidence = self.web_research([q + omit for q in queries], factual=True)
         if not evidence.strip():
             return ({"success": False, "segment": segment,

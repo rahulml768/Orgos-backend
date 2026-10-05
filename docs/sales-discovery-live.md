@@ -25,7 +25,10 @@ Each pass requests at most three accounts and respects the existing remaining we
 prospect budget (15 in Zavorik). The Gmail limit remains ten sends per day.
 
 Jordan searches buyer contact pages, founder/product evidence and launch news, excluding
-known domains. Domain resolution supplies search titles and page descriptions rather
+known domains. B2B SaaS discovery rotates business-software product categories inside
+the confirmed segment: buyers' sites describe their products, whereas agencies often
+describe their customers as "B2B SaaS". An empty daily search is therefore not repeated
+with identical queries forever. Domain resolution supplies search titles and page descriptions rather
 than URLs alone. Before contact research, an account's actual site must evidence its
 membership in the confirmed buyer segment. Copied evidence is checked against the
 page, saved in `qualification.buyer_identity`, and passed to Dana. A missing or
@@ -58,6 +61,12 @@ Local raw evidence lives under ignored `storage/sales-live-tests/`: the original
 observer `scripts/live_sales_pickup.py --discovery --request` queues one bounded request
 and observes the actual worker signal and Alex chat receipt without executing a local
 employee. Its observations are recorded separately from local runtime tests.
+
+The first deployed-worker observation completed in 205 seconds and posted its report
+to Alex's existing Sales chat. That batch truthfully reported zero new matching accounts;
+it was a successful worker/report test, not proof of another customer email. This finding
+led to the rotating product-category queries described above. A repeat of Surfe's actual
+first-contact payload returned `already_contacted`; its sent receipt count remained one.
 
 Public websites cannot supply every buyer's email. No Apollo or Hunter account is
 connected in this workspace; unpublished addresses remain blocked rather than guessed.
