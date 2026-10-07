@@ -265,6 +265,13 @@ class ResearchEngine:
             "duplicated counter_moves and left the founder with no read on the competitor at "
             "all. Only these speak about us: the comparison grid's 'us' column, counter_moves, "
             "action_plan, and key_takeaways (which may close with what it means for us).\n"
+            "- A claim about OUR COMPANY must be explicitly present in the stored facts above, "
+            "including claims in key_takeaways and counter_moves. Never assume we have a broader "
+            "integration suite, an established enterprise brand or security certification. "
+            "Recommend building or verifying a capability when it is not on file.\n"
+            "- Missing evidence about their integrations, brand or other capabilities means "
+            "unknown, not a weakness. Do not turn an unresearched capability into an asserted "
+            "gap or competitive advantage for us.\n"
             "- Each key appears ONCE and its entries must not repeat each other. Do not score "
             "the same dimension twice or list a capability twice.\n"
             "- An inference is not high confidence. Assessments you reasoned out get 'medium', "
@@ -353,6 +360,9 @@ class ResearchEngine:
 
     def _plan(self, report_type: str, intent: str, context: dict) -> InvestigationPlan:
         schema_hint = OUTPUT_MODELS[report_type].model_json_schema()
+        # Looking up the competitor's facts never needs our own positioning.
+        planner_context = {key: value for key, value in context.items()
+                           if report_type != "competitor_dossier" or key != "our_company"}
         own = context.get("own_company")
         own_rule = (f"OWN COMPANY: {own['name']} at {own.get('website') or 'domain not on file'}. "
                     f"Options {json.dumps(own['options'])} refer to the current workspace. "
@@ -365,7 +375,7 @@ class ResearchEngine:
             f"REPORT TYPE: {report_type}\n"
             f"INTENT: {intent}\n"
             f"{own_rule}"
-            f"CONTEXT: {json.dumps(context, ensure_ascii=False)[:1200]}\n"
+            f"CONTEXT: {json.dumps(planner_context, ensure_ascii=False)[:1200]}\n"
             f"TARGET OUTPUT SCHEMA (for synthesis later): {json.dumps(schema_hint)[:2000]}\n\n"
             "Return JSON:\n"
             "{\n"
@@ -620,10 +630,23 @@ class ResearchEngine:
             "OUR COMPANY: nothing on file. Put 'not on file' in the comparison grid's 'us' "
             "column - do NOT guess what our own product does.\n\n"
         )
+        competitor_rule = ""
+        if plan.report_type == "competitor_dossier":
+            subject = plan.context.get("competitor") or plan.title
+            competitor_rule = (
+                f"SUBJECT: {subject}. Every factual section describes this competitor only. "
+                "Our company description, positioning and earlier brand work are not evidence "
+                "about this subject; never relabel them as the competitor's facts.\n"
+            )
+            if only_fields and not self._WHOLE_REPORT_FIELDS.intersection(only_fields):
+                # The judgement pass alone needs our company for the "us" column.
+                # Keeping our category in factual chunks contaminated rival positioning.
+                our_block = ""
         prompt = (
             "You are a research analyst producing a structured report from evidence ONLY.\n"
             f"REPORT TYPE: {plan.report_type}\n"
             f"TITLE: {plan.title}\n"
+            f"{competitor_rule}"
             f"CONSTRAINTS:\n{constraints}\n\n"
             f"{our_block}"
             f"{identity_rule}"

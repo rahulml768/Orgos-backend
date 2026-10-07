@@ -22,6 +22,7 @@ the dates things happen - there is no second schedule to disagree with the first
 from __future__ import annotations
 
 import json
+import re
 import threading
 from datetime import date, datetime, timedelta, timezone
 
@@ -44,6 +45,12 @@ STEP_TOOLS = frozenset({
     "delegate_to_department", "delegate_to_specialist",
     "search_memory", "find_deliverable", "get_brand_strategy",
 })
+
+# mission.record writes this owner on the first line. Match the whole line so a
+# quoted draft or an incidental employee name cannot reroute an unrelated step.
+_MISSION_OWNER = re.compile(
+    r"^This part of the week is (?P<name>[^\n()]+)['\u2019]s "
+    r"\((?P<role>[^\n()]+)\) [-\u2013\u2014] hand it to them\.$", re.IGNORECASE)
 
 STEP_BRIEF = """[A STEP OF THE PLAN IS DUE - nobody asked just now; the founder asked when the plan was made]
 You are Alex. The founder set an outcome with a date, the plan below was agreed, and today
@@ -295,7 +302,8 @@ class InitiativeRunner:
         return counts
 
     def run_for_company(self, company_id: str, *, company: dict | None = None,
-                        limit: int = 1) -> dict:
+                        limit: int = 1, department: str | None = None) -> dict:
+        """Run due work and recover reports, optionally for one named department."""
         from app.repositories.company_repository import CompanyRepository
         from app.repositories.department_repository import DepartmentRepository
         from app.repositories.initiative_repository import InitiativeRepository
@@ -316,6 +324,14 @@ class InitiativeRunner:
         # survives both a failed status write and a crash between that write and delivery.
         from app.services.company import initiative_step_receipts as receipts
         waiting = receipts.pending(company_id)
+        scope = department.strip().lower() if department is not None else None
+        if scope is not None:
+            # A department worker must not recover another team's reports or consume
+            # its recovery quota. Older receipts identify the team only in the step.
+            waiting = [receipt for receipt in waiting if scope and str(
+                receipt.get("department") or
+                ((receipt.get("payload") or {}).get("step") or {}).get("owner") or ""
+            ).strip().lower() == scope]
         for receipt in waiting[:max(1, limit)]:
             try:
                 receipt = receipts.note_attempt(receipt, company_id)
@@ -336,6 +352,11 @@ class InitiativeRunner:
         stale = datetime.now(timezone.utc) - timedelta(minutes=STALE_AFTER_MINUTES)
         todo = due_steps(steps, teams, local_now(company_id, company=company).date(),
                          stale_before=stale)
+        if scope is not None:
+            # Resolve against every installed team before filtering, so a distinct
+            # department called "Marketing Operations" is not mistaken for Marketing.
+            # All steps also remain available for cross-department dependencies.
+            todo = [step for step in todo if step["team"].strip().lower() == scope]
         waiting_ids = {(r.get("payload") or {}).get("step", {}).get("id") for r in waiting}
         todo = [step for step in todo if step["id"] not in waiting_ids]
         for step in todo[:remaining]:
@@ -551,6 +572,14 @@ class InitiativeRunner:
     def _run_team(self, company: dict, step: dict, all_steps: list[dict], *,
                   correction: str = "") -> dict:
         """Alex hands the step to its team. Returns {status, summary, needs_founder, team}."""
+        first_line = str(step.get("brief") or "").strip().split("\n", 1)[0].strip()
+        owner = _MISSION_OWNER.fullmatch(first_line)
+        if owner:
+            return self._run_named_owner(company, step, all_steps, owner.group("name"),
+                                         owner.group("role"), correction=correction)
+        if first_line.lower().startswith("this part of the week is "):
+            raise RuntimeError("The mission's named owner could not be read; no employee was run.")
+
         from app.agents.ceo.agent import CeoAgent
         from app.services.company.promise_work import team_work
 
@@ -607,6 +636,93 @@ class InitiativeRunner:
                 "team": team,
                 "summary": str(parsed.get("summary") or "").strip(),
                 "needs_founder": str(parsed.get("needs_founder") or "").strip()}
+
+    def _run_named_owner(self, company: dict, step: dict, all_steps: list[dict],
+                         name: str, role: str, *, correction: str = "") -> dict:
+        """Run the installed owner of one mission part without decomposing the mission."""
+        from app.agents.base import MAX_DELEGATION_DEPTH
+        from app.agents.ceo.delegation_result import (
+            _delegation_outcome, _harvest_artifacts, _harvest_assets, _harvest_connect_suggestions)
+        from app.agents.registry import agent_for
+        from app.repositories.agent_repository import AgentRepository
+        from app.repositories.department_repository import DepartmentRepository
+        from app.repositories.initiative_repository import InitiativeRepository
+        from app.services.company.guardrail_service import GuardrailService
+        from app.services.company.promise_work import team_work
+
+        company_id = company["id"]
+        if not GuardrailService().get_guardrails(company_id).get("monitoring_enabled", True):
+            raise RuntimeError("Monitoring is disabled; the named employee was not run.")
+        initiative = InitiativeRepository().get_by_id(step.get("initiative_id"))
+        if not initiative or initiative.get("company_id") != company_id or initiative.get("status") != "active":
+            raise RuntimeError("The mission is no longer active; the named employee was not run.")
+        departments = [d for d in DepartmentRepository().get_by_company(company_id) or []
+                       if str(d.get("name") or "").strip().casefold() == str(step["team"]).strip().casefold()
+                       and d.get("status", "active") == "active" and not d.get("is_temporary")]
+        if len(departments) != 1:
+            raise RuntimeError("The mission's owning department is unavailable; no employee was run.")
+        department = departments[0]
+        normalized_role = re.sub(r"[\s-]+", "_", role.strip().casefold())
+        members = [node for node in AgentRepository().get_by_department(department["id"]) or []
+                   if node.get("department_id") == department["id"] and node.get("is_active", True)
+                   and str(node.get("name") or "").strip().casefold() == name.strip().casefold()
+                   and re.sub(r"[\s-]+", "_", str(node.get("role") or "").strip().casefold()) == normalized_role
+                   and "director" not in normalized_role and node.get("node_type") != "director"]
+        if len(members) != 1:
+            raise RuntimeError(f"The named owner {name} ({role}) is not uniquely installed in "
+                               f"{department['name']}; no employee was run.")
+
+        # Maximum depth makes this a leaf, even if the stored graph has children.
+        # The specialist cannot turn this one task into a new department-wide plan.
+        specialist = agent_for(company_id, {**members[0], "role": normalized_role},
+                               depth=MAX_DELEGATION_DEPTH)
+        specialist._restricted = True
+        specialist._drafts_allowed = True
+        specialist._hold_sends = True
+        context = {
+            "initiative": step.get("initiative_name"),
+            "assigned_step": {"title": step.get("title"), "due_date": step.get("due_date"),
+                              "brief": step.get("brief") or "", "correction": correction},
+            "completed_work": [{"title": row.get("title"), "owner": row.get("owner")}
+                               for row in all_steps if row.get("status") == "done"
+                               and row.get("initiative_id") == step.get("initiative_id")],
+        }
+        task = (
+            "Execute ONLY the assigned mission step with your own tools. The initiative is "
+            "context; do not plan, delegate or execute other parts of it. Completed work below "
+            "can be read through memory or deliverable tools if needed.\n"
+            "This run prepares work. Raise approval for anything that would publish, send or "
+            "spend; never execute it here. Produce the requested work itself, in your reply or "
+            "real files. Do not invent facts, figures or sources. If something cannot be done, "
+            "keep the work you made and say precisely what is missing.\n\n"
+            + json.dumps(context, ensure_ascii=False, default=str)
+        )
+        result = specialist.run(task)
+        files = _harvest_artifacts(result)
+        output = str(result.get("output") or "").strip()
+        connections = _harvest_connect_suggestions(result)
+        outcome = _delegation_outcome(result, connections, files, _harvest_assets(result))
+        team = team_work([{"type": "department_delegated", "department": department["name"],
+                          "agent": members[0].get("name"), "role": normalized_role,
+                          "deliverable": output, "files": files, "delegations": []}])
+        if files:
+            try:
+                from app.core.container import container
+                container.document.register_deliverables(company_id, files, department_id=department["id"])
+            except Exception as exc:
+                log.warning(f"named mission deliverable registration failed: {exc}")
+        if result.get("failed"):
+            return {"status": "blocked", "team": team, "needs_founder": "",
+                    "summary": f"{name}'s run failed; any returned work is preserved for recovery."}
+        if outcome == "awaiting_connection":
+            providers = ", ".join(str(item.get("provider") or "a tool") for item in connections)
+            return {"status": "blocked", "team": team, "needs_founder": f"Connect {providers}.",
+                    "summary": f"{name} could not finish: {providers} is not connected."}
+        if not output and not files:
+            return {"status": "blocked", "team": team, "needs_founder": "",
+                    "summary": f"{name} produced no work for the assigned step."}
+        # _made_good still verifies this work before _work saves its receipt/status.
+        return {"status": "done", "team": team, "needs_founder": "", "summary": ""}
 
     @staticmethod
     def _approvals_since(company_id: str, since: datetime) -> list[dict]:

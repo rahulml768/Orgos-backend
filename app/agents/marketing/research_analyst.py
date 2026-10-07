@@ -560,15 +560,18 @@ class ResearchAnalyst(EmployeeAgent):
             context["focus"] = args["focus"]
         intent = f"Competitor dossier: {competitor}"
         context["competitor"] = competitor
-        # Our own product, for the dossier's comparison grid ("us" column) and counter-moves.
-        # Passed in rather than searched for: it is our own data, and if it is NOT on file the
-        # synthesis is told to say so instead of guessing what we ship.
+        # The comparison's "us" column needs stored facts, not the writer's brand
+        # instructions. _brand_profile_block says "we ARE [our category]", which
+        # factual dossier chunks applied to the competitor being researched.
+        from app.agents.marketing.research_identity import own_company_context, profile_text
+        context.pop("our_company", None)
         try:
-            ours = (self._brand_profile_block() or "").strip()
-            if ours:
-                context["our_company"] = ours
+            company = self._agents.get_company(self.company_id)
+            identity = own_company_context(company, [str(company.get("name") or "")]) if company else None
+            if identity:
+                context["our_company"] = profile_text(identity)
         except Exception as e:
-            log.debug(f"brand profile unavailable for dossier comparison: {e}")
+            log.debug(f"workspace facts unavailable for dossier comparison: {e}")
         resolved = CompetitorDomainResolver(self.company_id, self._search).resolve(competitor)
         if resolved.domains:
             context["trusted_domains"] = resolved.domains
