@@ -446,7 +446,12 @@ class LeadReplies:
         line = f"{now:%Y-%m-%d} they wrote: {said}" + (
             f" (come back on {move['come_back_on']})" if move.get("come_back_on") else "")
         notes = (str(lead.get("notes") or "") + "\n" + line).strip()[-1500:]
-        repo.update(lead["id"], company_id, {"notes": notes})
+        # Also as a field: what came of an email is what Sales learns which kind of company
+        # to go after from (departments/learning), and a line of prose cannot be counted.
+        qualification = {**(lead.get("qualification") or {}),
+                         "reply": {"stance": move["stance"], "at": now.isoformat(),
+                                   "summary": str(said)[:300]}}
+        repo.update(lead["id"], company_id, {"notes": notes, "qualification": qualification})
         if move["stance"] == "opt_out":
             # The hard stop every send path checks. No reason passed: it would overwrite
             # the notes just written with the first 300 characters of them.

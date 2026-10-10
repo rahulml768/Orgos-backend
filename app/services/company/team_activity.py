@@ -345,4 +345,17 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
         },
         "missions": missions,
         "departments": teams,
+        "outreach_so_far": _outreach_so_far(company_id),
     }
+
+
+def _outreach_so_far(company_id: str) -> dict:
+    """Who answered Sales' emails, grouped - so 'did anyone reply' has a counted answer."""
+    try:
+        from app.services.departments.learning import outreach_record
+        record = outreach_record(company_id)
+    except Exception as e:
+        log.warning(f"team_activity: outreach record unavailable: {e}")
+        return {}
+    return {k: record[k] for k in ("emailed", "answered", "by_kind_of_company",
+                                   "by_kind_of_address", "note") if k in record}

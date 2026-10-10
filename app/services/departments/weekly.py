@@ -279,6 +279,18 @@ def validated_weekly(raw: dict, limit_left: int) -> dict:
     out = {"read": " ".join(str(raw.get("read") or "").split())[:900],
            "question": " ".join(str(raw.get("question_for_alex") or "").split())[:600],
            "prospect": None, "limit_reached": False, "needs_buyer": False}
+    # What the team's own emails taught it. When the director says there is enough of it
+    # to act on and names a change, that change is the founder's to make - so it goes to
+    # Alex as a question, carrying the numbers, rather than being acted on or dropped.
+    lesson = raw.get("outreach_lesson") if isinstance(raw.get("outreach_lesson"), dict) else {}
+    change = " ".join(str(lesson.get("change_to_propose") or "").split())[:300]
+    if lesson:
+        out["lesson"] = {k: " ".join(str(lesson.get(k) or "").split())[:300]
+                         for k in ("answered_most", "silent_most")}
+    if lesson.get("enough_to_act") is True and change and not out["question"]:
+        out["question"] = (f"{change} - from our own emails: answered most: "
+                           f"{out['lesson']['answered_most']}; silent: "
+                           f"{out['lesson']['silent_most']}.")[:600]
     wanted = raw.get("prospect") if isinstance(raw.get("prospect"), dict) else None
     segment = " ".join(str((wanted or {}).get("segment") or "").split())[:140]
     if not wanted or not segment:
@@ -566,17 +578,42 @@ class WeeklyReview:
             "told you - and say what that quote does: \"what_they_are\" (it says what kind "
             "of business they are), \"only_that_they_want_what_we_sell\" (it describes them "
             "only by wanting our product), or \"nothing\" (nothing is written).\n"
+            "What your team's own emails have led to so far is below (what_our_outreach_"
+            "led_to), by the kind of company each was found as and the kind of address it "
+            "went to. Say in your read what it showed. Each group says itself whether there is "
+            "enough to judge it (enough_to_judge) - take that, do not re-judge it; "
+            "enough_to_act is true when the groups you compare both have enough. Who the "
+            "company goes after is still its decision, so you do not "
+            "switch on your own: when your results point at a kind of company or address the "
+            "company has not chosen (one kind answering, another silent with enough of it to "
+            "mean something), keep this week to what is on file and put the change to Alex in "
+            "question_for_alex, with the numbers it rests on.\n"
             f"At most {max(limit_left, 0)} new companies may be found this week. Everything "
             "your team sends follows the workspace Sales delivery policy.\n"
             # The week's mission - asked only on the first look of a week (see run).
             + (sales_week.brief(max_items, standing) if team is not None else "")
-            + 'Return ONLY JSON: {"read": "...", "who_we_sell_to": {"on_file": "...", '
+            # The lesson is asked first and as its own fields: told in prose to weigh what
+            # our emails led to, the director restated the pipeline counts and never
+            # mentioned a kind of company answering 5 of 10 against another's 0 of 12.
+            + 'Return ONLY JSON: {"outreach_lesson": {"answered_most": "which kind of '
+              'company or address answered most, with its numbers, or none", '
+              '"silent_most": "which stayed silent, with its numbers, or none", '
+              '"enough_to_act": true|false, "change_to_propose": "the change to who we go '
+              'after that the founder should decide, or empty"}, '
+              '"read": "...", "who_we_sell_to": {"on_file": "...", '
             '"says": "what_they_are|only_that_they_want_what_we_sell|nothing"}, '
             '"prospect": {"segment": "...", "how_many": 10, "why": "..."}, '
             + (sales_week.fields(standing) if team is not None else "")
             + '"question_for_alex": ""} - prospect is null when none are needed.'
         )
+        try:
+            from app.services.departments.learning import outreach_record
+            learned = outreach_record(company["id"])
+        except Exception as e:
+            log.warning(f"[{dept['name']}] outreach record unavailable: {e}")
+            learned = {}
         context = {"numbers": numbers, "what_your_earlier_moves_led_to": recent,
+                   "what_our_outreach_led_to": learned,
                    # The rows themselves, not only their count: a week planned from "9
                    # researched" cannot say anything about which nine or what they are.
                    **({"your_team": team, "days_left_this_week": days,

@@ -353,6 +353,12 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 "buyer_role": "", "searches": given[:6]}
         if given:
             return plan
+        try:
+            from app.services.departments.learning import outreach_lines, outreach_record
+            learned = outreach_lines(outreach_record(self.company_id))
+        except Exception as e:
+            log.warning(f"[SDR] outreach record unavailable: {e}")
+            learned = ""
         data = self._llm_json_ctx(
             f"Plan where to find companies that would buy from US, in the segment "
             f"'{segment}'. What we sell is in the context above - work from that, not from "
@@ -374,6 +380,9 @@ class SalesDevelopmentRep(ContentBaseAgent):
             "Review sites, directories, agencies and articles about a category name no buyers. "
             "LinkedIn is not a source we read, so do not aim a search at it.\n"
             + (f"Signals already named: {'; '.join(plan['signals'])}\n" if plan["signals"] else "")
+            + (f"What our own emails have led to so far - lean toward what got answers, and "
+               f"do not repeat a search that only found companies that stayed silent once "
+               f"there are enough of them to mean something:\n{learned}\n" if learned else "")
             + 'Return JSON: {"signals": [str], "buyer_role": str, '
               '"searches": [{"business": str, "sign": str, "phrase": str}]}',
             recall_query=f"who buys from us {segment}",
