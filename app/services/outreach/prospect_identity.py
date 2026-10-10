@@ -30,8 +30,9 @@ def check_buyer_site(name, domain, segment, *, ask=None, we_sell: str = "",
     still is. It used to be answered only from a search snippet ("raises Series B for AI
     sales platform"), which is too little to tell a rival from a customer. Their own site
     says what they sell; the answer is a named field and the consequence is code's. A
-    competitor is a product a customer would choose INSTEAD of ours - one that does only
-    one of our jobs can still buy the rest (the owner's call, 2026-10-10).
+    competitor is any company whose product does one of our main jobs: Surfe (B2B
+    prospecting and enrichment) was sent a follow-up offering it an AI sales department,
+    and the founder's verdict was "it is a GTM tool itself, why would it buy?".
     """
     tracked = on_competitor_list(name, domain, competitors)
     if tracked:
@@ -54,11 +55,12 @@ def check_buyer_site(name, domain, segment, *, ask=None, we_sell: str = "",
            "IS and sells; an agency, consultant or directory serving that segment is not a "
            "member of it. A business can be a prospective buyer without documented purchase "
            "intent.\n" if segment else "")
-        + "Is its own core product the same thing OUR product is (given below) - would a "
-        "customer choose between them and us? A product that does only one of the jobs ours "
-        "does is not that: it can still buy the rest from us, so it is a possible buyer. "
-        "Sharing a technology or a customer market is not it either, and funding or growth "
-        "plans do not change the answer.\n"
+        + "Does its own core product do any one of the main jobs OUR product does (given "
+        "below), for its customers? Go job by job. If it does, it is a competitor: a company "
+        "that sells a job does not buy that job from someone else, and offering it what it "
+        "sells makes us look like we never read its site. Sharing only a technology or a "
+        "customer market is not doing the job, and funding or growth plans do not change "
+        "the answer.\n"
         # Reason first, booleans as choices: with `"sells_what_we_sell": false` as the
         # template's value, the model wrote "it is a competitor" in its reason and copied
         # false into the field - for every competitor tested.

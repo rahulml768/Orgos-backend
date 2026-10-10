@@ -467,9 +467,9 @@ class SalesDevelopmentRep(ContentBaseAgent):
             "Return JSON: {\"leads\": [{\"company\": str, \"domain\": str (or omit), "
             "\"why_fit\": str (the signal from evidence), \"why_now\": str, \"buyer_role\": str, "
             "\"entry_angle\": str, \"priority\": str, "
-            "\"sells_what_we_sell\": \"yes|no\" (is its core product the same thing ours is - "
-            "would a customer choose between it and us? Doing only one of the jobs ours does "
-            "is not that. Funding or growth plans do not change the answer)}]}",
+            "\"sells_what_we_sell\": \"yes|no\" (does its own core product do any one of the "
+            "main jobs ours does? A company that sells a job does not buy it. Funding or "
+            "growth plans do not change the answer)}]}",
             evidence,
             recall_query=f"lead list {segment}",
             max_tokens=2800,
