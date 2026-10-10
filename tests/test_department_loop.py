@@ -67,6 +67,13 @@ def test_nothing_found_never_wakes_anyone():
     assert should_wake([], None, NOW)[0] is False
 
 
+def test_a_decision_a_limit_stopped_is_looked_at_again_not_slept_on():
+    last = {"subject_ids": ["a"], "decision": "capped",
+            "recheck_after": (NOW + timedelta(days=3)).isoformat()}
+    wake, why = should_wake(["a"], last, NOW)
+    assert wake and "not started" in why
+
+
 # ── which parts of a decision are followed ──────────────────────────────────
 
 FOUND = [{"id": i} for i in ("a", "b", "c", "d")]

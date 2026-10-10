@@ -75,6 +75,12 @@ def should_wake(found_ids: list[str], last: dict | None, now: datetime,
     unseen = set(found_ids) - set(last.get("subject_ids") or [])
     if unseen:
         return True, f"{len(unseen)} not seen by the last decision"
+    # A decision a limit stopped from starting was never carried out, so it is not one to
+    # sleep on until its recheck date: measured, the first follow-up the pipeline owed was
+    # "capped" by a miscounted limit and would have waited three days. Looking again is
+    # bounded by the daily wake cap, which a capped decision counts against.
+    if last.get("decision") == "capped":
+        return True, "the last decision was not started - a limit stopped it"
     due = _when(last.get("recheck_after"))
     if due and now >= due:
         return True, "the director's own recheck date has come"
@@ -508,8 +514,12 @@ class DepartmentLoop:
         repo = InitiativeRepository()
         active = repo.with_steps(company_id)
         initiatives = {str(i["id"]): i for i in active}
+        # The same rule as the wake cap: the director's own new work, not every run the
+        # department recorded as "new". Prospect discovery and backlog passes write that
+        # decision too - 16 of them in one week - and the director, having started nothing,
+        # was told it had used the week's allowance and its follow-ups were not started.
         new_used = store.count_since(company_id, dept["name"], now - timedelta(days=7),
-                                     decision="new")
+                                     decision="new", kinds=(STALE_PIPELINE,))
         new_left = int(caps["max_new_initiatives_per_week"]) - new_used
         log.info(f"[{dept['name']}] waking {director.get('name')}: {len(found)} quiet lead(s) - {why}")
 
@@ -636,7 +646,9 @@ class DepartmentLoop:
             "- act: it is Sales' move now, and within what Sales may do alone.\n"
             "- wait: not now - they told us when to come back, the last attempt was turned "
             "down and there is nothing new to say, or it is not worth the team's time. Say "
-            "why.\n"
+            "why. Silence is not a turn-down: most people do not answer a first email, and "
+            "the follow-up after a quiet stretch is the work itself, not a repetition - it "
+            "does not need new information, only a reason to answer now.\n"
             "- ask_alex: what they are waiting on needs a decision above Sales - money, a "
             "discount, a promise about the product, another department. Say exactly what has "
             "to be decided. Nothing is drafted for these until it is.\n"
