@@ -237,7 +237,8 @@ class FakeStore:
             return getattr(self, "weekly", {"created_at": NOW.isoformat()})
         return self.last
 
-    def count_since(self, company_id, dept, since, decision=None):
+    def count_since(self, company_id, dept, since, decision=None, kinds=None):
+        self.counted_kinds = kinds
         return self.new if decision == "new" else self.wakes
 
     def record(self, row):
@@ -306,6 +307,8 @@ def test_a_director_woken_too_often_today_is_left_alone(wired):
     wired["store"].wakes = 4
     out = loop_mod.DepartmentLoop().run_for_company("co", company={"id": "co"}, now=NOW)
     assert out == {"wake_capped": 1} and wired["decided"] == []
+    # Only the director's quiet-lead wakes count - discovery runs must not spend the budget.
+    assert wired["store"].counted_kinds == (loop_mod.STALE_PIPELINE,)
 
 
 def test_without_its_memory_the_loop_stays_off(wired):

@@ -62,12 +62,14 @@ class DepartmentSignalRepository(BaseRepository):
                          .order("created_at", desc=True).limit(limit))
 
     def count_since(self, company_id: str, department: str, since: datetime,
-                    *, decision: str | None = None) -> int:
+                    *, decision: str | None = None, kinds: tuple | list | None = None) -> int:
         q = (self._db.table(self._table).select("id,payload")
              .eq("company_id", company_id).eq("department", department)
              .gte("created_at", since.isoformat()))
         if decision:
             q = q.eq("decision", decision)
+        if kinds:
+            q = q.in_("kind", list(kinds))
         # A request to Alex raised in the same wake as the work is not a wake of its own.
         return sum(1 for r in self._run(q) if not (r.get("payload") or {}).get("beside"))
 

@@ -490,7 +490,12 @@ class DepartmentLoop:
         wake, why = should_wake([f["id"] for f in found], last, now, answer)
         if not wake:
             return "quiet" if not found else "remembered"
-        woken_today = store.count_since(company_id, dept["name"], now - timedelta(days=1))
+        # The cap is on waking the director about quiet leads - so only those wakes count.
+        # Counting every signal let a morning of prospect discovery (five runs) spend the
+        # day's budget, and the first follow-up the pipeline ever owed (Surfe, five days
+        # quiet) was refused as "wake_capped" without the director ever seeing it.
+        woken_today = store.count_since(company_id, dept["name"], now - timedelta(days=1),
+                                        kinds=(STALE_PIPELINE,))
         if woken_today >= int(caps["max_wakes_per_day"]):
             log.info(f"[{dept['name']}] not woken: {woken_today} wakes in the last day")
             return "wake_capped"

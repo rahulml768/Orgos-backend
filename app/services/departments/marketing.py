@@ -396,8 +396,10 @@ class MarketingLoop:
             wake, why = should_wake([f["id"] for f in found], last, now, answer)
             if not wake:
                 return "quiet" if not found else "remembered"
-        if store.count_since(company_id, dept["name"], now - timedelta(days=1)) >= int(
-                caps["max_wakes_per_day"]):
+        # Only the director's own wakes count against its daily cap - mission step results
+        # and other runs are different work and must not spend it (see loop._department).
+        if store.count_since(company_id, dept["name"], now - timedelta(days=1),
+                             kinds=(WEEKLY, WATCH)) >= int(caps["max_wakes_per_day"]):
             return "wake_capped"
         director = self.loop._director(dept, charter)
         if not director:

@@ -198,7 +198,8 @@ class Store:
     def open_requests(self, company_id):
         return self.requests
 
-    def count_since(self, company_id, department, since, decision=None):
+    def count_since(self, company_id, department, since, decision=None, kinds=None):
+        self.counted_kinds = kinds
         return self.wakes
 
     def recent_work(self, company_id, days=14, department=None):
@@ -390,6 +391,8 @@ def test_a_director_woken_too_often_today_is_left_alone(wired):
     wired["store"].wakes = 4
     wired["approvals"] = [bundle("Approve all: Launch (3 posts)", 8)]
     assert run() == "wake_capped" and wired["decided"] == []
+    # Mission step results are not wakes of the director.
+    assert set(wired["store"].counted_kinds) == {WEEKLY, "MARKETING_PIPELINE"}
 
 
 def test_a_run_that_breaks_is_recorded_as_stuck_not_as_done(wired, monkeypatch):
