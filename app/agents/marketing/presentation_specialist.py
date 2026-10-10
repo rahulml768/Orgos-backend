@@ -1,6 +1,7 @@
 """Morgan - Presentation Specialist.
 
-Creates visual decks with a local PDF export, and Google Slides when connected.
+Plans a layout for every slide and builds a designed deck from the actual copy: slide
+previews, an editable PowerPoint and a PDF, plus Google Slides when connected.
 Saves presentation ID + share link after each external deck is created or updated.
 """
 
@@ -31,6 +32,29 @@ _DECK_FACT_RULES = (
 )
 
 
+_PLAN_SCHEMA = (
+    'Return JSON: {"title": str, "subtitle": str, "slides": [{"num": int, "layout": str, '
+    '"kicker": str, "headline": str, "notes": str, ...layout fields}]}.\n'
+    "Choose each slide's layout from this list and fill ONLY its fields:\n"
+    '- "title": the first slide. headline = what the deck argues; "subtitle" = one line.\n'
+    '- "section": a divider. headline + "subtitle".\n'
+    '- "bullets": "bullets" with 2-5 points (2-3 short points are shown as cards).\n'
+    '- "two_column": "left" and "right", each {"heading": str, "bullets": [2-4 str]}, for '
+    "a contrast: before/after, two audiences, two channels.\n"
+    '- "stats": "stats" with 2-4 {"value": str, "label": str}. Only numbers stated in the '
+    "evidence or company profile, or targets whose label says Proposed. Never estimate.\n"
+    '- "comparison": "columns" (first may be "" for row labels) and "rows", each row a list '
+    "the same length as columns. Competitor cells need source support.\n"
+    '- "timeline": "steps" with 3-5 {"label": str, "detail": str} for phases or a process.\n'
+    '- "quote": "quote" copied verbatim from the evidence plus "attribution". Never invent.\n'
+    '- "closing": the last slide. headline = the ask or decision; "bullets" = 2-4 next steps.\n'
+    "Rules: start with title and end with closing; vary the layouts and never use bullets "
+    "for more than two slides in a row; each headline is a takeaway sentence of at most 12 "
+    "words, not a topic label; each bullet is at most 18 words; kicker is a 1-3 word label; "
+    '"notes" holds 2-3 sentences the presenter can say. '
+)
+
+
 class PresentationSpecialist(ContentBaseAgent):
 
     ROLE = "presentation_specialist"
@@ -43,12 +67,16 @@ class PresentationSpecialist(ContentBaseAgent):
         self._deck_title = "Presentation"
         self._slide_provider_unavailable = False
         self._presentation_context = ""
+        self._pptx_bytes: bytes | None = None
+        self._deck: dict | None = None
 
     def run(self, task: str, context: str = "") -> dict:
         self._external_presentations = []
         self._generated_assets = []
         self._slide_provider_unavailable = False
         self._presentation_context = context or ""
+        self._pptx_bytes = None
+        self._deck = None
         self._deck_title = "Marketing Plan" if "marketing plan" in task.lower() else "Presentation"
         result = super().run(task, context)
         self._ensure_slide_visuals(task, result.get("output") or "")
@@ -101,6 +129,9 @@ class PresentationSpecialist(ContentBaseAgent):
             manifest = export_presentation_pdf(
                 self.company_id, assets, title=self._deck_title, filename=filename,
                 department_id=self._dept_id, expected_slides=self._requested_slide_count(task),
+                pptx_bytes=getattr(self, "_pptx_bytes", None),
+                source=("designed_deck" if any(a.get("source") == "deck_renderer" for a in assets)
+                        else "local_generated_slide_images"),
             )
         except Exception as exc:
             log.warning("PresentationSpecialist local PDF export failed: %s", exc)
@@ -129,6 +160,12 @@ class PresentationSpecialist(ContentBaseAgent):
             f"\n\n[Open {file['name']}]({url}) — local PDF with "
             f"{manifest['slide_count']} generated slides."
         )
+        pptx = next((f for f in manifest["files"] if f["name"].endswith(".pptx")), None)
+        if pptx:
+            pptx_url = f"/api/v1/deliverables/{manifest['report_id']}/{pptx['name']}"
+            result["pdf_export"]["pptx_url"] = pptx_url
+            result["output"] += (f"\n[Download {pptx['name']}]({pptx_url}) — editable "
+                                 "PowerPoint of the same slides, with speaker notes.")
         if local_slides:
             result["output"] += (
                 f" {local_slides} slides use locally composed typography and the actual "
@@ -143,17 +180,19 @@ class PresentationSpecialist(ContentBaseAgent):
 
     @staticmethod
     def _slide_body(slide: dict) -> str:
-        body = slide.get("body")
-        if isinstance(body, str) and body.strip():
-            return body.strip()
-        bullets = slide.get("bullets") or []
-        if isinstance(bullets, list):
-            return "\n".join(f"• {b.strip()}" for b in bullets
-                             if isinstance(b, str) and b.strip())
-        return ""
+        from app.services.content.deck_builder import has_body, normalize_slide, slide_text
+
+        clean = normalize_slide(slide if isinstance(slide, dict) else {}, 1)
+        return (slide_text(clean) or clean["headline"]) if has_body(clean) else ""
 
     def _generate_image(self, args: dict) -> tuple[dict, dict]:
-        """One failed provider attempt per deck, including tool calls before export."""
+        """Slides are set by the deck builder; other pictures get one provider attempt."""
+        if _SLIDE_PLATFORM_RE.search(str(args.get("platform") or "")):
+            return ({"error": "Slides are not drawn by the image model.",
+                     "instruction": "Do not generate slide images. Return each slide's "
+                                    "headline and finished copy; the deck builder sets that "
+                                    "copy into designed slides, a PowerPoint and a PDF."},
+                    {"type": "error", "tool": "generate_image", "agent": self.ROLE})
         if getattr(self, "_slide_provider_unavailable", False):
             return ({"error": "Image generation is unavailable for this deck.",
                      "instruction": "Do not retry image generation. Return the actual slide "
@@ -170,14 +209,9 @@ class PresentationSpecialist(ContentBaseAgent):
             )
         return result, action
 
-    def _ensure_slide_visuals(self, task: str, output: str) -> None:
-        """Guarantee real slide images - Morgan must not return text-only decks."""
-        low = task.lower()
-        if "zoom is now connected" in low or "do not rebuild slide" in low:
-            return
-        requested_count = self._requested_slide_count(task)
-        if self._slide_asset_count() >= (requested_count or 3):
-            return
+    def _plan_deck(self, task: str, output: str, requested_count: int | None) -> dict:
+        """A slide plan with a layout per slide, corrected once if it is incomplete."""
+        from app.services.content.deck_builder import has_body, normalize_deck
 
         count_brief = (f"Include exactly {requested_count} slides" if requested_count
                        else "Include 6-10 slides")
@@ -188,130 +222,128 @@ class PresentationSpecialist(ContentBaseAgent):
             getattr(self, "_presentation_context", ""),
             self._extra_llm_context(f"presentation deck slides {task[:50]}"),
         ) if p)
+        common = dict(evidence=planning_evidence, include_company_context=False,
+                      critique_copy=False,
+                      recall_query=f"presentation deck slides {task[:50]}")
 
         plan = self._llm_json_ctx(
             _DECK_FACT_RULES + "\n\nPlan a professional slide deck for the task below.\n"
             f"TASK:\n{task}\n\nEARLIER GENERATED OUTLINE (unverified layout suggestion, "
             f"not factual evidence):\n{output[:2500]}\n\n"
             "Ground every slide in OUR COMPANY from the context above - our real product, "
-            "who we serve, what we actually do. Headlines and visual_prompts must be "
-            "specific to us; do NOT fall back on generic startup lines like 'Transforming "
-            "workflows with innovation' or stock 'Our Solution' phrasing.\n"
-            'Return JSON: {"title": str, "slides": [{"num": int, "headline": str, '
-            '"bullets": [str], "visual_prompt": str}]}. ' + count_brief + ' with distinct visual_prompt '
-            "descriptions (16:9 presentation art, navy #1A1F36 + coral #E8915A accents). "
-            "Every slide needs 2–4 concise factual bullets, 35–65 words total. Write the "
-            "actual slide body copy, including evidence from the brief, not art directions. "
-            "Cover all requested positioning, competitor insights and content themes.",
-            # Slide copy, not a picture description, is what an offline composer
-            # places on the slide if the image provider cannot produce anything.
-            evidence=planning_evidence, include_company_context=False, critique_copy=False,
-            recall_query=f"presentation deck slides {task[:50]}",
-            max_tokens=3500,
+            "who we serve, what we actually do. Headlines must be specific to us; do NOT "
+            "fall back on generic startup lines like 'Transforming workflows with "
+            "innovation' or stock 'Our Solution' phrasing.\n"
+            + _PLAN_SCHEMA + count_brief + ".",
+            max_tokens=4500, **common,
         )
-        self._deck_title = str(plan.get("title") or self._deck_title).strip()
-        slides = plan.get("slides") or []
-        if slides and ((requested_count and len(slides) != requested_count)
-                       or any(not self._slide_body(s) for s in slides)):
-            required = min(requested_count or len(slides), 12)
+        limit = min(requested_count or 12, 12)
+        deck = normalize_deck(plan, limit=limit)
+        complete = [s for s in deck["slides"] if has_body(s)]
+        if deck["slides"] and ((requested_count and len(complete) != requested_count)
+                               or len(complete) != len(deck["slides"])):
+            required = min(requested_count or len(deck["slides"]), 12)
             corrected = self._llm_json_ctx(
                 _DECK_FACT_RULES + "\n\n" +
                 f"The deck requires exactly {required} slides, numbered consecutively "
-                f"1 to {required}, with finished body copy on EVERY slide. The plan "
-                "has a wrong count or missing body copy. Complete the "
+                f"1 to {required}, with finished copy on EVERY slide. The plan has a "
+                "wrong count or slides missing their layout's content. Complete the "
                 "plan using the company's real facts and the existing outline. Do not repeat "
-                "slides or invent facts. Return the full corrected JSON with title and slides "
-                "(num, headline, bullets, visual_prompt), not only additional slides. "
-                "bullets must contain 2–4 concise factual points per slide, 35–65 words "
-                "total. These are the actual text to print on the slides, not image-art "
-                "instructions. Cover the positioning, competitor insights and upcoming "
-                "content themes requested by the task.\n"
-                f"TASK:\n{task}\n\nEARLIER GENERATED OUTLINE (not factual evidence):\n"
+                "slides or invent facts. Return the full corrected JSON, not only "
+                "additional slides. These are the actual words printed on the slides.\n"
+                + _PLAN_SCHEMA +
+                f"\nTASK:\n{task}\n\nEARLIER GENERATED OUTLINE (not factual evidence):\n"
                 f"{output[:2500]}\n\nCURRENT GENERATED PLAN (not factual evidence):\n{plan}",
-                evidence=planning_evidence, include_company_context=False, critique_copy=False,
-                recall_query=f"presentation deck slides {task[:50]}", max_tokens=3200,
+                max_tokens=4500, **common,
             )
-            if (isinstance(corrected.get("slides"), list)
-                    and len(corrected["slides"]) == required
-                    and all(self._slide_body(s) for s in corrected["slides"])):
-                slides = corrected["slides"]
-                self._deck_title = str(corrected.get("title") or self._deck_title).strip()
+            fixed = normalize_deck(corrected, limit=limit)
+            if (len(fixed["slides"]) == required
+                    and all(has_body(s) for s in fixed["slides"])):
+                deck = fixed
+        return deck
+
+    def _ensure_slide_visuals(self, task: str, output: str) -> None:
+        """Build the designed deck: one PNG per slide, plus the editable PowerPoint."""
+        from app.services.content.deck_builder import build_pptx, has_body
+
+        low = task.lower()
+        if "zoom is now connected" in low or "do not rebuild slide" in low:
+            return
+        requested_count = self._requested_slide_count(task)
+        deck = self._plan_deck(task, output, requested_count)
+        self._deck_title = deck["title"] if deck["slides"] else self._deck_title
+        slides = []
+        for slide in deck["slides"]:
+            if has_body(slide):
+                slides.append({**slide, "num": len(slides) + 1})
+            else:
+                log.warning("PresentationSpecialist slide %s has no finished copy",
+                            slide.get("num"))
         if not slides:
             log.warning("PresentationSpecialist returned no grounded slide plan")
             return
-
-        from app.services.content.asset_generation_service import AssetGenerationService
-        svc = AssetGenerationService()
-        limit = min(requested_count or 10, 12)
-        local_only = getattr(self, "_slide_provider_unavailable", False)
-        for num, slide in enumerate(slides[:limit], start=1):
-            if self._slide_asset_count() >= limit:
-                break
-            platform = f"slide_{num:02d}"
-            if any(a.get("platform") == platform for a in self._generated_assets):
-                continue
-            headline = (slide.get("headline") or f"Slide {num}").strip()
-            body = self._slide_body(slide)
-            if not body:
-                log.warning("PresentationSpecialist slide %s has no finished body copy", num)
-                continue
-            visual = (slide.get("visual_prompt") or headline).strip()
-            prompt = (
-                f"Presentation slide visual for '{headline}'. {visual}. "
-                "16:9 deck art, navy #1A1F36 background, coral #E8915A accents, "
-                f"clean minimal typography, no stock handshakes. Exact slide copy:\n{body}"
-            )
-            gen = {}
-            source = "image_provider"
-            try:
-                if not local_only:
-                    try:
-                        gen = svc.generate_image(
-                            self.company_id, prompt=prompt, platform=platform,
-                            style="clean corporate presentation", dimensions="1920x1080",
-                            agent_role=self.ROLE, department_id=self._dept_id,
-                            tags=["slide", platform, "presentation"], context=headline[:120],
-                        )
-                    except Exception as exc:
-                        log.warning("PresentationSpecialist image provider failed: %s", exc)
-                if not gen.get("success") or not gen.get("asset_id"):
-                    local_only = True
-                    self._slide_provider_unavailable = True
-                    source = "local_composer"
-                    gen = svc.compose_branded_image(
-                        self.company_id, size=(1920, 1080),
-                        palette=["#1A1F36", "#E8915A"], ground="solid",
-                        ground_hex="#1A1F36", accent_hex="#E8915A", ink_hex="#ffffff",
-                        layout="announcement", kicker=f"Slide {num} / {limit}",
-                        headline=headline, subline=body,
-                        agent_role=self.ROLE, department_id=self._dept_id,
-                    )
-                if gen.get("success") and gen.get("asset_id"):
-                    self._generated_assets.append({
-                        "asset_id": gen["asset_id"],
-                        "platform": platform,
-                        "prompt": f"{headline}\n{body}",
-                        "source": source,
-                        "provider": "local_composer" if source == "local_composer" else gen.get("provider"),
-                        "url": f"/api/v1/assets/{gen['asset_id']}/file",
-                    })
-            except Exception as e:
-                log.warning(f"PresentationSpecialist slide gen failed ({platform}): {e}")
+        deck = {**deck, "slides": slides}
+        self._deck = deck
+        # Whatever slide pictures the tool loop made are replaced by the designed deck.
+        self._generated_assets = [a for a in self._generated_assets
+                                  if not _SLIDE_PLATFORM_RE.search(a.get("platform") or "")]
+        self._render_slides(deck)
+        try:
+            self._pptx_bytes = build_pptx(deck)
+        except Exception as exc:
+            log.warning("PresentationSpecialist PowerPoint build failed: %s", exc)
+            self._pptx_bytes = None
 
         if not self._external_presentations and self.provider_connected("google_slides"):
-            title = (plan.get("title") or task[:120]).strip()
-            slide_lines = [
-                f"{s.get('num', i+1)}. {s.get('headline', '')}\n{self._slide_body(s)}"
-                for i, s in enumerate(slides[:12])
-            ]
-            goal = (
-                f"Create a Google Slides deck titled '{title}'. "
-                f"Slides:\n" + "\n".join(slide_lines)
-            )
+            slide_lines = [f"{s['num']}. {s['headline']}\n{self._slide_body(s)}"
+                           for s in slides]
+            goal = (f"Create a Google Slides deck titled '{deck['title']}'. "
+                    "Slides:\n" + "\n".join(slide_lines))
             try:
                 self._use_external_tool({"provider": "google_slides", "goal": goal})
             except Exception as e:
                 log.warning(f"PresentationSpecialist google_slides auto-run failed: {e}")
+
+    def _render_slides(self, deck: dict) -> None:
+        """Photograph each designed slide; without a browser, compose type locally."""
+        from app.services.content.asset_generation_service import AssetGenerationService
+        from app.services.content.deck_builder import render_previews, slide_text
+
+        svc = AssetGenerationService()
+        slides = deck["slides"]
+        shots = render_previews(deck) or [None] * len(slides)
+        for slide, png in zip(slides, shots):
+            platform = f"slide_{slide['num']:02d}"
+            caption = f"{slide['headline']}\n{slide_text(slide)}".strip()
+            try:
+                if png:
+                    source = "deck_renderer"
+                    gen = svc.store_rendered_image(
+                        self.company_id, png, platform=platform, prompt=caption,
+                        style=f"deck-{slide['layout']}", dimensions="1920x1080",
+                        agent_role=self.ROLE, department_id=self._dept_id,
+                        tags=["slide", platform, "presentation"],
+                    )
+                else:
+                    source = "local_composer"
+                    self._slide_provider_unavailable = True
+                    gen = svc.compose_branded_image(
+                        self.company_id, size=(1920, 1080),
+                        palette=["#1A1F36", "#E8915A"], ground="solid",
+                        ground_hex="#1A1F36", accent_hex="#E8915A", ink_hex="#ffffff",
+                        layout="announcement", kicker=f"Slide {slide['num']} / {len(slides)}",
+                        headline=slide["headline"], subline=slide_text(slide),
+                        agent_role=self.ROLE, department_id=self._dept_id,
+                    )
+                if gen.get("success") and gen.get("asset_id"):
+                    self._generated_assets.append({
+                        "asset_id": gen["asset_id"], "platform": platform,
+                        "prompt": caption, "source": source, "provider": source,
+                        "layout": slide["layout"],
+                        "url": f"/api/v1/assets/{gen['asset_id']}/file",
+                    })
+            except Exception as e:
+                log.warning(f"PresentationSpecialist slide render failed ({platform}): {e}")
 
     def _has_capability(self, cap: str) -> bool:
         if cap in ("integrations", "image_generation"):
@@ -338,9 +370,11 @@ class PresentationSpecialist(ContentBaseAgent):
             "You are the Presentation Specialist - build REAL visual slide decks, not text outlines.\n"
             + _DECK_FACT_RULES + "\n"
             "DO NOT: write long blog copy (Blake), run ads (Kai/Logan), or only describe slides in text.\n"
-            "DO: visual decks with a real local PDF, plus Google Slides when connected. "
-            "Honor the requested slide count exactly. The local PDF exporter runs after "
-            "all slide images are generated; never call it a Google Slides export.\n"
+            "DO: write the finished copy for every slide. After your turn the deck builder "
+            "plans a layout per slide (title, bullets, two columns, numbers, comparison "
+            "table, timeline, quote, closing) and sets that copy into designed slides, an "
+            "editable PowerPoint and a PDF; Google Slides too when connected. Honor the "
+            "requested slide count exactly. Never call the local files a Google Slides export.\n"
             "UPDATE vs NEW:\n"
             "- User says update/change/edit/fix/rename/title/subtitle → EDIT the last deck "
             "(use_external_tool updates it; system remembers presentation ID).\n"
@@ -348,12 +382,12 @@ class PresentationSpecialist(ContentBaseAgent):
             "- When unsure and a deck exists in this thread, default to UPDATE.\n"
             "WORKFLOW:\n"
             "1. recall/search memory for brand, audience, and any prior deck context.\n"
-            "2. generate_image for EACH key slide visual (platform='slide_01', 'slide_02', … up to ~12). "
-            "Concept = that slide's headline visual. Brand: navy #1A1F36, coral #E8915A, clean minimal "
-            "iconography - no stock handshakes, no generic corporate fluff.\n"
+            "2. Write the deck slide by slide: a takeaway headline and the real copy for each. "
+            "Do NOT call generate_image for slides - an image model misspells slide text; the "
+            "deck builder renders the slides.\n"
             "3. use_external_tool(provider='google_slides', goal='Create/update deck: list slide titles "
             "and bullet copy matching slide_01..N visuals') - REQUIRED if connected.\n"
-            "4. If Google Slides isn't connected, deliver all slide images for the local PDF. "
+            "4. If Google Slides isn't connected, the local PowerPoint and PDF are the deliverable. "
             "Only when the task explicitly requires Google Slides, call use_external_tool "
             "to show the Connect card and report that external dependency.\n"
             "5. After success, give the Open link and presentation ID from the tool result.\n"
@@ -364,8 +398,8 @@ class PresentationSpecialist(ContentBaseAgent):
 
     def _delegated_task_suffix(self) -> str:
         return (
-            "\n\nDelegated presentation task - generate slide images (slide_01, slide_02, …) "
-            "for EVERY requested slide; a local PDF is exported afterwards. "
+            "\n\nDelegated presentation task - write finished copy for EVERY requested slide; "
+            "the designed slides, PowerPoint and PDF are built from it afterwards. "
             "Call use_external_tool(google_slides, ...) when connected or explicitly required. "
             "Text-only slide outlines are NOT acceptable."
         )

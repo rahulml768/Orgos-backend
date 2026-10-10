@@ -1383,6 +1383,32 @@ class AssetGenerationService:
                 "width": W, "height": H, "logo_used": bool(logo_img),
                 "layout": layout, "generated_background": bool(background_path)}
 
+    def store_rendered_image(
+        self,
+        company_id: str,
+        png_bytes: bytes,
+        *,
+        platform: str,
+        prompt: str,
+        style: str,
+        dimensions: str,
+        agent_role: str = "",
+        department_id: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict:
+        """Keep a PNG something else rendered as an ordinary asset of this company."""
+        if not png_bytes.startswith(b"\x89PNG"):
+            return {"success": False, "error": "not a PNG image"}
+        asset_id = str(uuid.uuid4())
+        path = self._store_image(company_id, asset_id, png_bytes)
+        self._save_to_db(
+            asset_id=asset_id, company_id=company_id, asset_type="image",
+            prompt=prompt[:500], full_prompt=prompt[:1000], platform=platform,
+            style=style, dimensions=dimensions, file_path=str(path),
+            agent_role=agent_role, department_id=department_id, tags=tags or [],
+        )
+        return {"success": True, "asset_id": asset_id, "file_path": str(path)}
+
     #: The canvas every art direction was drawn against. Its pixel values - margins,
     #: type sizes, the 760 constant in the headline fit - only mean what they were meant
     #: to mean at this width, so the page is laid out here and scaled afterwards.

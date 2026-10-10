@@ -215,22 +215,62 @@ def test_agent_missing_slides_has_no_pdf_success(storage):
     assert not storage[1].exists()
 
 
-@pytest.mark.parametrize("initial_plan_count", [6, 10])
-def test_requested_ten_slides_does_not_stop_after_three(storage, monkeypatch, initial_plan_count):
+def png_bytes(color="navy"):
+    import io
+    buffer = io.BytesIO()
+    with Image.new("RGB", (320, 180), color) as image:
+        image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def deck_agent(storage, monkeypatch):
+    """A Morgan whose rendered slides land in the test's company folder, not the DB."""
     from app.agents.marketing.presentation_specialist import PresentationSpecialist
-    from app.services.content.asset_generation_service import AssetGenerationService
+    from app.services.content import asset_generation_service as generation
 
     agent = object.__new__(PresentationSpecialist)
     agent.company_id = "company-a"
     agent.node = {"department_id": "marketing", "role": "presentation_specialist"}
-    agent._generated_assets = [slide(storage, "company-a", n) for n in range(1, 4)]
+    agent._generated_assets = []
     agent._external_presentations = []
     agent._deck_title = "Marketing Plan"
+    agent._artifacts = []
+    monkeypatch.setattr(generation, "_STORAGE_ROOT", storage[0])
+    monkeypatch.setattr(generation.AssetGenerationService, "_save_to_db",
+                        lambda *args, **kwargs: None)
+    monkeypatch.setattr(generation.AssetGenerationService, "generate_image",
+                        lambda *args, **kwargs: pytest.fail("Slides are never drawn by a model"))
+    monkeypatch.setattr(agent, "provider_connected", lambda _: False)
+    return agent
+
+
+def layered_plan(count):
+    layouts = [
+        {"layout": "title", "headline": "Zavorik runs marketing for small teams",
+         "subtitle": "Q4 plan for the founder"},
+        {"layout": "two_column", "headline": "Two channels carry the plan",
+         "left": {"heading": "Content", "bullets": ["Weekly articles", "SEO audit"]},
+         "right": {"heading": "Sales", "bullets": ["Verified buyers", "Personal outreach"]}},
+        {"layout": "comparison", "headline": "Where we differ",
+         "columns": ["", "Zavorik", "Agency"],
+         "rows": [["Who works", "AI departments", "Agency staff"]]},
+        {"layout": "timeline", "headline": "Proposed rollout",
+         "steps": [{"label": "Oct", "detail": "Pilot"}, {"label": "Nov", "detail": "Launch"}]},
+    ]
+    slides = [dict(layouts[n % len(layouts)], num=n + 1) for n in range(count - 1)]
+    slides.append({"num": count, "layout": "closing", "headline": "Approve the plan",
+                   "bullets": [f"Verified company detail {count}"]})
+    return {"title": "Zavorik Marketing Plan", "slides": slides}
+
+
+@pytest.mark.parametrize("initial_plan_count", [6, 10])
+def test_requested_ten_slides_does_not_stop_short(storage, monkeypatch, initial_plan_count):
+    from app.services.content import deck_builder
+
+    agent = deck_agent(storage, monkeypatch)
+    agent._generated_assets = [slide(storage, "company-a", n) for n in range(1, 4)]
     prompts = []
-    plan = {"title": "Zavorik Marketing Plan", "slides": [
-        {"num": n, "headline": f"Headline {n}", "visual_prompt": f"Slide-specific visual {n}",
-         "bullets": [f"Verified company detail {n}", f"Requested content theme {n}"]}
-        for n in range(1, 11)]}
+    plan = layered_plan(10)
 
     def planner(instruction, **kwargs):
         prompts.append(instruction)
@@ -238,45 +278,56 @@ def test_requested_ten_slides_does_not_stop_after_three(storage, monkeypatch, in
             return {**plan, "slides": plan["slides"][:initial_plan_count]}
         return plan
 
-    def generate(_, company_id, **kwargs):
-        number = int(kwargs["platform"].split("_")[1])
-        return {"success": True, "asset_id": slide(storage, company_id, number)["asset_id"]}
-
     monkeypatch.setattr(agent, "_llm_json_ctx", planner)
-    monkeypatch.setattr(agent, "provider_connected", lambda _: False)
-    monkeypatch.setattr(AssetGenerationService, "generate_image", generate)
+    monkeypatch.setattr(deck_builder, "render_previews",
+                        lambda deck, *a: [png_bytes() for _ in deck["slides"]])
     agent._ensure_slide_visuals("Create 10 slides", "Company-specific copy")
     assert agent._slide_asset_count() == 10
+    assert all(a["source"] == "deck_renderer" for a in agent._generated_assets)
     assert "Include exactly 10 slides" in prompts[0]
+    assert '"two_column"' in prompts[0] and '"timeline"' in prompts[0]
     assert len(prompts) == (2 if initial_plan_count == 6 else 1)
 
 
-@pytest.mark.parametrize("provider_raises", [False, True])
-def test_failed_provider_uses_actual_local_copy_for_ten_pngs_and_pdf(
-        storage, monkeypatch, provider_raises):
+def test_designed_deck_publishes_pdf_and_editable_pptx(storage, monkeypatch):
+    from pptx import Presentation
     from app.agents.marketing.content_base import ContentBaseAgent
-    from app.agents.marketing.presentation_specialist import PresentationSpecialist
-    from app.services.content import asset_generation_service as generation
-    from app.services.content import brand_canvas
+    from app.services.content import deck_builder
 
-    agent = object.__new__(PresentationSpecialist)
-    agent.company_id = "company-a"
-    agent.node = {"department_id": "marketing", "role": "presentation_specialist"}
-    agent._artifacts = []
+    agent = deck_agent(storage, monkeypatch)
+    monkeypatch.setattr(ContentBaseAgent, "run", lambda *args: {"output": "Grounded slide plan"})
+    monkeypatch.setattr(agent, "_llm_json_ctx", lambda *args, **kwargs: layered_plan(5))
+    monkeypatch.setattr(deck_builder, "render_previews",
+                        lambda deck, *a: [png_bytes() for _ in deck["slides"]])
+    result = agent.run("Create Marketing Plan: 5 slides, local PDF named marketing_plan.pdf.")
+    assert result["pdf_export"]["success"] is True
+    names = [f["name"] for f in result["files"]]
+    assert names[:2] == ["marketing_plan.pdf", "marketing_plan.pptx"]
+    deck = Presentation(result["files"][1]["path"])
+    assert len(deck.slides) == 5
+    text = " ".join(sh.text_frame.text for s in deck.slides for sh in s.shapes
+                    if sh.has_text_frame)
+    assert "Two channels carry the plan" in text and "Approve the plan" in text
+    assert "Verified company detail 5" in deck.slides[4].notes_slide.notes_text_frame.text
+    assert "editable PowerPoint" in result["output"]
+    assert result["pdf_export"]["pptx_url"].endswith("/marketing_plan.pptx")
+    assert len(PdfReader(result["files"][0]["path"]).pages) == 5
+
+
+def test_without_browser_local_composer_uses_actual_copy_for_pngs_and_pdf(
+        storage, monkeypatch):
+    from app.agents.marketing.content_base import ContentBaseAgent
+    from app.services.content import asset_generation_service as generation
+    from app.services.content import brand_canvas, deck_builder
+
+    agent = deck_agent(storage, monkeypatch)
     plan = {"title": "Zavorik Marketing Plan", "slides": [
         {"num": n, "headline": f"Zavorik positioning point {n}",
          "bullets": [f"Alex routes the requested work to department {n}.",
-                     "The founder reviews the returned work before critical actions."],
-         "visual_prompt": "Company typography and a factual workflow diagram"}
+                     "The founder reviews the returned work before critical actions."]}
         for n in range(1, 11)]}
-    provider_calls, composed = [], []
+    composed = []
     original = generation.AssetGenerationService.compose_branded_image
-
-    def failed_provider(*args, **kwargs):
-        provider_calls.append(kwargs)
-        if provider_raises:
-            raise RuntimeError("image provider is unavailable")
-        return {"success": False, "error": "image provider is unavailable"}
 
     def compose(service, company_id, **kwargs):
         composed.append(kwargs)
@@ -284,16 +335,11 @@ def test_failed_provider_uses_actual_local_copy_for_ten_pngs_and_pdf(
 
     monkeypatch.setattr(ContentBaseAgent, "run", lambda *args: {"output": "Grounded slide plan"})
     monkeypatch.setattr(agent, "_llm_json_ctx", lambda *args, **kwargs: plan)
-    monkeypatch.setattr(agent, "provider_connected", lambda _: False)
-    monkeypatch.setattr(generation, "_STORAGE_ROOT", storage[0])
-    # Use the real local renderer and PNG/PDF writers without network or DB writes.
+    monkeypatch.setattr(deck_builder, "render_previews", lambda *a: None)  # no browser
     monkeypatch.setattr(brand_canvas, "font_file", lambda *args, **kwargs: None)
-    monkeypatch.setattr(generation.AssetGenerationService, "_save_to_db", lambda *args, **kwargs: None)
-    monkeypatch.setattr(generation.AssetGenerationService, "generate_image", failed_provider)
     monkeypatch.setattr(generation.AssetGenerationService, "compose_branded_image", compose)
 
     result = agent.run("Create Marketing Plan: 10 slides, local PDF named marketing_plan.pdf.")
-    assert len(provider_calls) == 1
     assert len(composed) == 10
     assert all(c["size"] == (1920, 1080) for c in composed)
     assert "Alex routes the requested work to department 10." in composed[-1]["subline"]
@@ -301,10 +347,23 @@ def test_failed_provider_uses_actual_local_copy_for_ten_pngs_and_pdf(
     assert result["pdf_export"]["success"] is True
     assert result["pdf_export"]["locally_composed_slides"] == 10
     assert len(PdfReader(result["files"][0]["path"]).pages) == 10
+    assert result["files"][1]["name"] == "marketing_plan.pptx"
     assert len(list((storage[0] / "company-a").glob("*.png"))) == 10
     assert "locally composed typography" in result["output"]
-    captions = Path(result["files"][1]["path"]).read_text(encoding="utf-8")
+    captions = Path(result["files"][2]["path"]).read_text(encoding="utf-8")
     assert "Alex routes the requested work to department 10." in captions
+
+
+def test_slide_images_from_the_tool_loop_are_refused(monkeypatch):
+    from app.agents.marketing.content_base import ContentBaseAgent
+    from app.agents.marketing.presentation_specialist import PresentationSpecialist
+
+    agent = object.__new__(PresentationSpecialist)
+    monkeypatch.setattr(ContentBaseAgent, "_generate_image",
+                        lambda *args: pytest.fail("Slide text must not go to an image model"))
+    result, action = agent._generate_image({"platform": "slide_03", "concept": "Slide copy"})
+    assert action["type"] == "error"
+    assert "Do not generate slide images" in result["instruction"]
 
 
 def test_empty_slide_body_cannot_be_presented_as_local_success(storage, monkeypatch):
@@ -394,6 +453,8 @@ def test_deck_planning_uses_supplied_evidence_and_neutral_profile_without_brand_
     monkeypatch.setattr(AssetGenerationService, "generate_image", lambda *args, **kwargs: {
         "success": True, "asset_id": str(uuid.uuid4()), "provider": "mock",
     })
+    monkeypatch.setattr(agent, "_render_slides", lambda deck: None)
+    monkeypatch.setattr("app.services.content.deck_builder.build_pptx", lambda deck: b"")
     neutral = agent._extra_llm_context("slide comparison")
     assert "name: Zavorik" in neutral and "free early access" in neutral
     assert misleading not in neutral

@@ -26,13 +26,19 @@ def export_presentation_pdf(
     filename: str = "presentation.pdf",
     department_id: str | None = None,
     expected_slides: int | None = None,
+    pptx_bytes: bytes | None = None,
+    source: str = "local_generated_slide_images",
 ) -> dict:
     """Publish a real PDF and a normal deliverable manifest, or raise before publishing.
+
+    `pptx_bytes`, when given, is the editable PowerPoint of the same slides; it is
+    published beside the PDF under the same name with a .pptx extension.
 
     Asset paths and URLs supplied by a model are never read. UUID asset IDs select
     canonical PNG files inside the resolved company folder. Every requested slide
     must exist and decode; no missing slide is silently omitted.
     """
+    deck_source = source  # `source` is reused below for each opened slide image
     if not _COMPONENT.fullmatch(company_id or ""):
         raise ValueError("Invalid company ID for presentation export")
     if (not _PDF_NAME.fullmatch(filename or "") or ".." in filename
@@ -112,6 +118,12 @@ def export_presentation_pdf(
     # The checker reads native text artifacts; a raster PDF has no extractable
     # text. Keep the actual supplied slide captions beside it, without claiming
     # they are an OCR transcript or a substitute for the PDF itself.
+    files = [file]
+    if pptx_bytes:
+        pptx_name = f"{Path(filename).stem}.pptx"
+        (base / pptx_name).write_bytes(pptx_bytes)
+        files.append(reports.ResearchDeliverableService()._file_entry(
+            base / pptx_name, "pptx", pptx_name))
     captions_name = f"{Path(filename).stem}-slide-captions.md"
     captions_path = base / captions_name
     caption_lines = [f"# {title} - slide captions", "",
@@ -127,8 +139,8 @@ def export_presentation_pdf(
     )
     manifest = {
         "report_id": report_id, "title": title, "report_type": "presentation",
-        "department_id": department_id, "files": [file, captions], "slide_count": count,
-        "source": "local_generated_slide_images",
+        "department_id": department_id, "files": [*files, captions], "slide_count": count,
+        "source": deck_source,
         "slides": [{"number": n, "asset_id": slides[n][0], "caption": slides[n][2]}
                    for n in sorted(slides)],
         "summary_points": [f"Slide {n}: {slides[n][2]}" for n in sorted(slides)
