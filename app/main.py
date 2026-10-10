@@ -1,6 +1,7 @@
 import asyncio
 import os
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, Request
@@ -105,6 +106,38 @@ async def _step(label: str, service, method: str, *args, timeout: float | None =
         return None
 
 
+async def _step_per_company(label: str, service, *, budget: float = AGENT_STEP_TIMEOUT_SECONDS):
+    """A heavy job run per company - a few at a time, fairly - instead of one long walk.
+
+    Same contract as _step: never raises, never holds the tick past its budget. See
+    core/company_fanout for why the walk over every company had to become this.
+    """
+    if service is None:
+        return None
+    from app.core.company_fanout import fresh, run_per_company
+    from app.repositories.company_repository import CompanyRepository
+
+    make = fresh(service)
+
+    def run():
+        companies = CompanyRepository().get_all() or []
+        return run_per_company(
+            label, companies,
+            lambda company: make().run_for_company(company["id"], company=company),
+            budget_seconds=budget)
+
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(run), timeout=budget + 120)
+    except asyncio.CancelledError:
+        raise
+    except (asyncio.TimeoutError, TimeoutError):
+        log.error(f"Heartbeat: {label} TIMED OUT listing or dispatching companies")
+        return None
+    except Exception as e:
+        log.warning(f"Heartbeat: {label} failed - {e}")
+        return None
+
+
 async def _heartbeat_loop():
     """Proactive heartbeat - wakes every 30 min. Emits daily briefings at
     BRIEFING_HOUR and pulls trusted RSS news every NEWS_EVERY_HOURS. Both are
@@ -195,6 +228,7 @@ async def _heartbeat_loop():
     last_maint_date = None
 
     while True:
+        tick_started = time.monotonic()
         try:
             now = datetime.now()
             # The briefing hour is no longer checked here at all - it is checked per
@@ -324,8 +358,7 @@ async def _heartbeat_loop():
             # piece out across those channels, and publishes what is waiting on nothing we
             # do not already have. Auto-publish is per-company opt-in; without it this
             # still places and still raises ONE approval per piece instead of three.
-            mkt = await _step("marketing", marketing, "run_for_all_companies",
-                              timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            mkt = await _step_per_company("marketing", marketing) or {}
             if mkt.get("published") or mkt.get("placed") or mkt.get("gated"):
                 log.info(f"Marketing tick: {mkt}")
 
@@ -399,25 +432,21 @@ async def _heartbeat_loop():
 
             # New evidence can become prepared work during the day, independently
             # of the daily review's already-ran marker. The queue owns dedupe.
-            work = await _step("proactive work", proactive_work, "run_for_all_companies",
-                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            work = await _step_per_company("proactive work", proactive_work) or {}
             if any(work.values()):
                 log.info(f"Proactive work: {work}")
 
             # Departments that notice things in their own area. The watchers are queries;
             # a director is woken only when one finds something not already decided about,
             # and its work runs here, within the department's caps.
-            noticed = await _step("department loop", departments, "run_for_all_companies",
-                                  timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            noticed = await _step_per_company("department loop", departments) or {}
             if any(noticed.values()):
                 log.info(f"Department loop: {noticed}")
 
             # A plan's steps, each handed to its team on the day the plan gave it. One
             # step per company per tick: it is a department's worth of work, and the plan
             # is the schedule - nothing here decides a date of its own.
-            moved = await _step("initiative steps", initiative_runner,
-                                "run_for_all_companies",
-                                timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            moved = await _step_per_company("initiative steps", initiative_runner) or {}
             if any(moved.values()):
                 log.info(f"Initiative steps: {moved}")
 
@@ -552,7 +581,15 @@ async def _heartbeat_loop():
         # the service for exceeding its memory says only that it happened; this says what
         # it was doing and what was holding the memory - see core/memory_probe.py.
         memory_probe.tick("after heartbeat tick")
-        await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+        # Start to start, not end to start: a tick that took twenty minutes used to be
+        # followed by thirty more of sleep, so "every 30 minutes" quietly became every 50,
+        # and got slower with every company added. A floor keeps an overrunning tick from
+        # spinning.
+        elapsed = time.monotonic() - tick_started
+        if elapsed > HEARTBEAT_INTERVAL_SECONDS:
+            log.warning(f"Heartbeat: tick took {elapsed / 60:.0f} min - longer than the "
+                        f"{HEARTBEAT_INTERVAL_SECONDS // 60}-min interval")
+        await asyncio.sleep(max(60.0, HEARTBEAT_INTERVAL_SECONDS - elapsed))
 
 
 @asynccontextmanager

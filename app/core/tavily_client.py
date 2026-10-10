@@ -7,6 +7,7 @@ Quality controls so agents don't act on junk:
   - topic "news" + time_range → recent results for time-sensitive queries
   - relevance score filtering → drops low-confidence / off-topic hits
 """
+import os
 import re
 import threading
 import time
@@ -117,9 +118,49 @@ _ACCOUNT_BLOCKED = {401, 402, 403, 429, 432, 433}
 _last_block: dict = {"at": 0.0, "status": 0}
 
 
+#: Searches one workspace may make in a day on the shared key. The key is the platform's,
+#: not the customer's: on 2026-10-10 its plan ran out and every workspace's Sales stopped at
+#: once. One busy workspace must not be able to do that to the rest. In memory, per process
+#: - a fairness guard, not billing - and searches served from the dedup cache are free.
+DAILY_SEARCHES_PER_COMPANY = int(os.getenv("TAVILY_DAILY_SEARCHES_PER_COMPANY", "200") or 200)
+_spent: dict[tuple[str, str], int] = {}
+_spent_lock = threading.Lock()
+
+
+def _current_company() -> str | None:
+    try:
+        from app.core.token_context import get_agent_ctx
+        ctx = get_agent_ctx()
+        return str(ctx.company_id) if ctx and ctx.company_id else None
+    except Exception:
+        return None
+
+
+def _over_budget(company_id: str | None, *, spend: bool) -> bool:
+    """True when this workspace has used today's allowance; with spend, count one search."""
+    if not company_id:
+        return False
+    import time as _t
+    key = (company_id, _t.strftime("%Y-%m-%d", _t.gmtime()))
+    with _spent_lock:
+        used = _spent.get(key, 0)
+        if used >= DAILY_SEARCHES_PER_COMPANY:
+            return True
+        if spend:
+            _spent[key] = used + 1
+            if len(_spent) > 5000:                  # old days, many workspaces
+                for k in [k for k in _spent if k[1] != key[1]]:
+                    _spent.pop(k, None)
+    return False
+
+
 def unavailable_reason(within_s: float = 300) -> str:
     """A plain sentence when web search is currently blocked at the account level, else ''."""
     import time as _t
+    if _over_budget(_current_company(), spend=False):
+        return (f"Web search is paused for this workspace today - it has used its "
+                f"{DAILY_SEARCHES_PER_COMPANY} searches for the day. This is not a sign that "
+                f"nothing exists; searching resumes tomorrow (UTC).")
     if _last_block["status"] and _t.time() - _last_block["at"] < within_s:
         return (f"Web search is unavailable right now - the search provider refused the "
                 f"account (HTTP {_last_block['status']}: usage limit or credit). This is not "
@@ -165,6 +206,12 @@ def web_search(
     if cached is not None:
         log.info(f"Tavily '{query[:50]}' → served from dedup cache ({len(cached)} results, 0 API calls)")
         return list(cached)
+
+    company_id = _current_company()
+    if _over_budget(company_id, spend=True):
+        log.warning(f"Tavily: workspace {company_id[:8]} has used its "
+                    f"{DAILY_SEARCHES_PER_COMPANY} searches today - '{query[:40]}' not sent")
+        return []
 
     payload: dict = {
         "api_key": TAVILY_API_KEY,
