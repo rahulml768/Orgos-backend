@@ -1363,7 +1363,9 @@ class IntentRouter:
             "artefact is expected to exist afterwards.\n"
             "BUT \"NEVER ALEX'S\" IS ABOUT ARTEFACTS, NOT ABOUT EVERYTHING. Some work has "
             "no department and never will: the founder's own diary and availability, the "
-            "company's own records and memory, the approvals queue, whether an account is "
+            "company's own records and memory - including what each team has done or is "
+            "doing on its own (its missions and their steps, the prospects it found, the "
+            "emails it sent, when it last ran) - the approvals queue, whether an account is "
             "connected. Alex holds those tools herself and no specialist can be handed "
             "them. Route that work \"chat\" with needs_tools true - never ask_owner "
             "(there is no owner to choose between), never delegate (there is nobody to "
@@ -1663,7 +1665,8 @@ class IntentRouter:
             "  IT IS ABOUT NEW WORK ONLY. A question ABOUT work that already exists - who owns the "
             "current/open tasks, who is doing what, what is everyone working on, the status of "
             "ongoing work - is not new work and must never be ask_owner. That is a read: choose "
-            "\"chat\", and Alex answers from the real task data (each task already has an assignee). "
+            "\"chat\", and Alex answers from the real records (tasks, missions, and each team's "
+            "own runs). "
             "The tell is tense and reference: asking to START something unassigned is ask_owner; "
             "asking who is ALREADY on existing tasks is chat.\n"
             + approval_block +
@@ -1854,7 +1857,11 @@ class IntentRouter:
                 "company context and asks the designer for the image) - not a paid campaign, "
                 "not a director split, and not a follow-up question. When they say rivals are "
                 "visible and we are not, that is the same kind of work: show up, do not file a "
-                "research report and ask which competitor to study."
+                "research report and ask which competitor to study. "
+                "A question about what a team HAS done or IS doing - its missions, what it ran "
+                "on its own, what it sent, whether it is working - is not a request for new "
+                "work and not a broken condition: it is a read of the company's own records, "
+                "which Alex holds herself. Keep that chat."
             )
         convo = self._recent_context(history)
         system += (

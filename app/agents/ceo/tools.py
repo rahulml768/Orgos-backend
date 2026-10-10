@@ -130,6 +130,21 @@ _HANDLER_TOOLS = [
            "request_id": {"type": "string"}}, ["outcome"]),
     _tool("task_overview",        "Get an intelligent breakdown of internal tasks: counts by status, by department, and stale items (pending too long, need attention). Use when the user asks what's pending/blocked/stuck, this-week priorities, team workload, or where things stand. Prefer this over get_tasks for any analytical question.", {}),
     _tool("team_standup",         "Run a team standup - each specialist reports status from real workflow/task/audit data, then you synthesize priorities for the founder. Use when user asks for team status, department standup, 'what is everyone working on', or check-ins with Marketing/Sales team.", {"department": {"type": "string", "description": "Optional department name e.g. Marketing - omit for all departments"}}, []),
+    _tool("team_activity",
+          "What the teams are actually doing and have done on their own, read straight from "
+          "the records - the missions and the departments' own runs, not the hand-kept task "
+          "list. Returns every live mission (plus any closed in the window) with each step's "
+          "state, what the team handed back for it and what is stuck; each department's "
+          "recent self-started runs (prospects looked for, first emails sent, weekly "
+          "reviews, what stopped them) and when it last ran; and what is waiting on the "
+          "founder. Use for any question about missions, what a team is doing or did, what "
+          "happened automatically today or this week - the heartbeat is the schedule these "
+          "runs come from, so 'what did the heartbeat run' is this - or whether the teams are "
+          "really working. Answer from what it returns, with its times as given: tasks are filed "
+          "and closed by hand, so they can show work as open that a mission already finished.",
+          {"days": {"type": "integer", "minimum": 1, "maximum": 30,
+                    "description": "How far back to look at the departments' own runs; default 7"}},
+          []),
     _tool("remember_preference",  "Save a durable fact about the user so you adapt over time. kind: 'profile' (who they are - role, company focus), 'preference' (how they like things - tone, format, working style), 'learning' (a correction/lesson from feedback or a rejected action, so you don't repeat it). Call this whenever the user tells you about themselves, states a preference, corrects you, or rejects something - AND when you notice implicit friction: they had to rephrase the same ask, sounded frustrated, an answer clearly missed, or they abandoned a thread. Record the specific cause, not just 'user was unhappy'.", {"content": {"type": "string"}, "kind": {"type": "string", "enum": ["profile", "preference", "learning"]}}, ["content"]),
     _tool("create_objective",     "Create a strategic objective (OKR) with measurable key results. Use when the user sets a goal/target/OKR (e.g. 'reach 50 customers this quarter', 'grow MRR to 1L'). key_results: list of {description, target_value, current_value, unit}. Active OKRs are shown in your context each turn.", {"title": {"type": "string"}, "timeframe": {"type": "string", "description": "e.g. Q3 2026, H2 2026"}, "key_results": {"type": "array", "items": {"type": "object", "properties": {"description": {"type": "string"}, "target_value": {"type": "number"}, "current_value": {"type": "number"}, "unit": {"type": "string"}}}}}, ["title"]),
     _tool("update_key_result",    "Update progress on a key result by setting its current value. Use when the user shares a number that moves a goal (e.g. 'we hit 32 customers'). Get the kr_id from the OKRs in your context or get_okrs.", {"kr_id": {"type": "string"}, "current_value": {"type": "number"}}, ["kr_id", "current_value"]),
@@ -637,7 +652,8 @@ _FAMILY_TOOLS = [
           "wait first; use for 'who am I ignoring', 'what needs a reply', 'anything gone "
           "quiet'), 'standup' (ask the TEAMS themselves - each specialist reports from "
           "real workflow and task data, for 'what is everyone working on'). `status` "
-          "filters within a scope.",
+          "filters within a scope. Missions, and what the departments did on their own, "
+          "are not tasks - read those with team_activity.",
           {"scope": {"type": "string",
                      "enum": ["overview", "tasks", "approvals", "okrs", "commitments",
                               "replies", "standup"]},

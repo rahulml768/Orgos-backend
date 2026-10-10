@@ -1058,6 +1058,8 @@ def _status_for_tool(name: str, args: dict) -> str:
         return f"Creating plan: {goal}"
     if name == "plan_day":
         return f"Building the plan for {args.get('date') or 'the day'}"
+    if name == "team_activity":
+        return "Checking what the teams did"
     if name == "reserve_focus_time":
         return f"Reserving focus time: {(args.get('title') or 'focus')[:40]}"
     if name == "personal_reminder":
@@ -2443,6 +2445,16 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
             if name == "team_standup":
                 return self._team_standup(args)
+
+            if name == "team_activity":
+                from app.services.company.team_activity import team_activity
+                # Always the whole company: given a team filter, the model narrowed "what did
+                # the heartbeat run" to Marketing and lost Sales' day. Each answer picks its
+                # team out of the full picture instead.
+                result = team_activity(self.company_id, days=args.get("days") or 7)
+                return result, {"type": "team_activity_fetched",
+                                "missions": len(result.get("missions") or []),
+                                "departments": sorted(result.get("departments") or {})}
 
             if name == "remember_preference":
                 return self._remember_preference(args)
@@ -5706,7 +5718,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
     _WORK_ACTIONS = frozenset({
         "department_delegated", "cross_department_coordinated", "workflow_started",
         "plan_created", "research_done", "competitor_analyzed", "website_analyzed",
-        "forecast_generated", "team_standup", "task_overview_fetched",
+        "forecast_generated", "team_standup", "task_overview_fetched", "team_activity_fetched",
         "objective_created", "task_created", "verified", "visualization",
         "tool_action_draft", "agent_provisioned", "site_audit", "seo_audit_deep_dive",
         "job_post_drafted", "sourcing_started", "job_post_ready",
@@ -5840,7 +5852,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
     #: conversations. Naming handlers here matches nothing and silently yields a chat turn
     #: with no tools at all, which is the exact failure this set exists to end.
     _CHAT_TOOLS = (
-        "pending", "recall", "remember",
+        "pending", "recall", "remember", "team_activity",
         "find_deliverable", "web_search", "verify",
         # Founder diary reads that never send mail or book anyone. Without these, a
         # chat-classified "kal ka plan" / timed reminder can only invent an agenda.
@@ -6346,6 +6358,13 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         if url_nudge:
             messages.append({"role": "system", "content": url_nudge})
             _force_first_tool = True
+        # A turn with no tools cannot be made to call one. With auto mode off there are
+        # none, and requiring one anyway (then retrying "call it NOW") left the model only
+        # one way to comply: writing the call out as JSON - which reached the founder as
+        # the whole reply. Measured on "which missions are running": 318 characters of
+        # {"action": "delegate_to_department", ...} and nothing else.
+        if tools is None:
+            _force_first_tool = False
 
         actions: list[dict] = []
         skip_phase1 = False
@@ -7340,7 +7359,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     # Model narrated a tool without emitting the call → force ONE
                     # retry with tool_choice=required instead of streaming a hollow
                     # "I'll pull those insights…" that never delivers.
-                    if is_a_stall(
+                    if tools is not None and is_a_stall(
                         route_decision, has_text=True, actions_ran=bool(actions),
                         already_retried=did_force_tool_retry,
                     ):
@@ -7357,8 +7376,12 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                             ),
                         })
                         continue
-                    display_text = strip_embedded_tool_markup(msg.content) or msg.content
+                    # Never fall back to the raw text when stripping empties it: what was
+                    # stripped IS tool-call markup, and showing it is showing JSON as the answer.
+                    display_text = strip_embedded_tool_markup(msg.content)
                     if not display_text.strip():
+                        log.warning(f"CeoAgent stream: reply was only tool-call markup - "
+                                    f"raw: {(msg.content or '')[:200]!r}")
                         # The greeting is only right when nothing ran. Reached after a
                         # delegation it answered five completed specialists with "How can I
                         # help you today?" - which reads as the request never having been
