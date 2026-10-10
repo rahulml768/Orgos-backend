@@ -101,7 +101,7 @@ def test_wrong_buyer_identity_is_deferred_before_contact_or_email_job(monkeypatc
                         lambda *a: [{"role": "sales_development_rep", "name": "Jordan"}])
     jordan = MagicMock()
     monkeypatch.setattr("app.agents.registry.agent_for", lambda *a: jordan)
-    monkeypatch.setattr("app.services.outreach.prospect_identity.check_buyer_site", lambda *a: {
+    monkeypatch.setattr("app.services.outreach.prospect_identity.check_buyer_site", lambda *a, **k: {
         "confirmed": False, "reason": "Own site describes a band, not software."})
     loop = MagicMock()
     weekly = WeeklyReview(loop)
@@ -117,3 +117,37 @@ def test_wrong_buyer_identity_is_deferred_before_contact_or_email_job(monkeypatc
     saved = repo.update.call_args.args[2]["qualification"]
     assert saved["original_evidence"] == "preserved"
     assert saved["sales_work"]["owner"] == "sales_development_rep"
+
+
+def test_a_competitor_is_checked_without_a_segment_and_leaves_the_pipeline(monkeypatch):
+    from datetime import datetime, timezone
+    from app.services.departments.weekly import WeeklyReview
+    from app.services.departments.charters import SALES
+    lead = {"id": "rival", "company_name": "Rival", "target_domain": "rival.ai",
+            "status": "researched", "qualification": {}}
+    repo = MagicMock()
+    repo.list_for_company.return_value = [lead]
+    repo.update.side_effect = lambda lid, cid, data: {**lead, **data}
+    monkeypatch.setattr("app.repositories.lead_repository.LeadRepository", lambda: repo)
+    monkeypatch.setattr("app.repositories.agent_repository.AgentRepository.get_by_department",
+                        lambda *a: [{"role": "sales_development_rep", "name": "Jordan"}])
+    monkeypatch.setattr("app.agents.registry.agent_for", lambda *a: MagicMock())
+    seen = {}
+
+    def check(name, domain, segment, **k):
+        seen.update(segment=segment, **k)
+        return {"confirmed": False, "competitor": True, "reason": "Competitor - sells AI SDRs"}
+    monkeypatch.setattr("app.services.outreach.prospect_identity.check_buyer_site", check)
+    loop = MagicMock()
+    weekly = WeeklyReview(loop)
+    weekly._choose = MagicMock()
+    # No buyer segment on file: the competitor question is still asked, with what we sell.
+    result = weekly._prospect({"id": "co", "description": "AI employees for sales",
+                               "guardrails": {"sales_delivery": {"enabled": True}}},
+                              {"id": "dept", "name": "Sales"}, SALES, {"name": "Dana"},
+                              {"segment": "x", "how_many": 1}, {"max_leads_per_recovery": 3},
+                              datetime.now(timezone.utc), existing=[lead])
+    assert seen["segment"] is None and "AI employees" in seen["we_sell"]
+    assert result["approached"] == [] and "Competitor" in result["left"][0]["why"]
+    assert any(c.args[2] == {"status": "disqualified"} for c in repo.update.call_args_list)
+    loop._play.assert_not_called()

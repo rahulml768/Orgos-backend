@@ -33,6 +33,7 @@ _RUN_LABELS = {
     "MARKETING_WEEKLY_REVIEW": "weekly review - set the week's mission",
     "MARKETING_PIPELINE": "checked the content pipeline",
     "INITIATIVE_STEP_RESULT": "returned work on a mission step",
+    "DEPARTMENT_BLOCKER": "hit the same wall again and asked the founder",
 }
 _QUIET = {"superseded"}
 _HOW_AUTOMATIC = "automatically, by the heartbeat"

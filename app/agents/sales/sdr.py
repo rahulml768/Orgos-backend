@@ -336,6 +336,72 @@ class SalesDevelopmentRep(ContentBaseAgent):
             {"type": "icp_built", "product": product, "agent": self.ROLE},
         )
 
+    def _plan_prospect_search(self, segment: str, signals: list | None = None,
+                              searches: list | None = None) -> dict:
+        """Where to look for buyers, worked out for THIS company - not a list in code.
+
+        It used to be a list: seven software categories rotated by weekday, searched as
+        '<category> "contact us" "email"'. That finds companies whose sites print an
+        address, which is a different thing from companies that need what we sell - and it
+        only ever made sense for one workspace. Measured: half the leads were helpdesk
+        vendors, eight were enterprises with sales teams of their own, and none replied.
+        A researcher decides from what the company sells who feels the need, what that
+        looks like from outside, and searches for that.
+        """
+        given = [str(s).strip() for s in (searches or []) if str(s).strip()]
+        plan = {"signals": [str(s) for s in (signals or []) if str(s).strip()],
+                "buyer_role": "", "searches": given[:6]}
+        if given:
+            return plan
+        data = self._llm_json_ctx(
+            f"Plan where to find companies that would buy from US, in the segment "
+            f"'{segment}'. What we sell is in the context above - work from that, not from "
+            "the wording of the segment.\n"
+            "1. signals: 2-4 situations a company in this segment is in when it needs what we "
+            "sell NOW. Each must be visible from outside, on the open web, about that one "
+            "company - something it publishes or that is published about it. The category it "
+            "belongs to is not a signal.\n"
+            "2. buyer_role: who at such a company decides to buy what we sell.\n"
+            "3. searches: 4-6 web searches, each meant to surface individual companies of this "
+            "segment that show one of those signals. Give each in two parts:\n"
+            "   - business: what kind of company the BUYER is, named by what IT sells or does "
+            "for its own customers. Never name it by what we sell: words for our own product "
+            "category find the companies that sell it - our competitors - not our buyers.\n"
+            "   - sign: the signal, as that company would announce it about itself - hiring for "
+            "the work we would do, a launch, a raise, an expansion. What a company says about "
+            "itself names it; a search for a problem returns vendors writing about it.\n"
+            "   - phrase: at most one short exact phrase, or empty.\n"
+            "Review sites, directories, agencies and articles about a category name no buyers. "
+            "LinkedIn is not a source we read, so do not aim a search at it.\n"
+            + (f"Signals already named: {'; '.join(plan['signals'])}\n" if plan["signals"] else "")
+            + 'Return JSON: {"signals": [str], "buyer_role": str, '
+              '"searches": [{"business": str, "sign": str, "phrase": str}]}',
+            recall_query=f"who buys from us {segment}",
+            max_tokens=1600,
+            critique_copy=False,
+        )
+        # Assembled here, not written by the model: asked in prose for "at most one quoted
+        # phrase", it stacked four exact phrases half the time and those searches matched
+        # nothing. As two fields, the shape of a working query is not the model's to break.
+        searches = []
+        for s in data.get("searches") or []:
+            if isinstance(s, dict):
+                words = " ".join(str(s.get(k) or "").replace('"', " ").strip()
+                                 for k in ("business", "sign", "words"))
+                phrase = str(s.get("phrase") or "").replace('"', " ").strip()
+                query = " ".join(p for p in (words, f'"{phrase}"' if phrase else "") if p)
+            else:
+                query = str(s).strip()
+            if query:
+                searches.append(" ".join(query.split()))
+        plan["signals"] = plan["signals"] or [str(s) for s in data.get("signals") or []
+                                              if str(s).strip()][:4]
+        plan["buyer_role"] = str(data.get("buyer_role") or "").strip()[:120]
+        # Without a plan the segment itself is still a search - weaker, never empty.
+        plan["searches"] = searches[:6] or [segment, f"{segment} company"]
+        log.info(f"[SDR] search plan for '{segment[:60]}': {plan['searches']}")
+        return plan
+
     def _build_lead_list(self, args: dict):
         segment = (args.get("segment") or "").strip()
         if not segment:
@@ -346,32 +412,21 @@ class SalesDevelopmentRep(ContentBaseAgent):
             return self._err('build_lead_list', 'count must be an integer')
         signals = args.get("signals") or []
 
-        # Search for buyers' own pages as well as news. Broad "companies list"
-        # searches were dominated by directories and agencies rather than buyers.
         excluded = [str(d).strip().lower() for d in args.get("exclude_domains") or []
                     if isinstance(d, str) and d.replace(".", "").replace("-", "").isalnum()]
         omit = "".join(f" -site:{d}" for d in excluded[:8])
-        import re
-        buyer = re.sub(r"\s+companies$", "", segment, flags=re.I)
-        queries = [
-            f'{buyer} "contact us" "email"',
-            f'{buyer} founder product "contact"',
-            f"{buyer} bootstrapped startup",
-            f"{buyer} startup launches product",
-            f'{buyer} "hello@" OR "sales@"',
-        ]
-        if "b2b" in buyer.lower() and "saas" in buyer.lower():
-            from datetime import datetime, timezone
-            # Buyers describe their products as helpdesk/HR/etc., while "B2B SaaS"
-            # is often how agencies describe their customers. Rotate product examples
-            # inside the confirmed segment so an empty batch is not repeated forever.
-            products = ["customer support software", "HR software", "business analytics software",
-                        "project management software", "inventory management software",
-                        "accounting software", "appointment scheduling software"]
-            start = datetime.now(timezone.utc).weekday()
-            queries = [f'{products[(start+i) % len(products)]} "contact us" "email"'
-                       for i in range(3)] + queries[2:4]
-        evidence = self.web_research([q + omit for q in queries], factual=True)
+        plan = self._plan_prospect_search(segment, signals, args.get("searches"))
+        signals = plan["signals"]
+        evidence = self.web_research([q + omit for q in plan["searches"]], factual=True)
+        # A refused search account comes back as text inside the evidence, the model finds no
+        # companies in it, and the run used to be recorded as "no matches" - which read as
+        # "this market is empty" while the real reason was a used-up search plan.
+        from app.core.tavily_client import unavailable_reason
+        blocked = unavailable_reason()
+        if blocked:
+            return ({"success": False, "segment": segment, "error": blocked,
+                     "searches": plan["searches"]},
+                    {"type": "lead_list_empty", "segment": segment, "agent": self.ROLE})
         if not evidence.strip():
             return ({"success": False, "segment": segment,
                      "error": "Live research returned nothing for this segment - no leads "
@@ -392,11 +447,17 @@ class SalesDevelopmentRep(ContentBaseAgent):
             "single feature does not establish competition. why_fit identifies a plausible "
             "use case from evidence; do not invent buying intent or require evidence of "
             "a purchase decision before a first discovery conversation.\n"
-            "Within the confirmed segment, prioritise reachable accounts with published "
-            "business contact details and evidenced founder-led or lean operations. "
-            "These are prioritisation preferences, not new exclusion criteria. Choose "
-            "the strongest supported accounts across all search results rather than "
-            "simply the first familiar enterprise names.\n"
+            "Within the confirmed segment, prioritise first the accounts the evidence shows "
+            "in one of the signals above - that is the reason they would talk to us now - "
+            "then reachable, founder-led or lean ones. A company far too large to buy from a "
+            "company like ours is a poor lead even when it matches the category. These are "
+            "prioritisation preferences, not new exclusion criteria. Choose the strongest "
+            "supported accounts across all search results rather than simply the first "
+            "familiar enterprise names.\n"
+            f"The person to reach is {plan['buyer_role'] or 'whoever would decide to buy'}.\n"
+            "why_now is the sign in the evidence that THIS company needs it now, in a few "
+            "words with what the evidence says; leave it empty when the evidence shows none - "
+            "never infer one from the category.\n"
             "Frame entry_angle as a discovery question. Do not promise integrations or "
             "capabilities of our product that the supplied context does not establish.\n"
             "Include the company's own website domain where the evidence shows it - it is "
@@ -404,8 +465,11 @@ class SalesDevelopmentRep(ContentBaseAgent):
             "'Acme Ltd' and 'ACME Trailers' are three strings and one business. Leave it "
             "out rather than guess one.\n"
             "Return JSON: {\"leads\": [{\"company\": str, \"domain\": str (or omit), "
-            "\"why_fit\": str (the signal from evidence), \"buyer_role\": str, "
-            "\"entry_angle\": str, \"priority\": str}]}",
+            "\"why_fit\": str (the signal from evidence), \"why_now\": str, \"buyer_role\": str, "
+            "\"entry_angle\": str, \"priority\": str, "
+            "\"sells_what_we_sell\": \"yes|no\" (is its core product the same thing ours is - "
+            "would a customer choose between it and us? Doing only one of the jobs ours does "
+            "is not that. Funding or growth plans do not change the answer)}]}",
             evidence,
             recall_query=f"lead list {segment}",
             max_tokens=2800,
@@ -420,6 +484,21 @@ class SalesDevelopmentRep(ContentBaseAgent):
         leads = [r for r in raw_leads if isinstance(r, dict)] if isinstance(raw_leads, list) else []
         if not leads:
             return self._empty_llm("build_lead_list")
+        # Asked in prose to leave competitors out, the model kept them in with a reason -
+        # "raised a Series A, so it needs to scale go-to-market". Asked as its own field,
+        # the answer is the model's and the consequence is code's. The account's own site
+        # is checked again before any email (prospect_identity) - a snippet is thin evidence.
+        competitors = [l.get("company") for l in leads
+                       if str(l.get("sells_what_we_sell") or "").strip().lower() == "yes"]
+        leads = [l for l in leads
+                 if str(l.get("sells_what_we_sell") or "").strip().lower() != "yes"]
+        if not leads:
+            return ({"success": True, "segment": segment, "lead_count": 0, "new_leads": 0,
+                     "already_known": 0, "leads": [], "competitors_left_out": competitors,
+                     "note": "Every company found sells what we sell - competitors, not "
+                             "buyers. None were added. The searches need to name buyers by "
+                             "their own business."},
+                    {"type": "lead_list_empty", "segment": segment, "agent": self.ROLE})
 
         leads, invented = _only_from_evidence(leads, evidence)
         leads = leads[:count]
@@ -435,11 +514,11 @@ class SalesDevelopmentRep(ContentBaseAgent):
         warm = self._attach_warm_paths(leads)
 
         rows = [[l.get("company"), l.get("domain"), l.get("warm_path") or "-",
-                 l.get("why_fit"), l.get("buyer_role"), l.get("entry_angle"),
-                 l.get("priority")] for l in leads]
+                 l.get("why_now") or "-", l.get("why_fit"), l.get("buyer_role"),
+                 l.get("entry_angle"), l.get("priority")] for l in leads]
         self._publish_table(f"Lead list - {segment}",
-                            ["company", "domain", "warm_path", "why_fit", "buyer_role",
-                             "entry_angle", "priority"], rows)
+                            ["company", "domain", "warm_path", "why_now", "why_fit",
+                             "buyer_role", "entry_angle", "priority"], rows)
         # The list becomes leads, not just a spreadsheet.
         #
         # Fifty companies were researched, published as a table and forgotten - so nothing
@@ -452,10 +531,16 @@ class SalesDevelopmentRep(ContentBaseAgent):
 
             repo = LeadRepository()
             for l in leads:
+                # The reason to write now goes first: the first-email writer is handed the
+                # start of this note, and an email that opens on their situation is the
+                # difference between outreach and a broadcast about us.
+                why_now = str(l.get("why_now") or "").strip()
+                why_fit = str(l.get("why_fit") or "").strip()
+                note = f"Why now: {why_now}. Fit: {why_fit}" if why_now else why_fit
                 row = repo.upsert_researched(
                     self.company_id,
                     {"company": l.get("company"), "target_domain": l.get("domain"),
-                     "why_fit": l.get("why_fit"), "source_detail": f"lead list: {segment}"},
+                     "why_fit": note, "source_detail": f"lead list: {segment}"},
                     by=self.ROLE,
                 )
                 if row is None:
@@ -471,6 +556,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         self._auto_save(f"Lead list '{segment}': {len(leads)} researched leads")
         result = {"success": True, "segment": segment, "lead_count": len(leads),
                   "leads": self._sample(leads),
+                  **({"competitors_left_out": competitors} if competitors else {}),
                   "new_leads": stored, "already_known": already_known,
                   "note": "Roles given, not personal emails - enrich via connected tools "
                           "before sending."}

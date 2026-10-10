@@ -8,6 +8,18 @@ from app.services.outreach.sales_work import business_leads, work_due, work_stat
 DISCOVERY = "SALES_PROSPECT_DISCOVERY"
 
 
+def _raise_if_repeating(company, dept, charter, director, status: str) -> None:
+    """A stuck run that is the same wall as the last one goes to the founder - see blockers."""
+    from app.services.departments.blockers import STUCK, raise_if_repeating
+    if status not in STUCK:
+        return
+    try:
+        raise_if_repeating(company, dept, charter, director, DISCOVERY)
+    except Exception as e:     # asking is a courtesy; it must never fail the run itself
+        from app.core.logger import get_logger
+        get_logger(__name__).warning(f"[{dept.get('name')}] blocker check failed: {e}")
+
+
 class ProspectDiscovery:
     def __init__(self, weekly):
         self.weekly = weekly
@@ -98,6 +110,7 @@ class ProspectDiscovery:
             store.amend(signal["id"], company["id"], {"acted_on": result.get("approached") or [], "payload": payload})
             store.set_outcome(signal["id"], company["id"], status, json.dumps(result, default=str)[:1000])
             self.weekly._publish_backlog(store, company, dept, {**signal, "payload": payload})
+            _raise_if_repeating(company, dept, charter, director, status)
             return "discovery_" + status
         except Exception as exc:
             payload = {"trigger": trigger, "director": director, "report_status": "pending",

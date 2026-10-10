@@ -1,10 +1,42 @@
-"""Require buyer-segment evidence on the actual account site before cold outreach."""
+"""Read the account's own site before cold outreach: is it this business, and is it a buyer?"""
 import json
 
 from app.services.outreach.public_contacts import read_page, _ask
 
 
-def check_buyer_site(name, domain, segment, *, ask=None):
+def _plain(value) -> str:
+    return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
+
+
+def on_competitor_list(name, domain, competitors) -> str | None:
+    """The tracked competitor this account IS, by name or by its domain's name - else None.
+
+    The company's own watch-list is a record, not a judgement: an account on it is not
+    re-argued by a model reading a homepage. 'Sintra AI', 'sintra' and sintra.ai are one.
+    """
+    own = {_plain(name), _plain(str(domain or "").split(".")[0])} - {""}
+    for comp in competitors or []:
+        key = _plain(comp)
+        if key and (key in own or (key.endswith("ai") and key[:-2] in own)):
+            return str(comp)
+    return None
+
+
+def check_buyer_site(name, domain, segment, *, ask=None, we_sell: str = "",
+                     competitors=()):
+    """Confirm from the account's own website that it fits and is not a competitor.
+
+    `segment` may be empty: membership is then not asked, but the competitor question
+    still is. It used to be answered only from a search snippet ("raises Series B for AI
+    sales platform"), which is too little to tell a rival from a customer. Their own site
+    says what they sell; the answer is a named field and the consequence is code's. A
+    competitor is a product a customer would choose INSTEAD of ours - one that does only
+    one of our jobs can still buy the rest (the owner's call, 2026-10-10).
+    """
+    tracked = on_competitor_list(name, domain, competitors)
+    if tracked:
+        return {"confirmed": False, "competitor": True,
+                "reason": f"Competitor - '{tracked}' is on our own competitor list."}
     if not domain:
         return {"confirmed": False, "reason": "Account identity has no evidenced website domain."}
     page = read_page("https://" + domain)
@@ -16,23 +48,39 @@ def check_buyer_site(name, domain, segment, *, ask=None):
     excerpts = [{"id": i, "text": text[start:start+400]}
                 for i, start in enumerate(range(0, len(text), 400))]
     data = (ask or _ask)(
-        "Check the actual website below against the proposed account and buyer segment. "
-        "A name shared by a band, agency or another business is not this account. "
-        "For B2B SaaS, the site must evidence a software product sold to businesses; "
-        "agencies serving SaaS companies and directories are not members. "
-        "A software company can be a prospective buyer without documented purchase intent. "
-        "Return ONLY JSON: {\"matches_segment\": true, \"evidence_ids\": [0], "
-        "\"reason\": \"...\"}. Select 1-3 numeric IDs of the website excerpts that "
-        "describe its business/product. Do not rewrite or synthesise a quotation. "
-        "Use false when evidence is missing or the business is different.",
-        json.dumps({"account": name, "buyer_segment": segment,
+        "Check the actual website below against the proposed account. "
+        "A name shared by a band, agency or another business is not this account.\n"
+        + ("Does it belong to the buyer segment? Judge by what the site shows the business "
+           "IS and sells; an agency, consultant or directory serving that segment is not a "
+           "member of it. A business can be a prospective buyer without documented purchase "
+           "intent.\n" if segment else "")
+        + "Is its own core product the same thing OUR product is (given below) - would a "
+        "customer choose between them and us? A product that does only one of the jobs ours "
+        "does is not that: it can still buy the rest from us, so it is a possible buyer. "
+        "Sharing a technology or a customer market is not it either, and funding or growth "
+        "plans do not change the answer.\n"
+        # Reason first, booleans as choices: with `"sells_what_we_sell": false` as the
+        # template's value, the model wrote "it is a competitor" in its reason and copied
+        # false into the field - for every competitor tested.
+        "Return ONLY JSON: {\"reason\": \"...\", \"matches_segment\": true|false, "
+        "\"sells_what_we_sell\": true|false, \"evidence_ids\": [0]} - write the reason first "
+        "and set both answers to agree with it. Select 1-3 numeric IDs of the website "
+        "excerpts that describe its business/product. Do not rewrite or synthesise a "
+        "quotation. Use matches_segment false when evidence is missing or the business is "
+        "different.",
+        json.dumps({"account": name, "buyer_segment": segment or None,
+                    "what_we_sell": (we_sell or "")[:900] or None,
                     "url": page["url"], "website_excerpts": excerpts}))
     ids = data.get("evidence_ids")
     valid = [i for i in ids if type(i) is int and 0 <= i < len(excerpts)] if isinstance(ids, list) else []
     quote = "\n".join(excerpts[i]["text"] for i in dict.fromkeys(valid))[:1200]
-    confirmed = data.get("matches_segment") is True and bool(valid) and len(quote.split()) >= 4
+    member = data.get("matches_segment") is True or not segment
+    competitor = data.get("sells_what_we_sell") is True and bool(we_sell)
+    confirmed = member and not competitor and bool(valid) and len(quote.split()) >= 4
     reason = str(data.get("reason") or "Buyer membership is not evidenced on this website.")[:400]
-    if data.get("matches_segment") is True and not confirmed:
+    if competitor:
+        reason = "Competitor - its own site shows it sells what we sell: " + reason[:300]
+    elif member and not confirmed:
         reason = "Buyer assessment lacks a valid website evidence excerpt; identity needs research."
-    return {"confirmed": confirmed, "source_url": page["url"], "evidence": quote,
-            "reason": reason}
+    return {"confirmed": confirmed, "competitor": competitor, "source_url": page["url"],
+            "evidence": quote, "reason": reason}

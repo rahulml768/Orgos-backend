@@ -53,6 +53,14 @@ class DepartmentSignalRepository(BaseRepository):
         rows = self._run(query.order("created_at", desc=True).limit(1))
         return rows[0] if rows else None
 
+    def recent_of_kind(self, company_id: str, department: str, kind: str,
+                       limit: int = 4) -> list[dict]:
+        """The last few runs of one job, newest first - to tell a wall from a bad day."""
+        return self._run(self._db.table(self._table).select("*")
+                         .eq("company_id", company_id).eq("department", department)
+                         .eq("kind", kind).neq("decision", "escalate")
+                         .order("created_at", desc=True).limit(limit))
+
     def count_since(self, company_id: str, department: str, since: datetime,
                     *, decision: str | None = None) -> int:
         q = (self._db.table(self._table).select("id,payload")

@@ -141,16 +141,33 @@ def test_hunter_accepts_wrapped_and_unwrapped_response():
 def test_real_empty_lead_extraction_is_distinct_from_a_broken_model_response():
     agent = SalesDevelopmentRep.__new__(SalesDevelopmentRep)
     agent.web_research = MagicMock(return_value='Evidence names suppliers, but no buyer companies.')
-    agent._llm_json_ctx = MagicMock(return_value={'leads': []})
+    plan = {'signals': ['hiring its first marketer'], 'buyer_role': 'founder',
+            'searches': [{'words': 'startup hiring first marketing manager', 'phrase': ''},
+                         {'words': 'seed round announcement', 'phrase': 'B2B'}]}
+    agent._llm_json_ctx = MagicMock(side_effect=[plan, {'leads': []}])
     result, _ = agent._build_lead_list({'segment': 'B2B SaaS companies', 'count': 3})
     assert result['success'] and result['lead_count'] == 0
     assert 'No leads were invented' in result['note']
     assert agent.web_research.call_args.kwargs['factual'] is True
+    # Where to look comes from the plan, assembled into working queries - not from a list
+    # of categories in code.
     queries = agent.web_research.call_args.args[0]
-    assert len(queries) == 5 and any('software' in q and 'contact us' in q for q in queries)
-    agent._llm_json_ctx.return_value = {}
+    assert queries == ['startup hiring first marketing manager', 'seed round announcement "B2B"']
+    agent._llm_json_ctx = MagicMock(side_effect=[plan, {}])
     result, _ = agent._build_lead_list({'segment': 'B2B SaaS companies', 'count': 3})
     assert not result.get('success') and result['error']
+
+
+def test_a_refused_search_account_is_a_failure_with_its_reason_not_no_matches():
+    agent = SalesDevelopmentRep.__new__(SalesDevelopmentRep)
+    agent.web_research = MagicMock(return_value='### q\nWeb search is unavailable right now')
+    agent._llm_json_ctx = MagicMock(side_effect=[{'searches': [{'words': 'x', 'phrase': ''}]},
+                                                 {'leads': []}])
+    with patch('app.core.tavily_client.unavailable_reason',
+               return_value='Web search is unavailable right now - usage limit'):
+        result, _ = agent._build_lead_list({'segment': 'B2B SaaS companies', 'count': 3})
+    assert not result['success'] and 'usage limit' in result['error']
+    assert agent._llm_json_ctx.call_count == 1      # no lead extraction over a dead search
 
 
 def test_domain_resolution_includes_business_descriptions_for_shared_names():

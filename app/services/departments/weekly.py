@@ -648,14 +648,23 @@ class WeeklyReview:
         # Search lists and name-based domain lookups can select an unrelated business.
         # The confirmed buyer segment must be evidenced on its actual website before
         # contact enrichment or email writing can begin.
+        # The competitor question is asked of every new account, segment or not: whatever a
+        # search returned, nobody is emailed a pitch for the thing they sell themselves.
         buyer = ((company.get("guardrails") or {}).get("sales_delivery") or {}).get("buyer_segment")
+        we_sell = " ".join(str(company.get(k) or "") for k in ("description", "industry")).strip()
+        try:
+            from app.services.memory.contextual_search import ContextualSearch
+            rivals = ContextualSearch().profile(company_id).get("competitors") or []
+        except Exception:
+            rivals = []
         identity_wait = []
-        if buyer:
+        if buyer or we_sell:
             from app.services.outreach.prospect_identity import check_buyer_site
             verified = []
             for row in new:
                 try:
-                    check = check_buyer_site(row.get("company_name"), row.get("target_domain"), buyer)
+                    check = check_buyer_site(row.get("company_name"), row.get("target_domain"),
+                                             buyer, we_sell=we_sell, competitors=rivals)
                 except Exception as exc:
                     check = {"confirmed": False, "reason": f"Buyer identity check failed: {str(exc)[:160]}"}
                 if check["confirmed"]:
@@ -669,6 +678,10 @@ class WeeklyReview:
                     reason = "Buyer identity check: " + check["reason"]
                     save_work(repo, company_id, row, state="fit_deferred",
                               owner=charter.research_role, reason=reason, now=now)
+                    # Deferred comes back for another look in a week; a competitor never
+                    # becomes a buyer by waiting, so it leaves the pipeline instead.
+                    if check.get("competitor"):
+                        repo.update(row["id"], company_id, {"status": "disqualified"})
                     identity_wait.append({"id": str(row["id"]), "company": row.get("company_name"),
                                           "why": reason})
             new = verified
@@ -809,6 +822,12 @@ class WeeklyReview:
                               json.dumps(result, default=str)[:1000])
             # Reporting failure must not replay a successful or ambiguous email attempt.
             self._publish_backlog(store, company, dept, {**signal, "payload": payload})
+            from app.services.departments.blockers import STUCK, raise_if_repeating
+            if status in STUCK:
+                try:
+                    raise_if_repeating(company, dept, charter, director, kind)
+                except Exception as e:     # asking must never fail the run itself
+                    log.warning(f"[{dept['name']}] blocker check failed: {e}")
             return "prospects_" + status
         except Exception as exc:
             store.set_outcome(signal["id"], company["id"], "failed", str(exc))
