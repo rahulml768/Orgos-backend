@@ -129,8 +129,8 @@ def load_voice(company_id: str) -> list[dict]:
 
 def _logo_path(company_id: str):
     try:
-        from app.services.content.asset_generation_service import _STORAGE_ROOT
-        p = _STORAGE_ROOT / company_id / "brand" / "logo.png"
+        from app.services.company.brand_logo_service import logo_path, restore_founder_logo
+        p = restore_founder_logo(company_id) or logo_path(company_id)
         return p if p.exists() else None
     except Exception:
         return None
@@ -147,6 +147,7 @@ def get(company_id: str) -> dict:
     ident = load_identity(company_id)
     voice = load_voice(company_id)
     review = profile.get("founder_review") or {}
+    logo = _logo_path(company_id)
 
     strategy = {name: _get_path(profile, path) or ([] if name == "audience" else "")
                 for name, path in STRATEGY_FIELDS.items()}
@@ -178,7 +179,11 @@ def get(company_id: str) -> dict:
                        + sorted(f"visuals.{k}" for k in (ident.get("founder_set") or [])),
         "strategy": strategy,
         "visuals": {
-            "logo_url": "/api/v1/onboarding/brand/logo" if _logo_path(company_id) else None,
+            "logo_url": "/api/v1/onboarding/brand/logo" if logo else None,
+            # "founder" once they uploaded one - the screen labels it, and the site capture
+            # leaves it alone from then on.
+            "logo_source": ("founder" if "logo" in (ident.get("founder_set") or [])
+                            else "site" if logo else None),
             "colors": colors,
             "typography": typography,
             "imagery_style": ident.get("imagery_style") or "",
@@ -215,7 +220,7 @@ def _save_profile(company_id: str, profile: dict) -> bool:
 
 def _save_identity(company_id: str, ident: dict) -> bool:
     return _replace(company_id, VISUAL_TYPE, title=None,
-                    content="Brand visual identity (colours set by the founder)\n"
+                    content="Brand visual identity (edited by the founder)\n"
                             + json.dumps(ident, ensure_ascii=False))
 
 

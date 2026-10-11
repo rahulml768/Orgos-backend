@@ -225,6 +225,12 @@ class PresentationSpecialist(ContentBaseAgent):
             log.warning("PresentationSpecialist could not read site pictures: %s", exc)
             return ""
         self._logo = got["logo"].image if got.get("logo") else None
+        # An uploaded logo wins: the founder put it there because the site's was wrong.
+        try:
+            from app.services.company.brand_logo_service import founder_logo_image
+            self._logo = founder_logo_image(self.company_id) or self._logo
+        except Exception as exc:
+            log.debug("founder logo unavailable for the deck: %s", exc)
         self._pictures = {pic.id: pic.image for pic in got.get("pictures") or []}
         return "\n".join(pic.listing() for pic in got.get("pictures") or [])
 

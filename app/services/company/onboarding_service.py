@@ -259,7 +259,7 @@ class OnboardingService:
 
         import threading
 
-        def run() -> None:
+        def research() -> None:
             try:
                 from app.agents.ceo.agent import CeoAgent
                 agent = CeoAgent(company_id)
@@ -355,6 +355,17 @@ class OnboardingService:
                     ask_for_competitors(company_id)
                 except Exception as e:
                     log.warning(f"Competitor ask failed for {company_id}: {e}")
+
+        def run() -> None:
+            try:
+                research()
+            finally:
+                # THE WELCOME WAITS FOR THIS, SO THIS IS WHAT RELEASES IT. The email is held
+                # while the site is still being read, and the only other attempt is when
+                # onboarding completes - so a founder who clicked Launch inside the first
+                # hundred seconds was held at that one attempt and never written to at all.
+                # In `finally` because a crawl that dies is still a crawl that is over.
+                cls._send_welcome_once(company_id, research_done=True)
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -731,12 +742,16 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
             log.warning(f"Profile research re-kick on complete failed for {company_id}: {e}")
         self._send_welcome_once(company_id)
 
-    def _send_welcome_once(self, company_id: str) -> None:
+    @staticmethod
+    def _send_welcome_once(company_id: str, *, research_done: bool = False) -> None:
         """The first email, with what was actually read off their site in it.
 
-        Guarded on a flag rather than on being called once: complete_onboarding re-runs
-        as a net under the signup thread, and a founder who gets the same welcome three
-        times has learned something true about the product on day one.
+        Called from two places: when onboarding completes, and when the signup research
+        finishes. Whichever comes second sends it - the research alone never does, because
+        the founder may still be on the onboarding screens, and completion alone cannot
+        while the site is still being read, because the point of this email is what was
+        read. Guarded on a flag that is CLAIMED before sending, so the two (and the research
+        re-run under completion) can never send it twice.
 
         Wrapped whole. Onboarding finishing is the thing that matters here; an email that
         does not send is a log line, never a failed signup.
@@ -744,10 +759,13 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
         try:
             from app.db.client import supabase
             row = (supabase.table("companies")
-                   .select("name,owner_id,welcome_email_sent")
+                   .select("name,owner_id,welcome_email_sent,onboarding_completed")
                    .eq("id", company_id).maybe_single().execute())
             company = (row.data if row else None) or {}
             if company.get("welcome_email_sent"):
+                return
+            if research_done and not company.get("onboarding_completed"):
+                # Still onboarding. Completion sends it, and finds the research done.
                 return
 
             owner_id = company.get("owner_id")
@@ -762,12 +780,20 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
 
             from app.services.company.onboarding_learned_service import learned
             read = learned(company_id)
-            # NOTHING TO SAY YET IS A REASON TO WAIT, NOT TO SEND. Mid-crawl the payload
-            # is empty, and the whole point of this email is that it is not empty - it
-            # goes out on the next completion, once there is something in it.
             if read.get("status") == "working":
-                log.info(f"welcome email held for {company_id[:8]} - still reading the site")
-                return
+                if not research_done:
+                    # NOTHING TO SAY YET IS A REASON TO WAIT, NOT TO SEND. The research
+                    # thread sends it when it finishes.
+                    log.info(f"welcome email held for {company_id[:8]} - still reading the site")
+                    return
+                # The research is over and read nothing - an unreadable site. A plain
+                # welcome, not "We read acme.com - here is what we took" over an empty list.
+                read = {**read, "site": "", "facts": [], "gaps": []}
+
+            claimed = (supabase.table("companies").update({"welcome_email_sent": True})
+                       .eq("id", company_id).eq("welcome_email_sent", False).execute())
+            if not (claimed.data if claimed else None):
+                return  # the other caller got there first
 
             import asyncio
             from app.core.email import send_welcome_email
@@ -777,8 +803,9 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
                 company_name=company.get("name") or "",
                 learned=read,
             ))
-            if sent:
+            if not sent:
+                # Released, so the next attempt can try again.
                 supabase.table("companies").update(
-                    {"welcome_email_sent": True}).eq("id", company_id).execute()
+                    {"welcome_email_sent": False}).eq("id", company_id).execute()
         except Exception as e:
             log.warning(f"welcome email skipped for {company_id}: {e}")

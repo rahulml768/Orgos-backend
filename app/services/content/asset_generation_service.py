@@ -891,6 +891,13 @@ class AssetGenerationService:
                     if og:
                         logo_url = og.group(1)
                 logo_path = None
+                # THE FOUNDER'S LOGO IS NOT RE-READ. They uploaded it because the site's
+                # was wrong, and this runs again every few weeks; writing the site's mark
+                # over theirs would undo the upload with nobody told.
+                from app.services.company.brand_logo_service import restore_founder_logo
+                founder_logo = restore_founder_logo(company_id)
+                if founder_logo:
+                    logo_path, logo_url = founder_logo, None
                 if logo_url:
                     r = client.get(logo_url)
                     if r.status_code == 200 and r.content and len(r.content) > 500:

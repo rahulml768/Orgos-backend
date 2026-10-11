@@ -178,7 +178,28 @@ def brand_logo(auth: dict = Depends(get_current_user_with_session)):
     path = brand.logo_file(auth["session"]["active_company_id"])
     if not path:
         raise HTTPException(404, "No logo captured yet")
-    return FileResponse(path, media_type="image/png")
+    # no-store: the URL stays the same when the founder uploads a new one.
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/brand/logo")
+async def upload_brand_logo(file: UploadFile = File(...),
+                            auth: dict = Depends(get_current_user_with_session),
+                            _rbac: dict = Depends(require_full_access_ctx)):
+    """Replace the logo read off the site with the founder's own. Kept in storage, so it
+    survives deploys, and never overwritten by a later re-read of the site."""
+    from app.services.company import brand_logo_service as logos
+    from app.services.company import brand_review_service as brand
+
+    company_id = auth["session"]["active_company_id"]
+    data = await file.read(logos.MAX_BYTES + 1)
+    try:
+        out = await run_in_threadpool(logos.save_founder_logo, company_id, data)
+    except ValueError as e:
+        return error(str(e), code="LOGO_REJECTED", status_code=400)
+    review = await run_in_threadpool(brand.get, company_id)
+    return success(data={**review, "logo_persisted": out["persisted"]},
+                   message="Logo updated")
 
 
 @router.patch("/complete")
