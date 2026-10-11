@@ -546,6 +546,26 @@ _WEEKLY_PROMPT = (
 )
 
 
+#: Shared by the daily review, its execution pass and the weekly review. Measured on
+#: 2026-10-11: an uptime monitor's "DOWN" email from the evening before - resolved three
+#: hours later, with the monitor's own "UP" email in the same inbox - was picked up the next
+#: morning; the review "researched" the company's own health URL on the web, found nothing,
+#: and sent the founder two updates: "what information do you need from this endpoint?" and
+#: "the draft failed because the autonomous-action limit was reached - retry?".
+_AUTOMATED_SIGNALS = (
+    "\n\nAUTOMATED ALERTS, AND YOUR OWN LIMITS. A message from a monitoring or other "
+    "automated system reports a moment, not open work: when a later message from the same "
+    "sender says it recovered or was resolved, it is closed - leave it out. Never search the "
+    "web for this company's own service addresses; a search engine knows nothing about our "
+    "servers. Never send the founder news of your own errors, tool limits or failed "
+    "attempts, or a question about what you should look into - if you could not do anything "
+    "useful about a signal, it does not belong in what you write at all."
+)
+_REVIEW_PROMPT = _REVIEW_PROMPT + _AUTOMATED_SIGNALS
+_EXECUTION_PROMPT = _EXECUTION_PROMPT + _AUTOMATED_SIGNALS
+_WEEKLY_PROMPT = _WEEKLY_PROMPT + _AUTOMATED_SIGNALS
+
+
 class ProactiveService:
 
     def __init__(self) -> None:
