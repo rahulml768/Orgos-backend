@@ -764,6 +764,15 @@ class CreativeDesigner(ContentBaseAgent):
             return None
         if _P(p).exists():
             return str(p)
+        # An uploaded logo comes back from storage, not from the site - the site's mark is
+        # the one the founder replaced.
+        try:
+            from app.services.company.brand_logo_service import restore_founder_logo
+            restored = restore_founder_logo(self.company_id)
+            if restored:
+                return str(restored)
+        except Exception as e:
+            log.debug(f"founder logo restore failed: {e}")
         if getattr(self, "_logo_refetch_tried", False):
             return None
         self._logo_refetch_tried = True
@@ -840,9 +849,12 @@ class CreativeDesigner(ContentBaseAgent):
         # the brand review screen would quietly turn back into the one they corrected.
         founder_colors = ("colors" in (prior.get("founder_set") or [])
                           and bool(prior.get("colors")))
+        if prior.get("founder_set"):
+            identity["founder_set"] = prior["founder_set"]
         if founder_colors:
             identity["colors"] = prior["colors"]
-            identity["founder_set"] = prior["founder_set"]
+        if "logo" in (prior.get("founder_set") or []) and prior.get("logo_rules"):
+            identity["logo_rules"] = prior["logo_rules"]
         fact_line = ""
         if identity.get("facts", {}).get("figures"):
             fact_line = "\nWHAT THEIR OWN PAGE SAYS TODAY (read " + \

@@ -65,12 +65,32 @@ Responses:
 - `409 BRAND_NOT_READY`: the strategy is still being written.
 - `400 BRAND_EDIT_REJECTED`: bad input, such as a colour that is not a hex code.
 
-`GET /brand/logo` serves the logo captured from the site (404 until one exists).
+`GET /brand/logo` serves the logo on file (404 until one exists). `visuals.logo_source` says
+whether it was read off the site (`site`) or uploaded (`founder`).
+
+`POST /brand/logo` (multipart `file`, PNG/JPG/WebP up to 5 MB) replaces the site's logo with
+the founder's own:
+
+- It is converted to PNG and kept in the `brand-assets` storage bucket, so it survives
+  deploys. **Run `migrations/125_brand_assets_bucket.sql` once** - without the bucket the
+  upload still works but resets on the next deploy (`logo_persisted: false` in the response).
+- It is marked founder-set, so the site capture, the designer and decks use it and never
+  read the site's logo over it.
+- Errors: `400 LOGO_REJECTED` with a sentence fit to show the founder (SVG, too large, not
+  an image).
 
 Founder edits stay set:
 
 - A strategy re-run (`BrandStrategist`) re-applies the edited fields.
 - The 21-day site re-read (`CreativeDesigner` palette capture) keeps colours the founder set.
+
+## Welcome email
+
+Sent once, by whichever comes second: onboarding completing, or the signup research
+finishing. A founder who finishes onboarding while the site is still being read now gets
+it when the read ends (before, it was held and never sent). An unreadable site gets a plain
+welcome instead of "We read acme.com" over an empty list. The `welcome_email_sent` flag is
+claimed before sending, so it cannot go out twice.
 
 ## The fact sheet format
 
