@@ -97,7 +97,8 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
     tz = _zone(company.get("timezone"))
     now = datetime.now(timezone.utc)
     today = now.astimezone(tz).date()
-    since = (now - timedelta(days=max(1, min(int(days or 7), 30)))).isoformat()
+    window = max(1, min(int(days or 7), 30))
+    since = (now - timedelta(days=window)).isoformat()
     wanted = (department or "").strip().lower() or None
 
     def for_team(name) -> bool:
@@ -253,8 +254,19 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
                        # A send the mail system later refused did not reach anyone.
                        "status": "bounced - address does not exist" if dead else r.get("status")})
     if emails and for_team("Sales"):
-        teams.setdefault("Sales", {"last_ran": None, "runs": []})["emails_sent"] = [
-            {k: v for k, v in e.items() if k != "at"} for e in emails[:10]]
+        sales = teams.setdefault("Sales", {"last_ran": None, "runs": []})
+        sales["emails_sent"] = [{k: v for k, v in e.items() if k != "at"} for e in emails[:10]]
+        # Counted here, over every send in the window, not left to whoever reads the list:
+        # a deck once put "5 emails sent this week" on a slide - the all-time count of
+        # companies written to - beside a list of seven emails.
+        bounced = sum(e["status"].startswith("bounced") for e in emails
+                      if isinstance(e.get("status"), str))
+        sales["email_counts"] = {
+            "window": f"the last {window} days",
+            "emails_sent": len(emails), "bounced": bounced,
+            "companies_written_to": len({str(e.get("company") or e.get("to")).lower()
+                                         for e in emails}),
+        }
 
     # ── today, across the whole company, in order ───────────────────────────────────
     # Built from the same records but never narrowed by `department`: "what happened
@@ -339,7 +351,7 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
     return {
         "as_of": _spoken(now.isoformat(), tz, today),
         "timezone": str(tz),
-        "window_days": max(1, min(int(days or 7), 30)),
+        "window_days": window,
         "how_this_runs": ("The heartbeat wakes every 30 minutes and is how departments start "
                           "work on their own. Each run says how it started ('on request' = "
                           "the founder or a test asked for it); only one marked "
@@ -370,5 +382,10 @@ def _outreach_so_far(company_id: str) -> dict:
     except Exception as e:
         log.warning(f"team_activity: outreach record unavailable: {e}")
         return {}
-    return {k: record[k] for k in ("emailed", "answered", "by_kind_of_company",
+    kept = {k: record[k] for k in ("emailed", "answered", "by_kind_of_company",
                                    "by_kind_of_address", "note") if k in record}
+    if kept:
+        kept["counts_are"] = ("companies, since Sales began - not emails, and not this "
+                              "window; emails in the window are each department's "
+                              "email_counts")
+    return kept
