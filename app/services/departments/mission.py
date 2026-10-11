@@ -122,7 +122,8 @@ def week_days(today, through_sunday: bool = True) -> list[str]:
 
 def validated_week(raw: dict, team: list[dict], days: list[str], max_items: int, *,
                    options: tuple[str, ...], holds: dict[str, str],
-                   standing: tuple[str, ...] = ()) -> dict:
+                   standing: tuple[str, ...] = (), plan_tasks: dict | None = None,
+                   plan_day: str | None = None, plan_mission: str = "") -> dict:
     """The director's mission and who does what, held to the team that exists.
 
     - work goes only to someone on the team, named by role or by name; the director does
@@ -139,9 +140,48 @@ def validated_week(raw: dict, team: list[dict], days: list[str], max_items: int,
       it, or "none", and whether its output is what that job makes anyway. What the job
       makes anyway is not handed out (`already`); neither is an item with no answer or one
       that is not on the list - handing out work twice is the cost to avoid.
+    - `plan_tasks` are the tasks the founder's own plan gives this team now, by id (see
+      founder_plan). They are answered one by one in `plan`, before the people, and they
+      come first: each is work for the person the director names - carrying its id, so the
+      founder can be told what became of each thing they were shown - or it is
+      `not_started` with her reason. They are not held for what a result "waits on": the
+      founder is waiting to read them, and a draft with nowhere to publish it is still the
+      thing they were promised. `plan_day`, when given, is the day every one of them gets
+      (a plan written minutes ago starts today); `plan_mission` is the week's mission when
+      the director took the plan's work and wrote no sentence for it.
     """
     raw = raw if isinstance(raw, dict) else {}
-    work, held, already, seen = [], [], [], set()
+    plan_tasks = plan_tasks or {}
+    work, held, already, seen, not_started = [], [], [], set(), {}
+    answered = set()
+    for entry in raw.get("plan") or [] if plan_tasks else []:
+        if not isinstance(entry, dict):
+            continue
+        task = str(entry.get("plan_task") or "").strip().lower()
+        if task not in plan_tasks or task in answered:
+            continue
+        answered.add(task)
+        why = " ".join(str(entry.get("why") or "").split())[:240]
+        if str(entry.get("start") or "").strip().lower() == "cannot_be_made_yet":
+            not_started[task] = why
+            continue
+        member = member_named(entry.get("who"), team)
+        what = " ".join(str(entry.get("what") or "").split())[:300] or str(
+            (plan_tasks[task] or {}).get("task") or "")[:300]
+        if not member or len(what) < 12:
+            not_started[task] = why or ("nobody on the team was named for it" if not member else "")
+            continue
+        if len(work) >= max(0, max_items):
+            not_started[task] = "this week is already full - it comes first next week"
+            continue
+        seen.add((member["role"], what.lower()))
+        day = plan_day or str(entry.get("day") or "")[:10]
+        work.append({
+            "who": member["name"], "role": member["role"], "what": what,
+            "done_when": (" ".join(str(entry.get("done_when") or "").split())[:300]
+                          or "the finished work is there to read, in full"),
+            "day": day if day in days else (days[0] if days else ""), "plan_task": task})
+    given_by_the_plan = {w["role"] for w in work}
     for item in raw.get("work") or []:
         if not isinstance(item, dict) or len(work) >= max(0, max_items):
             continue
@@ -152,6 +192,11 @@ def validated_week(raw: dict, team: list[dict], days: list[str], max_items: int,
         done = " ".join(str(item.get("done_when") or "").split())[:300]
         key = (member or {}).get("role"), what.lower()
         if not member or len(what) < 12 or not done or key in seen:
+            continue
+        if member["role"] in given_by_the_plan:
+            # Their week is the plan's task. Asked to answer for every person, the director
+            # wrote that same task out again here - "finish the blog post draft" beside the
+            # plan's "write the blog post" - and it became a second step for the same work.
             continue
         seen.add(key)
         if standing:
@@ -170,15 +215,83 @@ def validated_week(raw: dict, team: list[dict], days: list[str], max_items: int,
         work.append({"who": member["name"], "role": member["role"], "what": what,
                      "done_when": done, "day": day if day in days else (days[0] if days else "")})
     mission = " ".join(str(raw.get("mission") or "").split())[:300]
-    return {"mission": mission if work else "", "work": work if mission else [],
-            "held": held, **({"already": already} if standing else {})}
+    if not mission and any(w.get("plan_task") for w in work):
+        mission = plan_mission[:300]   # the plan's work is not dropped for want of a sentence
+    out = {"mission": mission if work else "", "work": work if mission else [],
+           "held": held, **({"already": already} if standing else {})}
+    if plan_tasks:
+        out["not_started"] = [{"plan_task": task, "why": why} for task, why in not_started.items()]
+    return out
 
 
 # ── asking for it ───────────────────────────────────────────────────────────
 
+def ask(system: str, user: str, max_tokens: int = 4000) -> dict:
+    """The director's answer for the week, with room to finish it.
+
+    The shared `_ask` allows 1500 tokens - sized for looking up one contact. A week is
+    answered for every person on the team, an entry each, by design; for a team of fifteen
+    that alone is most of 1500, and with the plan's tasks answered as well the reply was cut
+    off mid-object. A reply that does not parse is an empty decision: the review recorded
+    "the director returned no decision" three times and the week was never planned, with
+    nothing anywhere saying the model had answered and been cut short.
+    """
+    import json
+    from app.agents.ceo.agent import GROQ_MODEL, _llm_call_resilient
+
+    resp = _llm_call_resilient(
+        model=GROQ_MODEL, grok_fast=True, temperature=0, max_tokens=max_tokens,
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}])
+    raw = (resp.choices[0].message.content or "").strip()
+    start, end = raw.find("{"), raw.rfind("}")
+    try:
+        value = json.loads(raw[start:end + 1]) if 0 <= start < end else {}
+    except ValueError:
+        log.warning(f"a director's weekly answer did not parse ({len(raw)} characters) - "
+                    "it reads as no decision")
+        value = {}
+    return value if isinstance(value, dict) else {}
+
+
+#: Said to a director whose team has tasks in the plan the founder was shown.
+#:
+#: Measured without it: Alex's plan closed "say 'start week 1'", the founder never typed
+#: it, and for two weeks the department ran missions of its own beside a plan nobody had
+#: started. The plan is where the week comes from; what the department's numbers show is
+#: what it adds to that, never what replaces it.
+#:
+#: The plan's tasks are answered in a list of their own, one entry per TASK. Asked for as
+#: part of the per-person list, a person named for two tasks got one of them (the list has
+#: an entry for each person), and the task left over was explained away - "drafting the
+#: blog post requires a publishing channel".
+PLAN_FIRST = (
+    "THE FOUNDER HAS ALREADY BEEN SHOWN A PLAN. When they joined, Alex wrote them a plan "
+    "for their first weeks and they have read it; your team's part of it is below "
+    "(the_plan_the_founder_was_shown). Nobody has to ask for it to start - the week you are "
+    "planning IS that plan's week, and tasks listed as not yet started from earlier weeks "
+    "are still owed. So BEFORE the people, answer for the plan in `plan`: one entry for "
+    "EVERY task shown to you, by its id. Each is work this week for the person it names "
+    "(where it names you, or someone who is not on your list, the teammate whose remit it "
+    "falls in) - `who`, `what` and `done_when` in your own words, and a `day`. One person "
+    "may be given more than one of them. `start` is \"this_week\" unless NOTHING of the task "
+    "can be made as things stand. Having nowhere to publish is not that: the founder is "
+    "waiting to read what they were shown, so it is written, designed or built in full "
+    "and put in front of them. Where part of a task can be made - a draft of it, a version "
+    "that does without a missing account - that part is this week's work, and `done_when` "
+    "says what is still missing. `start` is \"cannot_be_made_yet\" only when none of it can "
+    "be made without something that is not there - an account only the owner can connect, "
+    "an answer nobody has given - and then `why` says, in a few plain words the founder can "
+    "act on, what has to be there first and whose move that is. If the plan says the "
+    "founder is reading it now, they are watching for the first of it: what can start "
+    "today is given today. "
+    "THEN the people, as below - for what your numbers show that the plan could not have "
+    "known. Someone the plan already gave work to this week needs nothing more; never use "
+    "that list to replace a task of the plan. ")
+
+
 def week_brief(*, ground: str, worth: str, waits: list[tuple[str, str]], waits_like: str = "",
                also: str = "", never: str, max_items: int,
-               standing: list[tuple[str, str]] | None = None) -> str:
+               standing: list[tuple[str, str]] | None = None, planned: bool = False) -> str:
     """The part of a director's weekly prompt that asks for the week.
 
     The frame is the same for every department: answer for everyone, an item is a day of one
@@ -194,6 +307,7 @@ def week_brief(*, ground: str, worth: str, waits: list[tuple[str, str]], waits_l
         "IT IS THE START OF THE WEEK, so plan it. GO THROUGH YOUR TEAM ONE PERSON AT "
         "A TIME and answer for EVERY one of them - their remits are below, and the "
         "list you return has an entry for each person. "
+        + (PLAN_FIRST if planned else "")
         + ((
             "WHAT ALREADY RUNS WITHOUT YOU ASKING - your department's standing work, which "
             "happens whether or not you plan anything:\n"
@@ -249,9 +363,14 @@ def week_brief(*, ground: str, worth: str, waits: list[tuple[str, str]], waits_l
         "\"nothing\", each with its reason.\n")
 
 
-def week_fields(options: tuple[str, ...], standing: tuple[str, ...] = ()) -> str:
+def week_fields(options: tuple[str, ...], standing: tuple[str, ...] = (),
+                planned: bool = False) -> str:
     """The week's part of the JSON a director returns."""
-    return ('"work": [{"who": "their role, exactly as listed", "this_week": "work|nothing", "what": '
+    return (('"plan": [{"plan_task": "its id", "start": "this_week|cannot_be_made_yet", '
+             '"who": "their role, exactly as listed", "what": "...", "done_when": "...", '
+             '"day": "YYYY-MM-DD", "why": "only when it cannot be made yet"}], '
+             if planned else "")
+            + '"work": [{"who": "their role, exactly as listed", "this_week": "work|nothing", "what": '
             '"...", "done_when": "...", "waits_on": "' + "|".join(options) + '", '
             + (f'"nearest_standing_job": "{"|".join(standing)}|{NONE}", '
                f'"its_output": "{SAME}|{NEW}", ' if standing else "")

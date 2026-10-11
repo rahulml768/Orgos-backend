@@ -21,6 +21,9 @@ pick one of these ten"; nothing here could notice.
     which part of it, on which day. Each part is a step of that week's plan, handed to its
     owner on its day and done when the work is there to open (see initiative_runner). Next
     Monday the director starts from what last week's mission actually led to.
+    where the founder was shown a plan when they joined, that plan's week is where the
+    mission comes from, and its first week starts the moment the plan is written - nobody
+    is asked to start it (see founder_plan).
 
 WHAT CODE DECIDES. Which channels can be acted on (connected ones the watcher called quiet),
 how many posts a week, that nothing here publishes - the week goes to the founder as one
@@ -266,7 +269,7 @@ WAITS_ON = ("nothing", "a_channel", "an_open_decision")
 
 
 def validated_week(raw: dict, team: list[dict], days: list[str], max_items: int, *,
-                   can_publish: bool = True) -> dict:
+                   can_publish: bool = True, planned: dict | None = None) -> dict:
     """Marketing's week, held to the team and to what can be used (see mission.validated_week).
 
     Told "do not add to the pile", with sixty-one drafts unplaced and no channel connected,
@@ -276,10 +279,21 @@ def validated_week(raw: dict, team: list[dict], days: list[str], max_items: int,
     be used yet. (The third option was first called "the_founder", and every item came back
     with it - each result would be READ by the founder. What it waits on is what has to
     happen before it is of use, not who reads it afterwards.)
+
+    A task from the plan the founder was shown is not held at all (`planned`, see
+    founder_plan): they are waiting to read that blog post or see that carousel, and with
+    no channel connected - every new company - holding it would start the plan's first week
+    with nothing of it. A plan written minutes ago starts today: the founder is there.
     """
-    return mission.validated_week(raw, team, days, max_items, options=WAITS_ON, holds={
-        "an_open_decision": "a decision that is not Marketing's",
-        **({} if can_publish else {"a_channel": "a channel to publish on"})})
+    planned = planned or {}
+    tasks = {t["id"]: t for t in (planned.get("this_week") or []) + (planned.get("earlier") or [])}
+    return mission.validated_week(
+        raw, team, days, max_items, options=WAITS_ON, plan_tasks=tasks,
+        plan_day=(days[0] if planned.get("just_written") and days else None),
+        plan_mission=(f"Week {planned.get('week')} of the founder's plan"
+                      + (f": {planned['theme']}" if planned.get("theme") else "") if tasks else ""),
+        holds={"an_open_decision": "a decision that is not Marketing's",
+               **({} if can_publish else {"a_channel": "a channel to publish on"})})
 
 
 def drafts_text(items: list[dict], budget: int = 5200, each: int = 420) -> str:
@@ -358,6 +372,17 @@ class MarketingLoop:
         )
 
         company_id = company["id"]
+        # A company still being set up has no week to plan yet - and a review held now,
+        # minutes before Alex writes the founder their plan, takes this week's mission
+        # without it. Then the plan arrives saying week one starts on its own, and it
+        # cannot: the week is taken. So nothing until onboarding ends, and nothing while
+        # the plan is being written (bounded - see founder_plan.being_written).
+        if company.get("onboarding_completed") is False:
+            return "onboarding"
+        from app.services.departments import founder_plan
+        shown = founder_plan.thread(company_id)
+        if founder_plan.being_written(shown, now):
+            return "waiting_for_plan"
         caps = {**{"max_wakes_per_day": 4, "max_posts_per_week": 5,
                    "max_work_items_per_week": 5},
                 **(guardrails.get("department_autonomy") or {})}
@@ -386,6 +411,22 @@ class MarketingLoop:
                 answer = got
 
         weekly, why = weekly_due(last_weekly, now, company.get("timezone"), None)
+        opens = week_opens(now, company.get("timezone"))
+        reviewed = bool(last_weekly and (_when(last_weekly.get("created_at")) or now) >= opens)
+        # The founder's plan, as the week this review would take from it (None when there
+        # is none, or nothing of it is left for Marketing).
+        planned = None
+        if weekly or not reviewed:
+            try:
+                planned = founder_plan.for_department(
+                    dept["name"], shown,
+                    store.recent_of_kind(company_id, dept["name"], WEEKLY, limit=16), now, opens)
+            except Exception as e:
+                log.warning(f"[{dept['name']}] the founder's plan could not be read: {e}")
+        if not weekly and not reviewed and planned and planned["just_written"]:
+            # Outside the founder's day on purpose: they finished onboarding minutes ago
+            # and are reading the plan this takes its week from.
+            weekly, why = True, "the founder's plan was just written"
         # A failed review follows the bounded weekly retry schedule. Watch findings
         # must not bypass the cooldown and spend another model call every heartbeat.
         if (not weekly and last_weekly and last_weekly.get("outcome") == "failed"
@@ -432,9 +473,11 @@ class MarketingLoop:
         except (TypeError, ValueError):
             attempt = MAX_WEEKLY_ATTEMPTS
         before = self._close_last_week(company_id, last_weekly) if weekly and not this_week else []
+        planning = weekly and not taken             # the week's mission is taken once
         raw = self._decide(company, dept, charter, director, state, found, earlier + before,
-                           posts_left, answer, team=team if weekly and not taken else None, days=days,
-                           max_items=int(caps["max_work_items_per_week"]))
+                           posts_left, answer, team=team if planning else None, days=days,
+                           max_items=int(caps["max_work_items_per_week"]),
+                           planned=planned if planning else None)
         if not isinstance(raw, dict) or not raw:
             store.record({
                 "company_id": company_id, "department": dept["name"],
@@ -450,14 +493,19 @@ class MarketingLoop:
         plan = validated_plan(raw, found, posts_left)
         week = ({"mission": carried["mission"], "work": carried["work"], "held": []}
                 if taken else validated_week(raw, team, days, int(caps["max_work_items_per_week"]),
-                               can_publish=bool(state["connected"]))
+                               can_publish=bool(state["connected"]), planned=planned)
                 if weekly else {"mission": "", "work": [], "held": []})
+        # Which week of the founder's plan this was and what became of its tasks - what next
+        # Monday counts from. A second look in the same week keeps the first one's.
+        took = (founder_plan.progress(planned, week) if planning
+                else carried.get("plan") if taken else None)
 
         # Recorded before any work starts, so a run cut short is not a second week of posts.
         noted = {"state": state, "found": found, "raw_decision": raw,
                  "posts": plan["posts"], "woke_because": why,
                  "director": director.get("name"), "mission": week["mission"],
-                 "work": week["work"], "attempt": attempt}
+                 "work": week["work"], "attempt": attempt,
+                 **({"plan": took} if took else {})}
         row = store.record({
             "company_id": company_id, "department": dept["name"],
             "kind": WEEKLY if weekly else WATCH,
@@ -519,6 +567,12 @@ class MarketingLoop:
         if weekly or work or plan["ask"]:
             self._tell(company, dept, charter, director, state, found, plan, work, weekly, now,
                        week=week, opened=opened, before=before)
+        if planning and planned:
+            # And in the plan's own thread, where the founder is: what became of each thing
+            # they were shown.
+            founder_plan.tell(company_id, dept["name"],
+                              director.get("name") or f"{dept['name']}'s director",
+                              planned, week, opened)
         return "weekly" if weekly else ("existing" if plan["act"] else
                                         "escalate" if plan["ask"] else "ignore")
 
@@ -623,9 +677,12 @@ class MarketingLoop:
     def _decide(self, company: dict, dept: dict, charter: Charter, director: dict,
                 state: dict, found: list[dict], earlier: list[str], posts_left: int,
                 answer: dict | None, *, team: list[dict] | None = None,
-                days: list[str] | None = None, max_items: int = 5) -> dict:
+                days: list[str] | None = None, max_items: int = 5,
+                planned: dict | None = None) -> dict:
+        from app.services.departments import founder_plan
         name = director.get("name") or "the director"
         role = (director.get("role") or charter.director_role).replace("_", " ")
+        the_plan = founder_plan.context(planned) if team is not None else None
         system = (
             f"You are {name}, {role} at {company.get('name') or 'the company'}.\n\n"
             f"{charter.text()}\n\n"
@@ -688,18 +745,19 @@ class MarketingLoop:
                     "the same posts to somebody as work as well gets them written twice.\n"),
                 never=("Nothing in the week spends money or "
                        "publishes: whatever would is prepared and waits for the founder."),
-                max_items=max_items)
+                max_items=max_items, planned=bool(the_plan))
                if team is not None else "")
             + 'Return ONLY JSON: {"read": "...", "findings": [{"id": "...", "action": '
             '"act|wait|ask_alex", "why": "..."}], "posts": [{"channel": "...", "about": '
             '"..."}], '
-            + (mission.week_fields(WAITS_ON) if team is not None else "")
+            + (mission.week_fields(WAITS_ON, planned=bool(the_plan)) if team is not None else "")
             + '"question_for_alex": "", "recheck_in_days": 3}'
         )
         context = {"your_numbers": state, "findings": found,
                    "what_your_earlier_weeks_led_to": earlier,
                    **({"your_team": team, "days_left_this_week": days}
                       if team is not None else {}),
+                   **({"the_plan_the_founder_was_shown": the_plan} if the_plan else {}),
                    "what_the_company_says_about_itself": {
                        "description": str(company.get("description") or "")[:1500],
                        "from_its_site": str(company.get("knowledge") or "")[:2500]}}
@@ -714,8 +772,7 @@ class MarketingLoop:
                 {"you_asked": a.get("reason"), "alex_said": a.get("outcome_note"),
                  "on": str(a.get("created_at") or "")[:10]} for a in told]
         try:
-            from app.services.outreach.public_contacts import _ask
-            return _ask(system, json.dumps(context, ensure_ascii=False, default=str)[:30000])
+            return mission.ask(system, json.dumps(context, ensure_ascii=False, default=str)[:30000])
         except Exception as e:
             log.warning(f"[{dept['name']}] decision call failed: {e}")
             return {}

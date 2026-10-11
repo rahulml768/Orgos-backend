@@ -133,6 +133,37 @@ def run_per_company(label: str, companies: list[dict], call: Callable[[dict], di
     return totals
 
 
+def run_one_now(label: str, company_id: str, call: Callable[[], dict]) -> dict | None:
+    """Run one company's job outside the tick, on the caller's thread, under the same
+    never-twice-at-once rule the tick keeps.
+
+    For work that should not wait up to half an hour for the clock to come round - a
+    founder has just finished onboarding and is watching. Returns None, having run nothing,
+    when that job is already going for that company: the tick (or another caller) has it,
+    and two weekly reviews at once is two missions for the same people.
+    """
+    key = (label, str(company_id))
+    with _state_lock:
+        if key in _in_flight:
+            return None
+        _in_flight.add(key)
+    from app.core.token_context import clear_agent_ctx, get_agent_ctx, set_agent_ctx
+    # Whose work this is, for per-workspace limits - and the caller's own put back after,
+    # because unlike a pool worker this thread may have been doing something for someone.
+    before = get_agent_ctx()
+    set_agent_ctx(str(company_id))
+    try:
+        return call() or {}
+    finally:
+        if before is not None:
+            set_agent_ctx(before.company_id, before.agent_id, before.department_id)
+        else:
+            clear_agent_ctx()
+        with _state_lock:
+            _in_flight.discard(key)
+            _last_done[key] = next(_finished)
+
+
 def fresh(service) -> Callable[[], object]:
     """A factory for a new instance of `service`'s class, falling back to the instance."""
     cls = type(service)

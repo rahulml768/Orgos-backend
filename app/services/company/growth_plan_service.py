@@ -217,6 +217,10 @@ How to plan well:
 - The team is AI. It researches, writes, designs, analyses, drafts and works inside connected tools.
   It cannot take a call, attend a meeting, talk to a customer live or sign anything - that work is
   the founder's, and belongs in "your_part".
+- Connecting an account is the founder's own act too - it is their login - so it is never a
+  team member's task. A tool that is not connected yet goes in "connect", with what it unlocks;
+  the week's tasks are what the team can make without it, and a task that only works once a tool
+  is connected belongs in a later week and says so.
 - Mark needs_approval true for anything a customer, prospect or the public would see, and for any
   spend. Those wait for the founder.
 - Numbers - targets, budgets, prices, spend limits, counts of results - come only from the
@@ -365,9 +369,10 @@ def render(plan: dict, company_name: str) -> str:
         L.append("### Worth knowing")
         L += [f"- {n}" for n in notes[:5]]
 
-    L.append("**Say “start week 1” and I'll hand these to the team.** "
-             "Anything a customer would see still waits for your OK. "
-             "Want to change something first? Just tell me - the plan is yours.")
+    # What happens next, said as it is: the teams that take the plan start week one on
+    # their own (departments/founder_plan), so the founder is not told to ask for it.
+    from app.services.departments.founder_plan import closing
+    L.append(closing(plan))
     # Blocks are separated by a blank line; list items inside a block are not, so each
     # section reads as one list rather than a column of loose paragraphs.
     out: list[str] = []
@@ -405,6 +410,15 @@ def _write_when_ready(company_id: str, session_id: str) -> None:
             pass
         log.info(f"growth plan written for {company_id}: "
                  f"{len(plan['weeks'])} weeks, {len(suggestions)} connect cards")
+        # The plan says week one starts on its own, so start it: the teams that take the
+        # plan hold their weekly review now, in a thread of their own. Guarded here because
+        # by this line the founder already has the plan, and nothing after it may turn that
+        # into "I couldn't finish your plan".
+        try:
+            from app.services.departments.founder_plan import kick
+            kick(company_id)
+        except Exception as e:
+            log.warning(f"growth plan: week one not started for {company_id}: {e}")
     except Exception as e:
         log.warning(f"growth plan failed for {company_id}: {e}")
         try:

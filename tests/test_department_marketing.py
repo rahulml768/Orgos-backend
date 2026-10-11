@@ -189,6 +189,9 @@ class Store:
     def latest(self, company_id, department, kind):
         return self.rows.get(kind)
 
+    def recent_of_kind(self, company_id, department, kind, limit=4):
+        return [r for r in [self.rows.get(kind), *getattr(self, "history", [])] if r][:limit]
+
     def answered(self, company_id, department, kind):
         return self.answer
 
@@ -231,7 +234,17 @@ def wired(monkeypatch):
     store = Store()
     store.rows[WEEKLY] = REVIEWED
     state = {"store": store, "connected": [], "items": [], "approvals": [], "decide": {},
-             "decided": [], "told": [], "work": None, "wrote": [], "opened": [], "closed": []}
+             "decided": [], "told": [], "work": None, "wrote": [], "opened": [], "closed": [],
+             "shown": {}, "plan_told": []}
+    # The founder's plan is read from a chat thread: none here unless a test puts one in
+    # `shown`, and no test reads a real one.
+    from app.services.departments import founder_plan
+    monkeypatch.setattr(founder_plan, "thread", lambda company_id: {
+        "session_id": None, "plan": None, "written_at": None, "pending_since": None,
+        "failed": False, **state["shown"]})
+    monkeypatch.setattr(founder_plan, "tell", lambda cid, dept, who, planned, week, opened:
+                        state["plan_told"].append({"planned": planned, "week": week,
+                                                   "opened": opened, "who": who}))
     from app.repositories import agent_repository
     monkeypatch.setattr(agent_repository.AgentRepository, "__init__", lambda self: None)
     monkeypatch.setattr(agent_repository.AgentRepository, "get_by_department", lambda self, d: TEAM)
@@ -247,9 +260,10 @@ def wired(monkeypatch):
         lambda dept, charter: {"name": "Taylor", "role": "marketing_director"}))
 
     def decide(self, company, dept, charter, director, st, found, earlier, posts_left, answer,
-               *, team=None, days=None, max_items=5):
+               *, team=None, days=None, max_items=5, planned=None):
         state["decided"].append({"found": [f["id"] for f in found], "posts_left": posts_left,
-                                 "team": team, "days": days, "earlier": earlier})
+                                 "team": team, "days": days, "earlier": earlier,
+                                 "planned": planned})
         return state["decide"]
 
     def write(self, company, dept, charter, director, plan, found, now):
@@ -265,8 +279,8 @@ def wired(monkeypatch):
     return state
 
 
-def run(now=NOW):
-    return MarketingLoop(loop_mod.DepartmentLoop()).run(COMPANY, DEPT, MARKETING, {}, now)
+def run(now=NOW, company=COMPANY):
+    return MarketingLoop(loop_mod.DepartmentLoop()).run(company, DEPT, MARKETING, {}, now)
 
 
 def test_empty_weekly_decision_is_failed_and_retried_with_a_limit(wired):
@@ -771,3 +785,158 @@ def test_what_could_not_be_sourced_is_shown_as_sentences_whatever_shape_it_came_
                       "It never makes mistakes", None, {"platform": "x"}]) == [
         "Trusted by 500 teams", "It never makes mistakes"]
     assert claims_in(None) == []
+
+
+# ── the plan the founder was shown ──────────────────────────────────────────
+# What the director makes of the plan is a model's and is checked live. These cover what
+# code decides: when the review may run, which week of the plan it is given, that a task
+# the founder was shown is not held for want of a channel, and what is recorded and told.
+
+PLAN = {"headline": "A month to the first sign-ups.", "focus": {"goal": "sign-ups"}, "weeks": [
+    {"week": 1, "theme": "Foundations", "tasks": [
+        {"task": "Write the first founder-led blog post.", "owner": "Blake",
+         "role": "Content & copywriting", "department": "Marketing", "needs_approval": True},
+        {"task": "Audit the home page for search.", "owner": "Reese",
+         "role": "SEO & organic search", "department": "Marketing", "needs_approval": False}]},
+    {"week": 2, "theme": "Getting it out", "tasks": [
+        {"task": "Schedule three LinkedIn posts.", "owner": "Quinn",
+         "role": "Social Media Manager", "department": "Marketing", "needs_approval": True}]}]}
+NIGHT = datetime(2026, 10, 7, 23, 10, tzinfo=timezone.utc)      # outside the founder's day
+FROM_THE_PLAN = {"read": "The plan's first week is ours to start.", "mission": "Week one is ready to read.",
+                 "plan": [{"plan_task": "w1.1", "start": "this_week", "who": "content_writer",
+                           "what": "Write the founder-led blog post in full",
+                           "done_when": "the whole post is in the reply", "day": "2026-10-09"},
+                          {"plan_task": "w1.2", "start": "this_week", "who": "seo_specialist",
+                           "what": "Audit the home page for search",
+                           "done_when": "a list of fixes exists", "day": "2026-10-10"}],
+                 "work": []}
+
+
+def the_plan(written_at, **over):
+    return {"session_id": "plan-thread", "plan": PLAN, "written_at": written_at,
+            "pending_since": written_at - timedelta(minutes=4), "failed": False, **over}
+
+
+def test_nothing_is_planned_while_the_company_is_still_being_set_up(wired):
+    wired["store"].rows[WEEKLY] = None
+    assert run(company={**COMPANY, "onboarding_completed": False}) == "onboarding"
+    assert wired["decided"] == [] and wired["store"].recorded == []
+    # once it is set up - or for a row that says nothing either way - it runs as before
+    wired["decide"] = {"read": "First look."}
+    assert run(company={**COMPANY, "onboarding_completed": True}) == "weekly"
+
+
+def test_a_plan_on_its_way_is_waited_for_but_only_so_long(wired):
+    wired["store"].rows[WEEKLY] = None
+    wired["decide"] = {"read": "First look."}
+    wired["shown"] = {"session_id": "plan-thread", "pending_since": NOW - timedelta(minutes=3)}
+    assert run() == "waiting_for_plan" and wired["decided"] == []
+    wired["shown"] = {"session_id": "plan-thread", "pending_since": NOW - timedelta(minutes=50)}
+    assert run() == "weekly" and wired["decided"][0]["planned"] is None      # it never came
+
+
+def test_week_one_is_taken_from_the_plan_the_moment_it_is_written(wired):
+    wired["store"].rows[WEEKLY] = None
+    wired["shown"] = the_plan(NIGHT - timedelta(minutes=2))
+    wired["decide"] = FROM_THE_PLAN
+    # ten past eleven at night: the founder finished onboarding minutes ago and is reading it
+    assert run(NIGHT) == "weekly"
+    planned = wired["decided"][0]["planned"]
+    assert planned["week"] == 1 and [t["id"] for t in planned["this_week"]] == ["w1.1", "w1.2"]
+    row = wired["store"].recorded[0]
+    assert row["payload"]["woke_because"] == "the founder's plan was just written"
+    assert row["payload"]["plan"] == {"week": 1, "settled": ["w1.1", "w1.2"]}
+    # no channel is connected, and the blog post still goes ahead: it is theirs to read.
+    # And whatever day she gave them, a plan written minutes ago starts today.
+    started = wired["opened"][0]["work"]
+    assert [(w["who"], w["plan_task"], w["day"]) for w in started] == [
+        ("Blake", "w1.1", "2026-10-07"), ("Reese", "w1.2", "2026-10-07")]
+    assert wired["opened"][0]["held"] == [] and wired["opened"][0]["not_started"] == []
+    told = wired["plan_told"][0]
+    assert told["planned"]["week"] == 1 and told["who"] == "Taylor"
+    assert told["opened"] == {"initiative_id": "init-9", "why": ""}
+
+
+def test_a_plan_from_yesterday_waits_for_the_founders_morning_like_any_first_review(wired):
+    wired["store"].rows[WEEKLY] = None
+    wired["shown"] = the_plan(NIGHT - timedelta(hours=20))
+    wired["decide"] = FROM_THE_PLAN
+    # (with no channel connected the watch still wakes her about that - it takes no mission)
+    assert run(NIGHT) != "weekly" and wired["opened"] == [] and wired["plan_told"] == []
+    assert all(d["team"] is None and d["planned"] is None for d in wired["decided"])
+    morning = NIGHT + timedelta(hours=10)                            # ten past nine
+    assert run(morning) == "weekly" and wired["decided"][-1]["planned"]["week"] == 1
+
+
+def test_a_week_already_taken_is_not_taken_again_because_a_plan_arrived(wired):
+    wired["shown"] = the_plan(NOW - timedelta(minutes=2))            # REVIEWED: this week is done
+    wired["decide"] = FROM_THE_PLAN
+    assert run() != "weekly"
+    assert all(d["team"] is None and d["planned"] is None for d in wired["decided"])
+    assert wired["plan_told"] == [] and wired["opened"] == []
+
+
+def test_the_next_monday_takes_the_next_week_of_the_plan_and_what_is_still_owed(wired):
+    wired["shown"] = the_plan(NOW - timedelta(days=8))
+    wired["store"].rows[WEEKLY] = {"created_at": ago(8), "initiative_id": "init-8", "payload": {
+        "mission": "Week one is ready to read.", "work": [{"what": "x"}],
+        "plan": {"week": 1, "settled": ["w1.1"]}}}
+    wired["decide"] = {"read": "Week two.", "mission": "The audit is done.", "plan": [
+        {"plan_task": "w1.2", "start": "this_week", "who": "seo_specialist",
+         "what": "Audit the home page for search", "done_when": "a list of fixes exists",
+         "day": "2026-10-09"},
+        {"plan_task": "w2.1", "start": "cannot_be_made_yet", "who": "social_media_manager",
+         "why": "LinkedIn has to be connected by the owner before posts can be scheduled."}]}
+    assert run() == "weekly"
+    planned = wired["decided"][0]["planned"]
+    assert planned["week"] == 2 and planned["just_written"] is False
+    assert [t["id"] for t in planned["this_week"]] == ["w2.1"]
+    assert [t["id"] for t in planned["earlier"]] == ["w1.2"]
+    # a week-old plan keeps the day she gave; what cannot be made yet stays owed, with why
+    assert wired["opened"][0]["work"][0]["day"] == "2026-10-09"
+    assert wired["opened"][0]["not_started"] == [{"plan_task": "w2.1", "why": (
+        "LinkedIn has to be connected by the owner before posts can be scheduled.")}]
+    assert wired["store"].recorded[0]["payload"]["plan"] == {"week": 2, "settled": ["w1.2"]}
+
+
+def test_a_second_look_in_the_same_week_keeps_what_the_first_took_from_the_plan(wired):
+    took = {"week": 1, "settled": ["w1.1"]}
+    wired["shown"] = the_plan(NOW - timedelta(hours=1, minutes=5))
+    wired["store"].rows[WEEKLY] = {"created_at": (NOW - timedelta(hours=1)).isoformat(),
+        "outcome": "failed", "initiative_id": "init-9", "payload": {
+            "attempt": 1, "mission": "Week one is ready to read.", "work": [{"what": "x"}],
+            "plan": took}}
+    wired["decide"] = {"read": "Saving the week again."}
+    assert run() == "weekly"
+    assert wired["decided"][0]["team"] is None and wired["decided"][0]["planned"] is None
+    assert wired["store"].recorded[-1]["payload"]["plan"] == took
+    assert wired["plan_told"] == []                                  # told once, the first time
+
+
+def test_the_director_is_shown_the_plan_and_asked_for_it_by_name(monkeypatch):
+    """The prompt and context that reach the model - what it makes of them is checked live."""
+    from app.repositories import department_signal_repository
+    from app.services.departments import founder_plan, mission
+
+    sent = {}
+    monkeypatch.setattr(mission, "ask",
+                        lambda system, user: sent.update(system=system, user=user) or {})
+    monkeypatch.setattr(department_signal_repository, "DepartmentSignalRepository",
+                        lambda: type("S", (), {"answers": lambda self, c, d: []})())
+    team = team_of(TEAM, "marketing_director")
+    planned = founder_plan.for_department(
+        "Marketing", the_plan(NOW), [], NOW, NOW - timedelta(days=2))
+    loop = MarketingLoop(loop_mod.DepartmentLoop())
+    state = read_state([], [], [], [], NOW)
+    loop._decide(COMPANY, DEPT, MARKETING, {"name": "Taylor"}, state, [], [], 5, None,
+                 team=team, days=["2026-10-07"], planned=planned)
+    assert "THE FOUNDER HAS ALREADY BEEN SHOWN A PLAN" in sent["system"]
+    assert '"plan": [{"plan_task": "its id", "start": "this_week|cannot_be_made_yet"' in sent["system"]
+    assert '"the_plan_the_founder_was_shown"' in sent["user"] and '"id": "w1.1"' in sent["user"]
+    assert "the_founder_is_reading_it_now" in sent["user"]
+    # with no plan - or on a look that takes no mission - none of it is said
+    for kwargs in ({"team": team, "days": ["2026-10-07"]}, {"planned": planned}):
+        sent.clear()
+        loop._decide(COMPANY, DEPT, MARKETING, {"name": "Taylor"}, state, [], [], 5, None, **kwargs)
+        assert "SHOWN A PLAN" not in sent["system"] and "plan_task" not in sent["system"]
+        assert "the_plan_the_founder_was_shown" not in sent["user"]
