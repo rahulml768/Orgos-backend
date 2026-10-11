@@ -85,7 +85,7 @@ def test_clean_reads_what_a_planner_actually_sends():
 
 
 @pytest.mark.parametrize("slide,problem", [
-    ({"layout": "chart", "headline": "x"}, "not one of"),
+    ({"layout": "mindmap", "headline": "x"}, "not one of"),
     ({"layout": "bullets", "headline": "x", "points": ["one"]}, "at least 2 points"),
     ({"layout": "stats", "headline": "x", "stats": [{"value": "1", "label": "a"}]}, "2 numbers"),
     ({"layout": "timeline", "headline": "x", "steps": ["a", "b"]}, "3 steps"),
@@ -118,3 +118,93 @@ def test_characters_the_font_cannot_draw_never_reach_the_slide():
     assert all(c.isascii() or sd._has_glyph(font, c) for c in out)
     assert "\ue000" not in out and out.startswith("AI") and "driven" in out
     assert sd._drawable("plain ascii stays", t, 600) == "plain ascii stays"
+
+
+# ── pictures, galleries, charts ──────────────────────────────────────────────
+
+def _pics(n=3):
+    return {f"p{i}": Image.new("RGBA", (400, 300), "#5b3cf5") for i in range(1, n + 1)}
+
+
+WITH_PICTURES = [
+    {"layout": "picture", "headline": "Alex", "picture": "p1", "points": ["Routes each request"]},
+    {"layout": "gallery", "headline": "Team", "items": [
+        {"picture": "p1", "name": "Dana", "detail": "Director"},
+        {"picture": "p2", "name": "Casey", "detail": "Writes emails"}]},
+    {"layout": "chart", "headline": "Outreach", "bars": [
+        {"label": "Emails sent", "value": "7"}, {"label": "Replies", "value": "0"}]},
+]
+
+
+def test_picture_gallery_and_chart_render_and_carry_real_pictures_into_the_pptx():
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    pics = _pics()
+    slides = [sd.clean(s) for s in WITH_PICTURES]
+    assert all(sd.problems(s, pics) == [] for s in slides)
+    deck = sd.build_deck("c", slides, title="Deck", theme=sd.make_theme(ZAVORIK), pictures=pics)
+    prs = Presentation(io.BytesIO(deck["pptx"]))
+    counts = [sum(sh.shape_type == MSO_SHAPE_TYPE.PICTURE for sh in s.shapes) for s in prs.slides]
+    assert counts == [1, 2, 0]
+    with Image.open(io.BytesIO(deck["pngs"][0])) as slide:
+        assert (91, 60, 245) in {c for _, c in slide.convert("RGB").getcolors(1 << 20)}
+    assert deck["captions"][1].endswith("Dana: Director\nCasey: Writes emails")
+    assert deck["captions"][2].endswith("Emails sent: 7\nReplies: 0")
+
+
+def test_a_picture_is_placed_whole_or_cropped_to_fill_never_stretched():
+    wide = Image.new("RGBA", (800, 400), "#112233")
+    whole = sd.picture((100, 100, 400, 400), wide)                        # contain
+    assert whole["box"] == (100, 200, 400, 200)                           # ratio kept, centred
+    filled = sd.picture((100, 100, 400, 400), wide, shape="circle", fit_to="cover")
+    assert filled["box"] == (100, 100, 400, 400)
+    with Image.open(io.BytesIO(filled["png"])) as png:
+        assert png.size == (400, 400)
+        assert png.getpixel((2, 2))[3] == 0 and png.getpixel((200, 200))[3] == 255   # round
+
+
+def test_logo_sits_on_the_title_and_footers_but_not_on_the_accent_slide():
+    logo = Image.new("RGBA", (96, 96), "#fe6a3d")
+    t = sd.make_theme(ZAVORIK)
+
+    def marks(slide):
+        ops = sd.layout_ops(sd.clean(slide), t, n=1, total=3, deck_title="D", logo=logo)
+        return [op for op in ops if op["kind"] == "image"]
+
+    assert len(marks(EVERY_LAYOUT[0])) == 1 and marks(EVERY_LAYOUT[0])[0]["box"][0] == sd.M
+    assert len(marks(EVERY_LAYOUT[2])) == 1
+    assert marks(EVERY_LAYOUT[1]) == [] and marks(EVERY_LAYOUT[-1]) == []
+
+
+def test_a_zero_is_an_empty_track_and_a_value_is_shown_as_written():
+    t = sd.make_theme(ZAVORIK)
+    slide = sd.clean({"layout": "chart", "headline": "Outreach", "bars": [
+        {"label": "Sent", "value": "1,240"}, {"label": "Replies", "value": "0"},
+        {"label": "Rate", "value": "not known"}]})
+    assert [b["value"] for b in slide["bars"]] == ["1,240", "0"]          # no number, no bar
+    ops = sd.layout_ops(slide, t, n=2, total=3, deck_title="D")
+    filled = [op for op in ops if op["kind"] == "rect" and op["fill"] in (t.accent, t.accent2)
+              and op["box"][3] > 20]
+    assert len(filled) == 1                                               # only the 1,240 bar
+    assert any(op["kind"] == "text" and op["paras"] == ["1,240"] for op in ops)
+
+
+@pytest.mark.parametrize("slide,problem", [
+    ({"layout": "picture", "headline": "x", "picture": "p9", "points": ["a"]}, "not one of the listed"),
+    ({"layout": "picture", "headline": "x", "picture": "p1"}, "at least 1 point"),
+    ({"layout": "gallery", "headline": "x", "items": [{"picture": "p1", "name": "A"}]}, "at least 2 items"),
+    ({"layout": "gallery", "headline": "x", "items": [{"picture": "p1", "name": "A"},
+                                                      {"picture": "p2", "name": "B"},
+                                                      {"picture": "p7", "name": "C"}]},
+     "every gallery item"),
+    ({"layout": "chart", "headline": "x", "bars": [{"label": "a", "value": "3"}]}, "at least 2 bars"),
+])
+def test_problems_with_pictures_and_charts(slide, problem):
+    assert any(problem in p for p in sd.problems(sd.clean(slide), _pics()))
+
+
+def test_a_picture_slide_without_its_picture_settles_to_its_own_words():
+    slide = sd.settle(sd.clean(WITH_PICTURES[1]), {})                     # the site had none
+    assert slide["layout"] == "bullets"
+    assert slide["points"] == ["Dana: Director", "Casey: Writes emails"]

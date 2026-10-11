@@ -204,11 +204,23 @@ def test_unsafe_pptx_filename_rejected(storage, name):
 _JUDGE = "Each numbered line below will be printed on a slide"
 
 
-def _morgan(storage, monkeypatch, plans, *, connected=False, judge=None):
+def _site(names=(), *, logo=False):
+    """What deck_pictures would read off a site: pictures called `names`, maybe a logo."""
+    from app.services.content.deck_pictures import Picture
+
+    def pic(pid, name, colour):
+        return Picture(pid, name, "page image", 400, 400, Image.new("RGBA", (400, 400), colour))
+
+    return {"logo": pic("logo", "logo", "#5b3cf5") if logo else None,
+            "pictures": [pic(f"p{i}", name, "#fe6a3d") for i, name in enumerate(names, start=1)]}
+
+
+def _morgan(storage, monkeypatch, plans, *, connected=False, judge=None, site=None):
     """Morgan with a scripted planner and the real renderer, PNG store, PDF and PPTX.
 
     `judge(numbered_lines) -> verdict` answers the grounding pass; by default it returns
-    no verdicts, which keeps every line."""
+    no verdicts, which keeps every line. `site` is what the company's website yields in
+    pictures; by default nothing, and no test reads a real site."""
     from app.agents.marketing.content_base import ContentBaseAgent
     from app.agents.marketing.presentation_specialist import PresentationSpecialist
     from app.services.content import asset_generation_service as generation
@@ -239,6 +251,8 @@ def _morgan(storage, monkeypatch, plans, *, connected=False, judge=None):
     monkeypatch.setattr(generation, "_STORAGE_ROOT", storage[0])
     monkeypatch.setattr(brand_canvas, "font_file", lambda *args, **kwargs: None)
     monkeypatch.setattr(slide_deck, "theme_for", lambda _: slide_deck.make_theme([], "Inter"))
+    from app.services.content import deck_pictures
+    monkeypatch.setattr(deck_pictures, "site_pictures", lambda _: site or _site())
     monkeypatch.setattr(generation.AssetGenerationService, "__init__", lambda self: None)
     monkeypatch.setattr(generation.AssetGenerationService, "_save_to_db",
                         lambda self, **kw: saved.append(kw))
@@ -290,12 +304,12 @@ def test_morgan_delivers_typeset_slides_pdf_and_editable_pptx(storage, monkeypat
 
 
 def test_planner_offers_every_layout_and_the_fact_rules(storage, monkeypatch):
-    from app.services.content.slide_deck import LAYOUTS
+    from app.services.content.slide_deck import LAYOUTS, PICTURE_LAYOUTS
 
     agent, prompts, _ = _morgan(storage, monkeypatch, [_plan(4)])
     agent.run("4 slides on our launch")
     assert "Include exactly 4 slides" in prompts[0]
-    assert all(f"- {name}:" in prompts[0] for name in LAYOUTS)
+    assert all(f"- {name}:" in prompts[0] for name in LAYOUTS if name not in PICTURE_LAYOUTS)
     assert "never for variety" in prompts[0]
     assert "Do not invent pricing tiers or metrics" in prompts[0]
     assert "#1A1F36" not in prompts[0] and "visual_prompt" not in prompts[0]
@@ -373,6 +387,8 @@ def test_lines_nothing_on_record_supports_are_left_off_and_named(storage, monkey
     def judge(numbered):
         verdicts = []
         for line in numbered.splitlines():
+            if not line[:1].isdigit():                 # the slide's headline, for context
+                continue
             n, text = line.split(". ", 1)
             invented = any(w in text for w in ("SMBs", "45 prospects", "deals at risk"))
             verdicts.append({"n": int(n), "from": "nowhere" if invented else "records"})
@@ -407,10 +423,117 @@ def test_the_judge_reads_the_same_records_the_planner_wrote_from(storage, monkey
     result = agent.run("4 slides: what Sales did")
     instruction, evidence = agent.judged[0]
     assert evidence == agent.evidence_seen[0] and "Missive" in evidence
-    assert "records|task|proposal|nowhere" in instruction
-    assert "Alex routes request 2 to the right team" in instruction
+    assert "records|task|proposal|label|nowhere" in instruction
+    assert 'ON THE SLIDE "Point 2":\n2. Alex routes request 2 to the right team' in instruction
     assert len(agent.judged) == 2                     # an empty answer is asked again
     assert not result.get("left_off_slides")          # still none: every line kept
+
+
+def _picture_plan(picture_id="p1"):
+    return {"title": "Review", "slides": [
+        {"layout": "title", "headline": "Weekly review", "subtitle": "What the teams did"},
+        {"layout": "picture", "headline": "Alex takes the instruction", "picture": picture_id,
+         "points": ["Alex routes each request", "The founder approves"]},
+        {"layout": "gallery", "headline": "The Sales team", "items": [
+            {"picture": "p2", "name": "Dana", "detail": "Sales director"},
+            {"picture": "p3", "name": "Casey", "detail": "Writes the first email"}]},
+        {"layout": "chart", "headline": "Outreach", "bars": [
+            {"label": "Emails sent", "value": "7"}, {"label": "Bounced", "value": "1"}]},
+        {"layout": "closing", "headline": "Next", "points": ["Approve the posts"]}]}
+
+
+def test_the_companys_own_pictures_and_logo_are_placed_in_the_deck(storage, monkeypatch):
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    site = _site(["alex", "sales dana", "sales casey"], logo=True)
+    agent, prompts, _ = _morgan(storage, monkeypatch, [_picture_plan()], site=site)
+    result = agent.run("5 slides: weekly review")
+    assert 'p1: "alex"' in prompts[0] and 'p3: "sales casey"' in prompts[0]
+    assert "- picture:" in prompts[0] and "- gallery:" in prompts[0]
+    assert [a["layout"] for a in result["assets"]] == ["title", "picture", "gallery", "chart",
+                                                       "closing"]
+    deck = Presentation(result["files"][2]["path"])
+    placed = [sum(sh.shape_type == MSO_SHAPE_TYPE.PICTURE for sh in sl.shapes)
+              for sl in deck.slides]
+    # the mark on the title and in each footer; one picture; two faces; none on the close
+    assert placed == [1, 2, 3, 1, 0]
+    assert "Dana: Sales director" in result["assets"][2]["prompt"]
+    assert "Emails sent: 7" in result["assets"][3]["prompt"]
+
+
+def test_a_site_without_pictures_gets_a_typeset_deck_and_no_picture_layouts(storage, monkeypatch):
+    agent, prompts, _ = _morgan(storage, monkeypatch, [_plan(4)])
+    result = agent.run("4 slides on our launch")
+    assert "- picture:" not in prompts[0] and "- gallery:" not in prompts[0]
+    assert "PICTURES" not in prompts[0] and '"picture"' not in prompts[0]
+    assert "- chart:" in prompts[0]                       # a chart needs no picture
+    assert result["pdf_export"]["slide_count"] == 4
+
+
+def test_a_picture_nobody_has_is_sent_back_then_set_as_points(storage, monkeypatch):
+    site = _site(["alex", "sales dana", "sales casey"])
+    bad = _picture_plan("p9")
+    agent, prompts, _ = _morgan(storage, monkeypatch, [bad, bad], site=site)
+    result = agent.run("5 slides: weekly review")
+    assert "picture 'p9' is not one of the listed picture ids" in prompts[1]
+    assert [a["layout"] for a in result["assets"]][1] == "bullets"
+    assert "Alex routes each request" in result["assets"][1]["prompt"]
+
+
+def test_a_picture_the_planner_said_belongs_is_placed_or_the_plan_goes_back(storage, monkeypatch):
+    site = _site(["alex", "sales dana", "sales casey"])
+    said = {"pictures": [{"id": "p1", "shows": "Alex, the chief of staff", "use": "picture"},
+                         {"id": "p2", "shows": "Dana", "use": "none"},
+                         {"id": "p8", "shows": "not a listed picture", "use": "picture"}]}
+    forgot = {**_plan(5), **said}                      # says p1 belongs, places nothing
+    agent, prompts, _ = _morgan(storage, monkeypatch, [forgot, {**_picture_plan(), **said}],
+                                site=site)
+    result = agent.run("5 slides: weekly review")
+    assert "You said picture p1 (Alex, the chief of staff) belongs in this deck" in prompts[1]
+    assert "picture p2" not in prompts[1] and "picture p8" not in prompts[1]
+    assert "Decide the pictures first" in prompts[0]
+    assert [a["layout"] for a in result["assets"]][1] == "picture"
+
+
+def test_a_plan_cut_off_before_its_slides_is_asked_for_again(storage, monkeypatch):
+    agent, prompts, _ = _morgan(storage, monkeypatch, [{}, _plan(4)])
+    result = agent.run("4 slides on our launch")
+    assert len(prompts) == 2 and prompts[0] == prompts[1]
+    assert result["pdf_export"]["slide_count"] == 4
+
+
+def test_the_org_chart_is_evidence_so_people_are_captioned_by_their_real_roles(storage, monkeypatch):
+    from types import SimpleNamespace
+
+    agent, _, _ = _morgan(storage, monkeypatch, [_plan(4)])
+    agent._agents = SimpleNamespace(
+        get_company=lambda _: {},
+        get_department=lambda dept_id: {"name": "Sales"},
+        get_all_by_company=lambda _: [
+            {"department_id": "d1", "name": "Dana", "role": "sales_director",
+             "field": "Revenue strategy"},
+            {"department_id": "d1", "name": "Temp", "role": "helper", "is_temporary": True}])
+    agent.run("4 slides: who is on the team")
+    assert ("Sales: Dana - sales director - Revenue strategy") in agent.evidence_seen[0]
+    assert "Temp" not in agent.evidence_seen[0]
+    assert agent.judged[0][1] == agent.evidence_seen[0]        # the judge reads it too
+
+
+def test_gallery_captions_and_chart_bars_are_judged_like_any_other_line(storage, monkeypatch):
+    site = _site(["alex", "sales dana", "sales casey"])
+
+    def judge(numbered):
+        return {"lines": [{"n": int(line.split(". ", 1)[0]),
+                           "from": "nowhere" if "Bounced" in line or "Casey" in line else "records"}
+                          for line in numbered.splitlines() if line[:1].isdigit()]}
+
+    agent, _, _ = _morgan(storage, monkeypatch, [_picture_plan()], site=site, judge=judge)
+    result = agent.run("5 slides: weekly review")
+    assert result["left_off_slides"] == ["Casey: Writes the first email", "Bounced: 1"]
+    # one face is not a gallery and one bar is not a chart: both fall back to their words
+    assert [a["layout"] for a in result["assets"]][2:4] == ["bullets", "bullets"]
+    assert "Casey" not in result["assets"][2]["prompt"]
 
 
 def test_headlines_alone_are_not_published_as_a_deck(storage, monkeypatch):
@@ -488,6 +611,8 @@ def test_deck_planning_uses_supplied_evidence_and_neutral_profile_without_brand_
         }]}
 
     monkeypatch.setattr(agent, "llm_json", model)
+    from app.services.content import deck_pictures
+    monkeypatch.setattr(deck_pictures, "site_pictures", lambda _: _site())
     neutral = agent._extra_llm_context("slide comparison")
     assert "name: Zavorik" in neutral and "free early access" in neutral
     assert misleading not in neutral

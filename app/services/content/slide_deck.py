@@ -46,8 +46,16 @@ LAYOUTS = {
     "timeline": "3-6 steps in order, each a short label and one line of detail",
     "quote": "one statement from the evidence worth a slide of its own, with who said or "
              "wrote it",
+    "chart": "2-6 numbers taken from the evidence and measured in the same thing, compared "
+             "as bars: each a label and its value as it should be shown - never an estimate",
+    "picture": "a headline and 1-4 points beside ONE picture from the company's own site "
+               "that shows what the slide is about",
+    "gallery": "2-8 pictures from the company's own site side by side - people, products, "
+               "places - each with its name and one line",
     "closing": "the ask or next steps: a headline and up to 4 points",
 }
+#: Layouts that place the company's own pictures - offered only when its site has some.
+PICTURE_LAYOUTS = ("picture", "gallery")
 
 
 @dataclass
@@ -208,6 +216,49 @@ def ellipse(box, fill) -> dict:
     return {"kind": "ellipse", "box": box, "fill": fill}
 
 
+def picture(box, image, *, shape: str = "rounded", fit_to: str = "contain") -> dict:
+    """A picture placed in `box`, already scaled, cropped and masked into PNG bytes.
+
+    Done once here so both drawings place the identical picture: the PNG slide pastes
+    these bytes and the PPTX embeds them, where the founder can move or swap it.
+    `contain` keeps the whole picture and shrinks the box to it, centred; `cover` fills the
+    box and crops the overflow. `shape` is rounded, circle or plain (a mark is left as is).
+    """
+    x, y, w, h = (int(v) for v in box)
+    src = image.convert("RGBA")
+    sw, sh = src.size
+    if fit_to == "cover":
+        scale = max(w / sw, h / sh)
+        scaled = src.resize((max(1, round(sw * scale)), max(1, round(sh * scale))), Image.LANCZOS)
+        left, top = (scaled.width - w) // 2, (scaled.height - h) // 2
+        placed = scaled.crop((left, top, left + w, top + h))
+    else:
+        scale = min(w / sw, h / sh)
+        placed = src.resize((max(1, round(sw * scale)), max(1, round(sh * scale))), Image.LANCZOS)
+        x, y = x + (w - placed.width) // 2, y + (h - placed.height) // 2
+        w, h = placed.size
+    if shape != "plain":
+        # Drawn at four times the size and scaled down: Pillow's shapes have hard edges.
+        big = Image.new("L", (w * 4, h * 4), 0)
+        d = ImageDraw.Draw(big)
+        if shape == "circle":
+            d.ellipse((0, 0, w * 4 - 1, h * 4 - 1), fill=255)
+        else:
+            d.rounded_rectangle((0, 0, w * 4 - 1, h * 4 - 1), radius=min(w, h) * 4 // 14, fill=255)
+        mask = big.resize((w, h), Image.LANCZOS)
+        alpha = placed.getchannel("A")
+        placed.putalpha(Image.composite(alpha, Image.new("L", (w, h), 0), mask))
+    buf = io.BytesIO()
+    placed.save(buf, format="PNG")
+    return {"kind": "image", "box": (x, y, w, h), "png": buf.getvalue()}
+
+
+def _number(value) -> float | None:
+    """The number in a chart value as written ("1,240", "38%", "7 emails"), or None."""
+    found = re.search(r"-?\d+(?:\.\d+)?", str(value if value is not None else "").replace(",", ""))
+    return float(found.group(0)) if found else None
+
+
 # ── the plan ──────────────────────────────────────────────────────────────────
 
 def _lines(raw) -> list[str]:
@@ -242,19 +293,31 @@ def clean(slide: dict) -> dict:
                     if isinstance(x, dict) else {"label": str(x).strip(), "detail": ""}
                     for x in slide.get("steps") or []
                     if (x.get("label") if isinstance(x, dict) else str(x or "").strip())]
+    if str(slide.get("picture") or "").strip():
+        out["picture"] = str(slide["picture"]).strip().lower()
+    out["items"] = [{"picture": str(x.get("picture") or "").strip().lower(),
+                     "name": str(x.get("name")).strip(), "detail": str(x.get("detail") or "").strip()}
+                    for x in slide.get("items") or []
+                    if isinstance(x, dict) and str(x.get("name") or "").strip()]
+    out["bars"] = [{"label": str(x.get("label")).strip(), "value": str(x.get("value")).strip()}
+                   for x in slide.get("bars") or []
+                   if isinstance(x, dict) and str(x.get("label") or "").strip()
+                   and _number(x.get("value")) is not None]
     return out
 
 
-def problems(slide: dict) -> list[str]:
+def problems(slide: dict, pictures=()) -> list[str]:
     """What a cleaned slide lacks for the layout it chose. Empty when it can be drawn.
 
     A layout drawn without its content is a slide with an empty card or a lone dash on it,
-    so the planner is told what is missing and asked again rather than the gap printed."""
+    so the planner is told what is missing and asked again rather than the gap printed.
+    `pictures` are the ids of the company's own pictures that exist to be placed: a slide
+    asking for any other picture is asking for one nobody has."""
     kind = slide.get("layout")
     if kind not in LAYOUTS:
         return [f"layout '{kind}' is not one of {', '.join(LAYOUTS)}"]
     found = []
-    if not slide.get("headline"):
+    if not slide.get("headline") and kind != "quote":      # a quote can stand alone
         found.append("no headline")
     if kind == "bullets" and len(slide.get("points") or []) < 2:
         found.append("a bullets slide needs at least 2 points")
@@ -270,13 +333,28 @@ def problems(slide: dict) -> list[str]:
         found.append("a timeline needs at least 3 steps")
     elif kind == "quote" and not slide.get("quote"):
         found.append("a quote slide needs the quote")
+    elif kind == "chart" and len(slide.get("bars") or []) < 2:
+        found.append("a chart needs at least 2 bars, each a label and a number")
+    elif kind == "picture":
+        if slide.get("picture") not in pictures:
+            found.append(f"picture '{slide.get('picture') or ''}' is not one of the listed "
+                         "picture ids")
+        if not slide.get("points"):
+            found.append("a picture slide needs at least 1 point beside the picture")
+    elif kind == "gallery":
+        placed = [x for x in slide.get("items") or [] if x.get("picture") in pictures]
+        if len(placed) < 2:
+            found.append("a gallery needs at least 2 items, each with a listed picture id "
+                         "and a name")
+        elif len(placed) < len(slide.get("items") or []):
+            found.append("every gallery item needs a listed picture id")
     return found
 
 
-def settle(slide: dict) -> dict | None:
+def settle(slide: dict, pictures=()) -> dict | None:
     """The slide as it can honestly be drawn when a re-plan did not fix it: its words as
     points on a bullets slide, or None when it has nothing to say."""
-    if not problems(slide):
+    if not problems(slide, pictures):
         return slide
     points = list(slide.get("points") or [])
     for side in ("left", "right"):
@@ -288,6 +366,9 @@ def settle(slide: dict) -> dict | None:
                for x in slide.get("steps") or []]
     if slide.get("quote"):
         points.append(slide["quote"])
+    points += [f"{x['name']}: {x['detail']}" if x.get("detail") else x["name"]
+               for x in slide.get("items") or []]
+    points += [f"{x['label']}: {x['value']}" for x in slide.get("bars") or []]
     headline = slide.get("headline") or (points.pop(0) if points else "")
     if not headline:
         return None
@@ -311,14 +392,24 @@ def _header(slide: dict, t: Theme) -> list[dict]:
                  start=72, minimum=44, weight=800, fill=t.ink, spacing=1.12)]
 
 
-def _footer(t: Theme, deck_title: str, n: int, total: int) -> list[dict]:
-    return [text((M, H - 92, 1100, 40), [deck_title], t, start=24, minimum=18, weight=600,
-                 fill=t.muted),
-            text((W - M - 300, H - 92, 300, 40), [f"{n} / {total}"], t, start=24, minimum=18,
-                 weight=600, fill=t.muted, align="right")]
+def _footer(t: Theme, deck_title: str, n: int, total: int, logo=None) -> list[dict]:
+    ops, x = [], M
+    if logo is not None:
+        mark = picture((M, H - 100, 120, 44), logo, shape="plain")
+        mark["box"] = (M, mark["box"][1], mark["box"][2], mark["box"][3])     # flush left
+        ops.append(mark)
+        x = M + mark["box"][2] + 18
+    return ops + [text((x, H - 92, 1100, 40), [deck_title], t, start=24, minimum=18, weight=600,
+                       fill=t.muted),
+                  text((W - M - 300, H - 92, 300, 40), [f"{n} / {total}"], t, start=24,
+                       minimum=18, weight=600, fill=t.muted, align="right")]
 
 
-def layout_ops(slide: dict, t: Theme, *, n: int, total: int, deck_title: str) -> list[dict]:
+def layout_ops(slide: dict, t: Theme, *, n: int, total: int, deck_title: str,
+               pictures: dict | None = None, logo=None) -> list[dict]:
+    """One slide as shapes, text and pictures. `pictures` maps a picture id to its image;
+    `logo` is the company's own mark, set on the title slide and in every footer."""
+    pictures = pictures or {}
     kind = slide.get("layout") if slide.get("layout") in LAYOUTS else "bullets"
     ops = [rect((0, 0, W, H), t.ground)]
     headline = slide.get("headline") or ""
@@ -334,6 +425,10 @@ def layout_ops(slide: dict, t: Theme, *, n: int, total: int, deck_title: str) ->
                      fill=t.ink, spacing=1.06),
                 text((M, 780, 1180, 170), [slide.get("subtitle") or ""], t, start=42,
                      minimum=26, weight=600, fill=t.muted)]
+        if logo is not None:
+            mark = picture((M, 110, 320, 96), logo, shape="plain")
+            mark["box"] = (M, mark["box"][1], mark["box"][2], mark["box"][3])
+            ops.append(mark)
         return ops
 
     if kind == "section":
@@ -352,6 +447,8 @@ def layout_ops(slide: dict, t: Theme, *, n: int, total: int, deck_title: str) ->
                     fill=on, spacing=1.08),
                text((M, 560, W - 2 * M, 380), _items(slide, limit=4), t, start=42, minimum=26,
                     weight=600, fill=on, bullets=True, bullet_fill=on)]
+        # No mark here: this slide is the accent colour, and a mark drawn on it loses
+        # whatever part of it is that colour.
         return ops + _footer(Theme(**{**t.__dict__, "muted": mix(on, t.accent, 0.3)}),
                              deck_title, n, total)
 
@@ -417,11 +514,61 @@ def layout_ops(slide: dict, t: Theme, *, n: int, total: int, deck_title: str) ->
                 text((M + 40, body_top + 500, W - 2 * M - 80, 60),
                      [f"— {slide['attribution']}" if slide.get("attribution") else ""], t,
                      start=32, minimum=22, weight=700, fill=t.muted)]
+    elif kind == "chart":
+        bars = [(b, max(0.0, _number(b.get("value")) or 0.0)) for b in slide.get("bars") or []][:6]
+        top = max((v for _, v in bars), default=0) or 1.0
+        row_h = min(120, body_h // max(1, len(bars)))
+        label_w, bar_x = 520, M + 560
+        bar_w = W - M - 280 - bar_x                      # the value sits past the track
+        labels = [text((0, 0, label_w, row_h), [b["label"]], t, start=36, minimum=22,
+                       weight=600, fill=t.ink, spacing=1.12) for b, _ in bars]
+        label_size = min((op["size"] for op in labels), default=36)
+        for i, ((bar, value), label) in enumerate(zip(bars, labels)):
+            y = body_top + i * row_h
+            color = t.accent if i % 2 == 0 else t.accent2
+            lh = _height(label["paras"], t, label_size, 600, label_w, False, 1.12)
+            thick = int(row_h * 0.46)
+            by = y + (row_h - thick) // 2
+            ops += [{**label, "box": (M, int(y + (row_h - lh) / 2), label_w, int(lh) + 6),
+                     "size": label_size},
+                    rect((bar_x, by, bar_w, thick), t.panel, radius=thick // 2)]
+            if value > 0:                 # a zero is an empty track, not a stub of a bar
+                ops.append(rect((bar_x, by, max(thick, int(bar_w * value / top)), thick), color,
+                                radius=thick // 2))
+            ops.append(text((bar_x + bar_w + 28, int(y + (row_h - 46) / 2), 250, 60),
+                            [bar["value"]], t, start=40, minimum=22, weight=800, fill=color,
+                            spacing=1.0))
+    elif kind == "picture" and slide.get("picture") in pictures:
+        ops += [text((M, body_top, 860, body_h), _items(slide, limit=4), t, start=44,
+                     minimum=26, weight=600, fill=t.ink, bullets=True, bullet_fill=t.accent,
+                     spacing=1.28),
+                picture((M + 940, body_top - 30, W - 2 * M - 940, body_h + 30),
+                        pictures[slide["picture"]])]
+    elif kind == "gallery":
+        shown = [x for x in slide.get("items") or [] if x.get("picture") in pictures][:8]
+        col_w = (W - 2 * M) // max(1, len(shown))
+        size = min(col_w - 40, 300)
+        text_w = col_w - 24
+        names = [text((0, 0, text_w, 90), [x["name"]], t, start=38, minimum=22, weight=800,
+                      fill=t.ink, align="center", spacing=1.1) for x in shown]
+        name_size = min((op["size"] for op in names), default=38)
+        name_h = max((_height(op["paras"], t, name_size, 800, text_w, False, 1.1)
+                      for op in names), default=0)
+        name_y = body_top + size + 34
+        detail_y = int(name_y + name_h + 12)
+        for i, (item, name) in enumerate(zip(shown, names)):
+            x = M + i * col_w
+            ops += [picture((x + (col_w - size) // 2, body_top, size, size),
+                            pictures[item["picture"]], shape="circle", fit_to="cover"),
+                    {**name, "box": (x + 12, name_y, text_w, int(name_h) + 6), "size": name_size},
+                    text((x + 12, detail_y, text_w, body_top + body_h - detail_y),
+                         [item.get("detail") or ""], t, start=28, minimum=18, weight=600,
+                         fill=t.muted, align="center")]
     else:                                                   # bullets
         ops.append(text((M, body_top, W - 2 * M - 160, body_h), _items(slide), t, start=46,
                         minimum=26, weight=600, fill=t.ink, bullets=True,
                         bullet_fill=t.accent, spacing=1.28))
-    return ops + _footer(t, deck_title, n, total)
+    return ops + _footer(t, deck_title, n, total, logo)
 
 
 # ── drawing: PNG ──────────────────────────────────────────────────────────────
@@ -440,6 +587,10 @@ def render_png(ops: list[dict], theme: Theme) -> bytes:
             d.ellipse((x, y, x + w, y + h), fill=op["fill"])
         elif op["kind"] == "text" and op["paras"]:
             _draw_text(d, op, theme)
+        elif op["kind"] == "image":
+            with Image.open(io.BytesIO(op["png"])) as pic:
+                pic = pic.convert("RGBA")
+                img.paste(pic, (x, y), pic)
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
@@ -505,6 +656,8 @@ def render_pptx(slides_ops: list[list[dict]], theme: Theme, notes: list[str] | N
                 shp.shadow.inherit = False
                 if op.get("radius") and shape_type == MSO_SHAPE.ROUNDED_RECTANGLE:
                     shp.adjustments[0] = min(0.5, op["radius"] / max(1, min(w, h)))
+            elif op["kind"] == "image":
+                s.shapes.add_picture(io.BytesIO(op["png"]), E(x), E(y), E(w), E(h))
             elif op["kind"] == "text" and op["paras"]:
                 box = s.shapes.add_textbox(E(x), E(y), E(w), E(h))
                 tf = box.text_frame
@@ -549,15 +702,23 @@ def slide_caption(slide: dict) -> str:
               if isinstance(s, dict)]
     parts += [f"{s.get('label')}: {s.get('detail') or ''}" for s in slide.get("steps") or []
               if isinstance(s, dict)]
+    parts += [f"{x.get('name')}: {x.get('detail') or ''}".rstrip(": ")
+              for x in slide.get("items") or [] if isinstance(x, dict)]
+    parts += [f"{b.get('label')}: {b.get('value')}" for b in slide.get("bars") or []
+              if isinstance(b, dict)]
     return "\n".join(p for p in parts if str(p).strip())
 
 
 def build_deck(company_id: str, slides: list[dict], *, title: str,
-               theme: Theme | None = None) -> dict:
-    """Every slide as PNG bytes, plus the whole deck as PPTX bytes."""
+               theme: Theme | None = None, pictures: dict | None = None, logo=None) -> dict:
+    """Every slide as PNG bytes, plus the whole deck as PPTX bytes.
+
+    `pictures` (id -> image) and `logo` are the company's own, read off its site by
+    deck_pictures; without them the deck is set in type alone."""
     theme = theme or theme_for(company_id)
     total = len(slides)
-    all_ops = [layout_ops(s, theme, n=i, total=total, deck_title=title)
+    all_ops = [layout_ops(s, theme, n=i, total=total, deck_title=title,
+                          pictures=pictures, logo=logo)
                for i, s in enumerate(slides, start=1)]
     return {"theme": theme, "pngs": [render_png(ops, theme) for ops in all_ops],
             "pptx": render_pptx(all_ops, theme, [str(s.get("notes") or "") for s in slides]),

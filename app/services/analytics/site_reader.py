@@ -81,6 +81,11 @@ def get_public(url: str, limit: int, *, timeout=15):
     return _get_public(url, limit, timeout=timeout)
 
 
+def load_image(url: str):
+    """Public name for the bounded, SSRF-checked picture download. None when it cannot load."""
+    return _load_image(url)
+
+
 class _Page(HTMLParser):
     def __init__(self, base: str, max_blocks: int = 30):
         super().__init__(convert_charrefs=True)

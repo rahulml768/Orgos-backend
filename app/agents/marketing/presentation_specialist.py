@@ -54,6 +54,8 @@ class PresentationSpecialist(ContentBaseAgent):
         self._presentation_context = ""
         self._team_record = ""
         self._left_out: list[str] = []
+        self._pictures: dict = {}
+        self._logo = None
 
     def run(self, task: str, context: str = "") -> dict:
         self._external_presentations = []
@@ -62,6 +64,7 @@ class PresentationSpecialist(ContentBaseAgent):
         self._presentation_context = context or ""
         self._team_record = ""
         self._left_out = []
+        self._pictures, self._logo = {}, None
         self._deck_title = "Marketing Plan" if "marketing plan" in task.lower() else "Presentation"
         result = super().run(task, context)
         self._build_deck(task, result.get("output") or "")
@@ -181,8 +184,72 @@ class PresentationSpecialist(ContentBaseAgent):
             args = {**args, "platform": "deck_visual"}
         return super()._generate_image(args)
 
-    @staticmethod
-    def _deck_issues(slides: list[dict], required: int | None) -> list[str]:
+    def _site_pictures(self) -> str:
+        """Read the company's own pictures off its site, once per deck, and return the
+        list the planner chooses from ("" when the site has none it can place)."""
+        from app.services.content.deck_pictures import site_pictures
+
+        self._pictures, self._logo = {}, None
+        try:
+            got = site_pictures(self._company_website())
+        except Exception as exc:
+            log.warning("PresentationSpecialist could not read site pictures: %s", exc)
+            return ""
+        self._logo = got["logo"].image if got.get("logo") else None
+        self._pictures = {pic.id: pic.image for pic in got.get("pictures") or []}
+        return "\n".join(pic.listing() for pic in got.get("pictures") or [])
+
+    def _team_roster(self) -> str:
+        """Who works in this company's departments, from its own org chart.
+
+        A slide that names people needs their roles from somewhere. Without the roster the
+        planner captioned the Sales team from what the names suggested - the director as a
+        prospector, the prospector as the one who sends email - and the grounding check,
+        having no roster either, could only strike every caption."""
+        try:
+            rows = [r for r in self._agents.get_all_by_company(self.company_id) or []
+                    if not r.get("is_temporary")]
+        except Exception as exc:
+            log.debug("presentation team roster unavailable: %s", exc)
+            return ""
+        teams: dict[str, list[str]] = {}
+        names: dict[str, str] = {}
+        for row in rows:
+            dept_id = str(row.get("department_id") or "")
+            if dept_id not in names:
+                try:
+                    names[dept_id] = str((self._agents.get_department(dept_id) or {}).get("name")
+                                         or "Team")
+                except Exception:
+                    names[dept_id] = "Team"
+            role = str(row.get("role") or "").replace("_", " ").strip()
+            covers = str(row.get("field") or "").strip()
+            teams.setdefault(names[dept_id], []).append(
+                " - ".join(x for x in (str(row.get("name") or "").strip(), role, covers) if x))
+        if not teams:
+            return ""
+        return ("THE COMPANY'S TEAM, from its own org chart (name - role - what they cover):\n"
+                + "\n".join(f"{team}: " + "; ".join(people) for team, people in teams.items()))
+
+    def _promised(self, plan: dict) -> dict[str, str]:
+        """The pictures the planner itself said belong in this deck: id -> what it shows.
+
+        Asked for as its own field, before the slides, because left as a judgement inside
+        the slide list it was skipped: with sixteen pictures of the people the deck was
+        about on offer, the planner placed none, then one. Naming each picture's use first
+        makes it a decision, and one code can hold the slides to."""
+        pictures = getattr(self, "_pictures", None) or {}
+        out = {}
+        for row in plan.get("pictures") or []:
+            if not isinstance(row, dict):
+                continue
+            pid = str(row.get("id") or "").strip().lower()
+            if pid in pictures and str(row.get("use") or "").strip().lower() in ("picture", "gallery"):
+                out[pid] = str(row.get("shows") or "").strip()
+        return out
+
+    def _deck_issues(self, slides: list[dict], required: int | None,
+                     promised: dict[str, str] | None = None) -> list[str]:
         from app.services.content.slide_deck import problems
 
         issues = []
@@ -190,13 +257,23 @@ class PresentationSpecialist(ContentBaseAgent):
             issues.append(f"The deck has {len(slides)} slides; it needs exactly {required}.")
         for n, slide in enumerate(slides, start=1):
             issues += [f"Slide {n} ({slide.get('layout') or 'no layout'}): {p}."
-                       for p in problems(slide)]
+                       for p in problems(slide, getattr(self, "_pictures", None) or {})]
+        placed = {s.get("picture") for s in slides if s.get("layout") == "picture"} | {
+            x.get("picture") for s in slides if s.get("layout") == "gallery"
+            for x in s.get("items") or []}
+        issues += [f"You said picture {pid} ({shows or 'no description'}) belongs in this deck, "
+                   "but no slide places it: give it a picture or gallery slide, or set its "
+                   "use to none."
+                   for pid, shows in (promised or {}).items() if pid not in placed]
         return issues
 
     def _plan_deck(self, task: str, output: str) -> tuple[str, list[dict]]:
         """The deck as a title and laid-out slides, each with the layout its content fits."""
-        from app.services.content.slide_deck import LAYOUTS, clean, settle
+        from app.services.content.slide_deck import LAYOUTS, PICTURE_LAYOUTS, clean, settle
 
+        listing = self._site_pictures()
+        layouts = {name: what for name, what in LAYOUTS.items()
+                   if listing or name not in PICTURE_LAYOUTS}
         requested = self._requested_slide_count(task)
         count_brief = (f"Include exactly {requested} slides" if requested
                        else "Include 6-10 slides")
@@ -208,20 +285,64 @@ class PresentationSpecialist(ContentBaseAgent):
             getattr(self, "_presentation_context", ""),
             ("THE COMPANY'S OWN RECORDS of what its teams did and are doing (read this run; "
              "the only source for any slide about the teams' work):\n" + team) if team else "",
+            self._team_roster(),
             self._extra_llm_context(f"presentation deck slides {task[:50]}"),
         ) if p)
         today = datetime.now(timezone.utc).strftime("%A %d %B %Y")
-        menu = "\n".join(f"- {name}: {what}" for name, what in LAYOUTS.items())
+        menu = "\n".join(f"- {name}: {what}" for name, what in layouts.items())
+        # The pictures are named by their own alt text or file name and nothing else is
+        # known about them, so the planner is told exactly that: what a picture shows is
+        # read from its name and the company's records. It is also told to USE them. The
+        # first wording only warned ("no picture fits most slides"), and given sixteen
+        # pictures of the very people the deck was about, the planner placed none.
+        gallery = (
+            "\nPICTURES - the company's own, read off its website just now, each listed as "
+            "id: \"the name its site gives it\" (shape, size, where it was found). These are "
+            "the only pictures this deck can have. A deck that shows the people and the "
+            "product it talks about is read; one that only names them is skimmed. So "
+            "wherever a slide is about someone or something a listed picture shows - a "
+            "person, a team, the product - that slide takes the picture layout for one "
+            "picture or the gallery layout for several, referring to each by its id. What a "
+            "picture shows is known only from its name together with the company's records: "
+            "place it where those tell you, leave it out where they do not, and never "
+            f"describe a picture that is not listed.\n{listing}\n"
+        ) if listing else ""
         shape = (
-            'Return JSON: {"title": str, "slides": [{"layout": "' + "|".join(LAYOUTS) + '", '
+            'Return JSON: {"title": str, '
+            + ('"pictures": [{"id": "<a listed picture id>", "shows": "<who or what it is, as '
+               'far as its name and the records say>", "use": "picture|gallery|none"}], '
+               if listing else "")
+            + '"slides": [{"layout": "' + "|".join(layouts) + '", '
             '"headline": str, "kicker": str, "subtitle": str, "points": [str], '
             '"left": {"heading": str, "points": [str]}, "right": {"heading": str, '
             '"points": [str]}, "stats": [{"value": str, "label": str}], '
-            '"steps": [{"label": str, "detail": str}], "quote": str, "attribution": str, '
-            '"notes": str}]}. Fill only the fields the chosen layout uses; notes are what '
-            "the presenter says aloud and are not printed."
+            '"steps": [{"label": str, "detail": str}], "bars": [{"label": str, "value": str}], '
+            + ('"picture": "<a listed picture id>", "items": [{"picture": "<a listed picture '
+               'id>", "name": str, "detail": str}], ' if listing else "")
+            + '"quote": str, "attribution": str, "notes": str}]}. Fill only the fields the '
+            "chosen layout uses; notes are what the presenter says aloud and are not printed."
+            + (" Decide the pictures first, one entry for every listed picture: `picture` "
+               "when it alone shows what one slide is about, `gallery` when it belongs "
+               "beside others of its kind (up to 8 on a slide), `none` when this deck is not "
+               "about what it shows or its name does not tell you. Every picture you mark "
+               "picture or gallery is then placed on a slide." if listing else "")
         )
-        plan = self._llm_json_ctx(
+        def planned(instruction: str) -> dict:
+            # A reply with no slides is one that was cut off or came back malformed - a
+            # ten-slide plan with speaker notes and a line per picture once ran past the
+            # token limit mid-object - not a decision that the deck has none. Ask once more.
+            reply: dict = {}
+            for _ in range(2):
+                reply = self._llm_json_ctx(
+                    instruction, evidence=planning_evidence, include_company_context=False,
+                    critique_copy=False, recall_query=f"presentation deck slides {task[:50]}",
+                    max_tokens=8000,
+                )
+                if reply.get("slides"):
+                    break
+            return reply
+
+        plan = planned(
             _DECK_FACT_RULES + "\n\nPlan a professional slide deck for the task below. Every "
             "word you write is printed on a slide; a renderer sets it in the company's own "
             "colours and typeface, so write the slide copy itself, not art directions. "
@@ -233,6 +354,7 @@ class PresentationSpecialist(ContentBaseAgent):
             "who we serve, what we actually do. Headlines must be specific to us; do NOT "
             "fall back on generic startup lines or stock section names.\n"
             f"LAYOUTS - choose one per slide by the shape of what that slide says:\n{menu}\n"
+            + gallery +
             "A layout is chosen for its content, never for variety: a slide whose content "
             "lacks the shape a layout needs - numbers the evidence does not give, steps that "
             "are not in order, two sides that are not a pair - uses bullets. With more than "
@@ -240,38 +362,36 @@ class PresentationSpecialist(ContentBaseAgent):
             "read at a glance: a headline of a few words, each point one short line, no "
             "paragraphs; what the presenter would explain goes in notes.\n"
             + shape + " " + count_brief + ". Cover all requested positioning, competitor "
-            "insights and content themes.",
-            evidence=planning_evidence, include_company_context=False, critique_copy=False,
-            recall_query=f"presentation deck slides {task[:50]}", max_tokens=4500,
+            "insights and content themes."
         )
         title = str(plan.get("title") or "").strip()
         slides = [clean(s) for s in plan.get("slides") or [] if s]
-        issues = self._deck_issues(slides, requested)
+        issues = self._deck_issues(slides, requested, self._promised(plan))
         if slides and issues:
-            corrected = self._llm_json_ctx(
+            corrected = planned(
                 _DECK_FACT_RULES + "\n\nThis slide deck plan cannot be drawn as it stands:\n"
                 + "\n".join(f"- {i}" for i in issues) + "\n"
                 "Fix exactly these problems from the company's real facts and the existing "
                 "outline. Do not repeat slides or invent facts: where a layout's content does "
                 "not exist, change the slide's layout instead of making the content up. "
-                f"LAYOUTS:\n{menu}\nReturn the full corrected deck, not only the changed "
-                "slides. " + shape + "\n"
+                f"LAYOUTS:\n{menu}\n" + gallery + "Return the full corrected deck, not only "
+                "the changed slides. " + shape + "\n"
                 f"TASK:\n{task}\n\nEARLIER GENERATED OUTLINE (not factual evidence):\n"
                 f"{output[:2500]}\n\nCURRENT PLAN (not factual evidence):\n"
-                f"{json.dumps({'title': title, 'slides': slides}, ensure_ascii=False)[:6000]}",
-                evidence=planning_evidence, include_company_context=False, critique_copy=False,
-                recall_query=f"presentation deck slides {task[:50]}", max_tokens=4500,
+                f"{json.dumps({'title': title, 'slides': slides}, ensure_ascii=False)[:6000]}"
             )
             fixed = [clean(s) for s in corrected.get("slides") or [] if s]
-            if fixed and len(self._deck_issues(fixed, requested)) < len(issues):
+            if fixed and len(self._deck_issues(fixed, requested,
+                                               self._promised(corrected))) < len(issues):
                 slides = fixed
                 title = str(corrected.get("title") or title).strip()
         slides = self._keep_grounded(slides[:_MAX_SLIDES], task, planning_evidence)
-        slides = [s for s in (settle(x) for x in slides) if s]
+        slides = [s for s in (settle(x, self._pictures) for x in slides) if s]
         # Headlines alone are a table of contents, not a deck: nothing is published
         # rather than a run of title cards reported as finished slides.
         if not any(s.get("points") or s.get("stats") or s.get("steps") or s.get("quote")
-                   or s.get("left") or s.get("right") for s in slides):
+                   or s.get("left") or s.get("right") or s.get("items") or s.get("bars")
+                   for s in slides):
             return title, []
         return title, slides
 
@@ -290,6 +410,10 @@ class PresentationSpecialist(ContentBaseAgent):
                     for j, x in enumerate(s.get("stats") or [])]
             out += [(i, "steps", j, f"{x['label']}: {x['detail']}".rstrip(": "))
                     for j, x in enumerate(s.get("steps") or [])]
+            out += [(i, "items", j, f"{x['name']}: {x['detail']}".rstrip(": "))
+                    for j, x in enumerate(s.get("items") or [])]
+            out += [(i, "bars", j, f"{x['label']}: {x['value']}")
+                    for j, x in enumerate(s.get("bars") or [])]
         return out
 
     def _keep_grounded(self, slides: list[dict], task: str, evidence: str) -> list[dict]:
@@ -305,24 +429,38 @@ class PresentationSpecialist(ContentBaseAgent):
         lines = self._printed_lines(slides)
         if not lines:
             return slides
-        numbered = "\n".join(f"{k}. {text}" for k, (_, _, _, text) in enumerate(lines, start=1))
+        # A line is read on its slide. Judged alone, "Coordinates Marketing and Sales" has
+        # no subject and was struck; under its headline, "Alex - AI Chief of Staff", it is
+        # what the company's own profile says.
+        rows, on = [], None
+        for k, (i, _, _, text) in enumerate(lines, start=1):
+            if i != on:
+                rows.append(f'ON THE SLIDE "{slides[i].get("headline") or "untitled"}":')
+                on = i
+            rows.append(f"{k}. {text}")
+        numbered = "\n".join(rows)
         ask = (
-            "Each numbered line below will be printed on a slide in this company's deck. For "
-            "every line, say where what it states comes from, judged only against the TASK "
-            "and the evidence you were given - not against what a company or team like this "
-            "usually does:\n"
+            "Each numbered line below will be printed on a slide in this company's deck, "
+            "listed under the headline of the slide it sits on and read as being about that "
+            "headline's subject. For every line, say where what it states comes from, judged "
+            "only against the TASK and the evidence you were given - not against what a "
+            "company or team like this usually does:\n"
             "- records: the company's own records, stored profile, memory or supplied "
             "evidence state it\n"
             "- task: the task itself states it\n"
             "- proposal: it is a suggestion, plan or ask, and reads as one rather than as "
             "something done\n"
+            "- label: it only names or frames what the deck or slide is - a title, a heading, "
+            "a period of time - and asserts nothing that could be true or false\n"
             "- nowhere: it states a fact, count, name, activity or result that none of these "
             "contain\n"
-            "A line is only as grounded as its least grounded detail: one count, name or "
-            "activity the evidence lacks makes the whole line nowhere. Today is "
+            "Judge the facts, not the wording: a line that says in other words what the "
+            "evidence says is grounded, however it is phrased or shortened. A line is only as "
+            "grounded as its least grounded fact, though: one count, name, activity or result "
+            "the evidence does not contain makes the whole line nowhere. Today is "
             f"{datetime.now(timezone.utc).strftime('%A %d %B %Y')}; a date that is today or "
             "comes from the records is grounded.\n"
-            'Return JSON: {"lines": [{"n": int, "from": "records|task|proposal|nowhere"}]} '
+            'Return JSON: {"lines": [{"n": int, "from": "records|task|proposal|label|nowhere"}]} '
             "with one entry per line.\n"
             f"TASK:\n{task}\n\nLINES:\n{numbered}"
         )
@@ -358,7 +496,7 @@ class PresentationSpecialist(ContentBaseAgent):
             for field in ("subtitle", "quote"):
                 if (i, field, None) in gone:
                     s.pop(field, None)
-            for field in ("points", "stats", "steps"):
+            for field in ("points", "stats", "steps", "items", "bars"):
                 s[field] = [x for j, x in enumerate(s.get(field) or []) if (i, field, j) not in gone]
             for side in ("left", "right"):
                 if s.get(side):
@@ -383,7 +521,8 @@ class PresentationSpecialist(ContentBaseAgent):
         from app.services.content.slide_deck import build_deck
 
         try:
-            deck = build_deck(self.company_id, slides, title=self._deck_title)
+            deck = build_deck(self.company_id, slides, title=self._deck_title,
+                              pictures=self._pictures, logo=self._logo)
         except Exception as exc:
             log.warning("PresentationSpecialist could not render the deck: %s", exc)
             return
@@ -475,11 +614,15 @@ class PresentationSpecialist(ContentBaseAgent):
             "DO NOT: write long blog copy (Blake) or run ads (Kai/Logan).\n"
             "HOW A DECK IS MADE HERE: you research and write what the deck says, slide by "
             "slide. After your run each slide is laid out - title, section, points, two "
-            "columns, numbers, steps, quote, close - in the company's own colours and "
-            "typeface, and delivered as previews in the chat, a PDF and an editable "
-            "PowerPoint. You do not draw slides: never call generate_image for a slide, "
+            "columns, numbers, a bar chart, steps, quote, close - in the company's own "
+            "colours and typeface, with its own logo and the pictures published on its own "
+            "website where one shows what a slide is about, and delivered as previews in "
+            "the chat, a PDF and an editable PowerPoint. You do not draw slides: never call generate_image for a slide, "
             "because an image model misspells the words it paints and nobody can edit "
             "them. Use generate_image only when the founder asks for a picture.\n"
+            "The deck is built from what you write on every run and needs no connected app: "
+            "never tell the founder it will be built, branded or sent once Google Slides is "
+            "connected - Google Slides is one more copy of a deck that already exists.\n"
             "Honor the requested slide count exactly. Never call the local PDF a Google "
             "Slides export.\n"
             "UPDATE vs NEW:\n"
