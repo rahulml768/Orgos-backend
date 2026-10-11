@@ -34,7 +34,15 @@ _RUN_LABELS = {
     "MARKETING_PIPELINE": "checked the content pipeline",
     "INITIATIVE_STEP_RESULT": "returned work on a mission step",
     "DEPARTMENT_BLOCKER": "hit the same wall again and asked the founder",
+    "SALES_PIPELINE_STALE": "looked at leads gone quiet and decided who to follow up",
+    "SALES_OWNER_OUTREACH": "worked on outreach the founder asked for",
 }
+
+
+def _label(kind) -> str:
+    """A run's kind in words. An unlisted kind reads as words too - never as KIND_NAME,
+    which is how 'SALES_OWNER_OUTREACH' reached a founder's morning briefing."""
+    return _RUN_LABELS.get(kind) or str(kind or "work").replace("_", " ").lower()
 _QUIET = {"superseded"}
 _HOW_AUTOMATIC = "automatically, by the heartbeat"
 
@@ -175,7 +183,7 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
         open_outcome = ("waiting on the founder" if sig.get("decision") == "escalate"
                         else "still running")
         run = {"when": _spoken(sig.get("created_at"), tz, today),
-               "what": _RUN_LABELS.get(sig.get("kind"), sig.get("kind")),
+               "what": _label(sig.get("kind")),
                "outcome": sig.get("outcome") or open_outcome,
                "note": _short(sig.get("reason"), 200)}
         # Whether the department started this itself or was asked to. "What did the
@@ -190,7 +198,9 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
         # The outcome's own explanation, when it is prose rather than a stored result blob.
         why = str(sig.get("outcome_note") or "").strip()
         if why and not why.startswith(("{", "[")):
-            run["why"] = _short(why, 200)
+            # The note can carry a whole report after its first line ("## From Jordan ...");
+            # the reason is the first line.
+            run["why"] = _short(why.split("\n")[0].split("##")[0], 200)
         if prospecting:
             if sig.get("kind") == "SALES_PROSPECT_DISCOVERY":
                 run["companies_considered"] = prospecting.get("listed") or 0
@@ -235,10 +245,13 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
         # would tell the founder Sales wrote to people it never wrote to.
         if lead and internal_test(lead):
             continue
+        bounce = (lead.get("qualification") or {}).get("bounce") or {}
+        dead = str(bounce.get("address") or "").lower() == str(payload.get("to") or "").lower()
         emails.append({"at": r.get("created_at"), "when": _spoken(r.get("created_at"), tz, today),
                        "to": payload.get("to"), "company": lead.get("company_name"),
                        "subject": payload.get("subject"), "sent_by": payload.get("sent_by"),
-                       "status": r.get("status")})
+                       # A send the mail system later refused did not reach anyone.
+                       "status": "bounced - address does not exist" if dead else r.get("status")})
     if emails and for_team("Sales"):
         teams.setdefault("Sales", {"last_ran": None, "runs": []})["emails_sent"] = [
             {k: v for k, v in e.items() if k != "at"} for e in emails[:10]]
@@ -263,7 +276,7 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
             text = (f"{dept} handed back work on the mission step "
                     f"'{_short(title, 80)}'" + (f" ({mission})" if mission else ""))
         else:
-            label = _RUN_LABELS.get(sig.get("kind"), sig.get("kind"))
+            label = _label(sig.get("kind"))
             outcome = sig.get("outcome") or "still running"
             text = f"{dept} {label} -> {outcome}"
         events.append((moment, text, _how_started(payload)))
@@ -294,7 +307,7 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
         "runs_that_do_not_record_who_started_them_today": hows.count("not recorded"),
         "last_run_it_started": (
             f"{_spoken(latest.get('created_at'), tz, today)} - {latest.get('department')} "
-            f"{_RUN_LABELS.get(latest.get('kind'), latest.get('kind'))} -> "
+            f"{_label(latest.get('kind'))} -> "
             f"{latest.get('outcome') or 'still running'}") if latest else "none on record",
     }
     today_lines: list[str] = []

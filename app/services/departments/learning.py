@@ -52,6 +52,10 @@ def _outcome(lead: dict) -> str:
         return "replied"
     if status == "disqualified":
         return "removed after emailing"
+    if (lead.get("qualification") or {}).get("bounce"):
+        # The address was dead - the company never saw the email, so this says nothing
+        # about whether that kind of company answers. Counted apart from silence.
+        return "bounced"
     return "no reply yet"
 
 
@@ -99,7 +103,7 @@ def outreach_record(company_id: str, now: datetime | None = None) -> dict:
         for row in rows:
             g = out.setdefault(row[key], {key: row[key], "emailed": 0, "answered": 0,
                                           "positive": 0, "no": 0, "silent": 0, "removed": 0,
-                                          "settled": 0})
+                                          "bounced": 0, "settled": 0})
             g["emailed"] += 1
             if (row["days_since_first"] or 0) >= SETTLED_DAYS:
                 g["settled"] += 1
@@ -114,6 +118,8 @@ def outreach_record(company_id: str, now: datetime | None = None) -> dict:
                 g["silent"] += 1
             if o == "removed after emailing":
                 g["removed"] += 1
+            if o == "bounced":
+                g["bounced"] += 1
         for g in out.values():
             # Whether there is enough to judge is counted, not judged: asked to decide it,
             # the director called 5 answers of 10 against 0 of 12 "not enough" every time.
@@ -147,6 +153,7 @@ def outreach_lines(record: dict) -> str:
                      f"{g['answered']} answered ({g['positive']} positive, {g['no']} no), "
                      f"{g['silent']} silent"
                      + (f", {g['removed']} removed by us after emailing" if g["removed"] else "")
+                     + (f", {g['bounced']} bounced (dead address)" if g.get("bounced") else "")
                      + ("" if g.get("enough_to_judge") else
                         f" - too early to judge ({g.get('settled', 0)} of them a week old)"))
     for g in record.get("by_kind_of_address") or []:

@@ -186,12 +186,19 @@ class BriefingService:
 
         meetings = self._todays_meetings(company_id, company)
 
+        # What the teams actually did, from their own records - missions, their runs, the
+        # emails that went out, what bounced, what they are asking the founder. Measured:
+        # the morning after Sales found 31 companies, sent four emails and followed one up,
+        # the briefing led with "Weekly Review Preparation is 9 days overdue" - a task filed
+        # by hand weeks earlier - and said nothing of any of it.
+        team = self._team_since_yesterday(company_id)
+
         # A day with meetings in it is worth a briefing even when every task is clear -
         # otherwise the one morning the founder most needs their schedule is the morning
         # this decides there is nothing to say.
         has_content = bool(
             overdue or commitments or pending_approvals or stale or open_tasks > 0
-            or meetings,
+            or meetings or team.get("done") or team.get("asks"),
         )
         return {
             "overdue": overdue,
@@ -205,8 +212,52 @@ class BriefingService:
             "questions": questions,
             "departments": departments,
             "meetings": meetings,
+            "team": team,
             "has_content": has_content,
         }
+
+    @staticmethod
+    def _team_since_yesterday(company_id: str) -> dict:
+        """The teams' own record of the last day, as plain lines. {} when unreadable."""
+        try:
+            from app.services.company.team_activity import team_activity
+            record = team_activity(company_id, days=2)
+        except Exception as e:
+            log.warning(f"Briefing: team activity unavailable: {e}")
+            return {}
+        recent = ("today", "yesterday")
+        done: list[str] = []
+        for name, dept in (record.get("departments") or {}).items():
+            for run in dept.get("runs") or []:
+                if str(run.get("when") or "").startswith(recent):
+                    line = f"{name} {run.get('what')} -> {run.get('outcome')} ({run.get('when')})"
+                    extra = run.get("why") or run.get("error")
+                    if run.get("found"):
+                        line += f"; found {', '.join(run['found'][:4])}"
+                    if extra:
+                        line += f"; {str(extra)[:140]}"
+                    done.append(line)
+            for mail in dept.get("emails_sent") or []:
+                if str(mail.get("when") or "").startswith(recent):
+                    done.append(f"{name} emailed {mail.get('company') or mail.get('to')} "
+                                f"({mail.get('to')}): '{str(mail.get('subject'))[:70]}' - "
+                                f"{mail.get('status')} ({mail.get('when')})")
+        for mission in record.get("missions") or []:
+            for step in mission.get("steps") or []:
+                back = step.get("returned") or {}
+                if str(back.get("when") or "").startswith(recent):
+                    done.append(f"Mission '{mission.get('name')}': {step.get('owner')} handed back "
+                                f"'{str(step.get('title'))[:70]}' ({back.get('when')})")
+        waiting = record.get("waiting_on_founder") or {}
+        asks = [f"{q.get('department')} asks: {q.get('asks')} (since {q.get('since')})"
+                for q in waiting.get("department_questions") or []]
+        outreach = record.get("outreach_so_far") or {}
+        results = ""
+        if outreach.get("emailed"):
+            from app.services.departments.learning import outreach_lines
+            results = outreach_lines(outreach)
+        return {"done": done[:15], "asks": asks, "outreach": results,
+                "heartbeat": record.get("heartbeat") or {}}
 
     def _todays_meetings(self, company_id: str, company: dict | None) -> list[dict]:
         """What is on the calendar for the rest of the founder's day.
@@ -413,6 +464,17 @@ class BriefingService:
     def _structured_summary(self, data: dict) -> str:
         parts: list[str] = []
 
+        # The teams' own records first: what happened is the news; the task list is not.
+        team = data.get("team") or {}
+        if team.get("asks"):
+            parts.append("YOUR TEAMS ARE ASKING YOU (unanswered):\n" +
+                         "\n".join(f"  - {a}" for a in team["asks"]))
+        if team.get("done"):
+            parts.append("WHAT THE TEAMS DID SINCE YESTERDAY (from their own records):\n" +
+                         "\n".join(f"  - {d}" for d in team["done"]))
+        if team.get("outreach"):
+            parts.append("WHAT SALES' EMAILS HAVE LED TO SO FAR:\n" + team["outreach"])
+
         company = data.get("company") or {}
         ctx: list[str] = []
         if company.get("name"):
@@ -480,6 +542,10 @@ class BriefingService:
         "You are Alex, Chief of Staff at this company, writing the founder's morning "
         "briefing. This is the first thing they read today, so it has to be worth the "
         "60 seconds - you are their operator, not a task counter.\n\n"
+        "WHAT THE TEAMS DID AND WHAT THEY ARE ASKING come from the teams' own records and "
+        "are the news: lead with them. A question a team is waiting on belongs under *Needs "
+        "you*. The task list is filed and closed by hand and lags the work - never report a "
+        "task as stalled or overdue when the teams' records show that work moved.\n\n"
         "The state below is everything you know: the company, its active goals and how "
         "far along each one is, plus what is overdue, stale, waiting on approval, or "
         "still open. Read ACROSS it, don't just list it. A count is not an insight - "
@@ -513,6 +579,9 @@ class BriefingService:
         "with. Nothing else belongs here.\n"
         "  *Needs you* - things only THEY can do: a decision, an approval, a fact nobody "
         "else has. Never your own work.\n"
+        "  *What the teams did* - what the teams' own records say happened since yesterday: "
+        "emails sent (and any that bounced), companies found, mission steps handed back, what "
+        "stopped them. Facts from the records only, the few that matter most.\n"
         "  *At risk* - what is quietly going wrong: a goal stalling, something overdue long "
         "enough to be dead, a deadline that will not hold.\n"
         "  *Next* - verified work already underway, with you or a specialist as its "

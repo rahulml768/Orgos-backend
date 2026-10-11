@@ -192,6 +192,7 @@ async def _heartbeat_loop():
                          "MeetingReminderService")
     gmail_inbox = _service("gmail inbox", "app.services.inbox.gmail_inbox_sync",
                            "GmailInboxSync")
+    bounce_watch = _service("bounce watch", "app.services.outreach.bounce_watch", "BounceWatch")
     inbox_filter = _service("inbox filter", "app.services.inbox.inbox_filter_service",
                             "InboxFilter")
     inbox_judge = _service("inbox judge", "app.services.inbox.inbox_judge_service",
@@ -371,6 +372,12 @@ async def _heartbeat_loop():
             inbox = await _step("gmail inbox", gmail_inbox, "run_for_all_companies") or {}
             if inbox.get("stored") or inbox.get("failed"):
                 log.info(f"Gmail inbox sync: {inbox}")
+
+            # Right after the mailbox is read: a Sales email that bounced marks its address
+            # dead before any later job (a follow-up, the inbox triage) can act on either.
+            bounced = await _step("bounce watch", bounce_watch, "sweep") or {}
+            if bounced.get("bounced"):
+                log.info(f"Bounce watch: {bounced}")
 
             # Free tiers first, so the model only ever sees what evidence could not settle.
             # Measured on a real business mailbox: 317 of 426 settled here for nothing.
