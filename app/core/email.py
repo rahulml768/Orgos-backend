@@ -88,7 +88,10 @@ async def send_welcome_email(
     brand = data.get("brand") or {}
     # Only what their site actually STATES. A gap is a question to ask, not a fact to
     # print back at them as though it were one.
-    facts = [f for f in (data.get("facts") or []) if f.get("stated") and f.get("value")][:6]
+    # The founder's own answers and uploads are in the same sheet; the email says "off your
+    # own site", so it shows the site's lines and nothing they told us themselves.
+    facts = [f for f in (data.get("facts") or []) if f.get("stated") and f.get("value")
+             and f.get("origin", "site") == "site"][:6]
     gaps = [g for g in (data.get("gaps") or []) if g][:8]
     rivals = [c.get("name") for c in (data.get("competitors") or []) if c.get("name")][:4]
     site = str(data.get("site") or "").replace("https://", "").replace("http://", "").rstrip("/")

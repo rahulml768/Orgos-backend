@@ -369,6 +369,10 @@ class BrandStrategist(ContentBaseAgent):
             "competitors_analysed": competitors,
             "business_model": self._business_model_from_evidence(own),
         }
+        # What the founder corrected on the brand review screen survives a re-run - the
+        # site that produced the wrong category the first time would produce it again.
+        from app.services.company.brand_review_service import carry_founder_edits
+        profile = carry_founder_edits(profile, existing)
         self._save_brand_profile(profile)
 
         rows = self._profile_rows(profile)

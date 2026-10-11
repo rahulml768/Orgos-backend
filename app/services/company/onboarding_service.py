@@ -206,8 +206,12 @@ class OnboardingService:
         try:
             row = (supabase.table("companies").select("knowledge")
                    .eq("id", company_id).maybe_single().execute())
-            knowledge_missing = not str(((row.data if row else None) or {})
-                                        .get("knowledge") or "").strip()
+            # The SITE'S section, not the column: the founder can answer gaps and upload
+            # documents into the same sheet before this runs, and a sheet holding only
+            # their pricing sheet has still never been given what the site says.
+            from app.services.memory.company_knowledge_service import has_site_section
+            knowledge_missing = not has_site_section(
+                str(((row.data if row else None) or {}).get("knowledge") or ""))
         except Exception as e:
             log.debug(f"knowledge gap check failed for {company_id}: {e}")
 
