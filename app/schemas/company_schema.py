@@ -1,4 +1,4 @@
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List
 
 
@@ -123,3 +123,44 @@ class CompanyGuardrailsRequest(BaseModel):
 
 class InstallDepartmentsRequest(BaseModel):
     template_ids: List[str]
+
+
+class GapAnswer(BaseModel):
+    """One line the site did not state, in the founder's own words. `label` is the gap as
+    GET /onboarding/learned listed it ("Pricing"); `answer` is stored exactly as typed."""
+    label: str = Field(min_length=1, max_length=80)
+    answer: str = Field(min_length=1, max_length=600)
+
+
+class AnswerGapsRequest(BaseModel):
+    answers: List[GapAnswer] = Field(min_length=1, max_length=20)
+
+
+class BrandColor(BaseModel):
+    hex: str
+    name: Optional[str] = None
+    use: Optional[str] = None
+
+
+class BrandVoiceRule(BaseModel):
+    dimension: str
+    guideline: str
+    say: Optional[str] = None
+    never: Optional[str] = None
+
+
+class BrandStrategyEdit(BaseModel):
+    category: Optional[str] = None
+    positioning: Optional[str] = None
+    primary_message: Optional[str] = None
+    worldview: Optional[str] = None
+    audience: Optional[List[str]] = None
+
+
+class BrandReviewRequest(BaseModel):
+    """The brand confirm step. Every part is optional: "Looks right" sends only
+    `confirm: true`; an edit sends the parts that changed, with or without confirming."""
+    strategy: Optional[BrandStrategyEdit] = None
+    colors: Optional[List[BrandColor]] = None
+    voice: Optional[List[BrandVoiceRule]] = None
+    confirm: bool = False
