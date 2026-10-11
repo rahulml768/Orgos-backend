@@ -727,4 +727,5 @@ def health_renderer():
     # Which commit is serving, so "is my fix live yet" is answerable from outside rather
     # than guessed from how long a build usually takes.
     return {"success": True, "renderer": renderer_available(),
-            "version": (os.getenv("RAILWAY_GIT_COMMIT_SHA") or "")[:7]}
+            "version": (os.getenv("RENDER_GIT_COMMIT") or os.getenv("RAILWAY_GIT_COMMIT_SHA")
+                        or "")[:7]}

@@ -208,3 +208,39 @@ def test_a_picture_slide_without_its_picture_settles_to_its_own_words():
     slide = sd.settle(sd.clean(WITH_PICTURES[1]), {})                     # the site had none
     assert slide["layout"] == "bullets"
     assert slide["points"] == ["Dana: Director", "Casey: Writes emails"]
+
+
+def test_a_wide_banner_cannot_sit_in_a_gallery_and_the_faces_keep_theirs():
+    pics = {"p1": Image.new("RGBA", (600, 600), "#5b3cf5"),
+            "p2": Image.new("RGBA", (600, 600), "#5b3cf5"),
+            "p3": Image.new("RGBA", (1200, 630), "#000000")}          # the site banner
+    slide = sd.clean({"layout": "gallery", "headline": "Team", "items": [
+        {"picture": "p1", "name": "Dana", "detail": "Director"},
+        {"picture": "p2", "name": "Casey", "detail": "Outreach"},
+        {"picture": "p3", "name": "Site Banner", "detail": "Brand visual"}]})
+    found = sd.problems(slide, pics)
+    assert any("p3 is a wide banner" in f for f in found)
+    kept = sd.settle(slide, pics)
+    assert kept["layout"] == "gallery"
+    assert [x["name"] for x in kept["items"]] == ["Dana", "Casey"]
+    # the banner is still a picture: it can stand beside points on a slide of its own
+    assert sd.problems(sd.clean({"layout": "picture", "headline": "Us", "picture": "p3",
+                                 "points": ["You own the vision"]}), pics) == []
+
+
+def test_a_script_the_brand_font_cannot_draw_names_the_noto_family_that_can():
+    t = sd.make_theme(ZAVORIK)
+    assert sd._script_family("Plain English, with an e-acute: caf\u00e9", t) is None
+    assert sd._script_family("Zavorik \u0915\u094d\u092f\u093e \u0939\u0948?", t) == "Noto Sans Devanagari"
+    assert sd._script_family("\u0645\u0631\u062d\u0628\u0627", t) == "Noto Sans Arabic"
+    assert sd._script_family("\u65e5\u672c", t) == "Noto Sans SC"
+    assert sd._script_family("\u3053\u3093\u306b\u3061\u306f", t) == "Noto Sans JP"
+
+
+def test_offline_the_deck_keeps_the_brand_font_rather_than_a_name_it_cannot_load():
+    # font_file is stubbed out in these tests, so the Noto family cannot be fetched: the
+    # deck is still built, in the theme it was given.
+    hindi = [{"layout": "bullets", "headline": "\u0915\u094d\u092f\u093e \u0939\u0948",
+              "points": ["\u090f\u0915", "\u0926\u094b"]}]
+    deck = sd.build_deck("c", [sd.clean(s) for s in hindi], title="Deck", theme=sd.make_theme(ZAVORIK))
+    assert deck["theme"].font == "Inter" and len(deck["pngs"]) == 1

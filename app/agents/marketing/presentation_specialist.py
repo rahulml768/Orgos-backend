@@ -56,6 +56,7 @@ class PresentationSpecialist(ContentBaseAgent):
         self._left_out: list[str] = []
         self._pictures: dict = {}
         self._logo = None
+        self._deck_slides: list[dict] = []
 
     def run(self, task: str, context: str = "") -> dict:
         self._external_presentations = []
@@ -65,9 +66,23 @@ class PresentationSpecialist(ContentBaseAgent):
         self._team_record = ""
         self._left_out = []
         self._pictures, self._logo = {}, None
+        self._deck_slides = []
         self._deck_title = "Marketing Plan" if "marketing plan" in task.lower() else "Presentation"
         result = super().run(task, context)
         self._build_deck(task, result.get("output") or "")
+        if self._deck_slides:
+            # The reply is the deck that was built, not what the loop above said while it
+            # was still gathering. That loop has no roster and no records, and has ended
+            # "send me the team's names and I can make the deck" on a run whose deck, team
+            # gallery included, was finished a moment later - and the founder was shown both.
+            result["output"] = self._deck_reply()
+            # ...and the build is recorded as work. It is a step after the loop, not a tool
+            # in it, so the run looked as if it had only read memory: the honesty check
+            # downstream saw "recall" alone and told the founder nothing had been made.
+            result["tools_used"] = list(result.get("tools_used") or []) + [
+                f"build_slide_deck - laid out {len(self._deck_slides)} slides and published "
+                "them as slide images, a PDF and an editable PowerPoint file"]
+            result["changed_something"] = True
         self._export_local_pdf(task, result)
         if self._left_out:
             result["left_off_slides"] = list(self._left_out)
@@ -101,6 +116,20 @@ class PresentationSpecialist(ContentBaseAgent):
                 "scroll down to browse the deck preview."
             )
         return result
+
+    def _deck_reply(self) -> str:
+        """What was built, slide by slide - the words the founder is told the deck holds."""
+        slides = self._deck_slides
+        placed = sum(1 for s in slides if s.get("layout") == "picture") + sum(
+            len(s.get("items") or []) for s in slides if s.get("layout") == "gallery")
+        made = [f"Built **{self._deck_title}**: {len(slides)} slides, set in the company's own "
+                "colours and typeface"
+                + (", with its logo" if self._logo is not None else "")
+                + (f" and {placed} picture{'s' if placed != 1 else ''} from its own website"
+                   if placed else "") + "."]
+        made += [f"{n}. {s.get('headline') or s.get('quote') or ''}".rstrip()
+                 for n, s in enumerate(slides, start=1)]
+        return "\n".join(made)
 
     @staticmethod
     def _requested_slide_count(task: str) -> int | None:
@@ -248,13 +277,71 @@ class PresentationSpecialist(ContentBaseAgent):
                 out[pid] = str(row.get("shows") or "").strip()
         return out
 
+    def _deck_language(self, task: str, profile: str) -> tuple[str, bool]:
+        """(the language to write the deck in, whether the task named it).
+
+        Its own question, asked before the plan, and its answer is handed to the planner as
+        a name. Left inside the plan it was answered by habit: a product-review deck
+        requested in Hinglish came back in Devanagari, the planner having filed "typed in
+        Hindi" under "asks for Hindi" - and told only to use "the language the company's
+        material is in", it still wrote Hindi first on four runs of four and had to be sent
+        back each time. "Write every slide in English" leaves nothing to work out."""
+        try:
+            said = self.llm_json(
+                "A founder asked for a slide deck with the message below. Answer two things.\n"
+                "1. Does the message say, in words, which language the DECK must be written "
+                "in? A message merely typed in some language says nothing about the deck's: "
+                "people ask in the language they chat in for work written in the language "
+                "they do business in. Only a message that names the language it wants the "
+                "deck in counts.\n"
+                "2. Which language is the COMPANY PROFILE excerpt written in?\n"
+                'Return JSON: {"names_a_language_for_the_deck": true|false, "language": '
+                '"<that language, in English, or empty>", "profile_language": "<in English, '
+                'or empty when there is no excerpt>"}\n'
+                f"MESSAGE:\n{task[:1500]}\n\nCOMPANY PROFILE excerpt:\n{profile[:700]}",
+                "", max_tokens=150)
+        except Exception as exc:
+            log.debug("presentation language question skipped: %s", exc)
+            return "", False
+        if not isinstance(said, dict):
+            return "", False
+        asked = (str(said.get("language") or "").strip()
+                 if said.get("names_a_language_for_the_deck") is True else "")
+        return asked or str(said.get("profile_language") or "").strip(), bool(asked)
+
+    @staticmethod
+    def _language_issue(plan: dict, want: str = "", asked: bool = False) -> str:
+        """A deck written in a language nobody chose: not the one the task named, and when
+        it named none, not the one the company's own material is in."""
+        lang = plan.get("language")
+        if not isinstance(lang, dict):
+            return ""
+        own, deck = (str(lang.get(k) or "").strip().lower() for k in ("company_material", "deck"))
+        want = (want or "").strip().lower() or own
+        if not (deck and want) or want in deck or deck in want:
+            return ""
+        return (f"The slides are written in {deck}, but "
+                + (f"the task asks for {want}" if asked else
+                   f"the company's own material is in {want} and the task names no other "
+                   "language")
+                + f": rewrite every slide in {want}.")
+
     def _deck_issues(self, slides: list[dict], required: int | None,
-                     promised: dict[str, str] | None = None) -> list[str]:
+                     promised: dict[str, str] | None = None,
+                     plan: dict | None = None,
+                     language: tuple[str, bool] = ("", False)) -> list[str]:
         from app.services.content.slide_deck import problems
 
-        issues = []
-        if required and len(slides) != required:
+        wrong_language = self._language_issue(plan or {}, *language)
+        issues = [wrong_language] if wrong_language else []
+        wrong_count = bool(required and len(slides) != required)
+        if wrong_count:
             issues.append(f"The deck has {len(slides)} slides; it needs exactly {required}.")
+        # How wrong the plan is, for choosing between it and a corrected one. A count of
+        # problems put a deck in the wrong language - wrong on every slide - on a level with
+        # one slide short a point, and a corrected plan that fixed the language while
+        # tripping one small thing was thrown away for the Devanagari one it replaced.
+        self._plan_badness = 100 * bool(wrong_language) + 10 * wrong_count - len(issues)
         for n, slide in enumerate(slides, start=1):
             issues += [f"Slide {n} ({slide.get('layout') or 'no layout'}): {p}."
                        for p in problems(slide, getattr(self, "_pictures", None) or {})]
@@ -265,6 +352,7 @@ class PresentationSpecialist(ContentBaseAgent):
                    "but no slide places it: give it a picture or gallery slide, or set its "
                    "use to none."
                    for pid, shows in (promised or {}).items() if pid not in placed]
+        self._plan_badness += len(issues)
         return issues
 
     def _plan_deck(self, task: str, output: str) -> tuple[str, list[dict]]:
@@ -280,6 +368,14 @@ class PresentationSpecialist(ContentBaseAgent):
         # Pass the supplied evidence before the neutral profile. Planning bypasses
         # inherited writer branding and critique, which are style guidance rather
         # than proof of product capabilities or competitors' limitations.
+        # Read here when the loop did not: whether to look at the records was left to the
+        # loop, and asked "what happened this week" it recalled memory three times, never
+        # opened them, and the deck said "weekly analytics report generated and shared".
+        if not getattr(self, "_team_record", ""):
+            try:
+                self._read_team_record()
+            except Exception as exc:
+                log.warning("PresentationSpecialist could not read the team records: %s", exc)
         team = getattr(self, "_team_record", "")
         planning_evidence = "\n\n".join(p for p in (
             getattr(self, "_presentation_context", ""),
@@ -289,6 +385,18 @@ class PresentationSpecialist(ContentBaseAgent):
             self._extra_llm_context(f"presentation deck slides {task[:50]}"),
         ) if p)
         today = datetime.now(timezone.utc).strftime("%A %d %B %Y")
+        language = self._deck_language(
+            task, self._extra_llm_context(f"presentation deck slides {task[:50]}"))
+        write_in = (
+            f"Write every slide in {language[0]}: the task asks for it."
+            if language[1] else
+            (f"Write every slide in {language[0]}: it is the language the company's own "
+             "profile is written in, and the task names no other. " if language[0] else
+             "Write every slide in the language the company's own profile and records above "
+             "are written in. ")
+            + "The language this task happens to be typed in, or an earlier outline was "
+              "drafted in, is not a request for a deck in it: a phrase taken from either "
+              "for a headline or a point is translated, never copied across.")
         menu = "\n".join(f"- {name}: {what}" for name, what in layouts.items())
         # The pictures are named by their own alt text or file name and nothing else is
         # known about them, so the planner is told exactly that: what a picture shows is
@@ -308,7 +416,9 @@ class PresentationSpecialist(ContentBaseAgent):
             f"describe a picture that is not listed.\n{listing}\n"
         ) if listing else ""
         shape = (
-            'Return JSON: {"title": str, '
+            'Return JSON: {"language": {"company_material": "<the language the company\'s '
+            'profile and records above are written in>", "deck": "<the language every slide '
+            'below is written in>"}, "title": str, '
             + ('"pictures": [{"id": "<a listed picture id>", "shows": "<who or what it is, as '
                'far as its name and the records say>", "use": "picture|gallery|none"}], '
                if listing else "")
@@ -347,7 +457,7 @@ class PresentationSpecialist(ContentBaseAgent):
             "word you write is printed on a slide; a renderer sets it in the company's own "
             "colours and typeface, so write the slide copy itself, not art directions. "
             f"Today is {today}; a date on a slide is taken from the records or this, never "
-            "worked out.\n"
+            "worked out. " + write_in + "\n"
             f"TASK:\n{task}\n\nEARLIER GENERATED OUTLINE (unverified layout suggestion, "
             f"not factual evidence):\n{output[:2500]}\n\n"
             "Ground every slide in OUR COMPANY from the context above - our real product, "
@@ -366,7 +476,8 @@ class PresentationSpecialist(ContentBaseAgent):
         )
         title = str(plan.get("title") or "").strip()
         slides = [clean(s) for s in plan.get("slides") or [] if s]
-        issues = self._deck_issues(slides, requested, self._promised(plan))
+        issues = self._deck_issues(slides, requested, self._promised(plan), plan, language)
+        badness = self._plan_badness
         if slides and issues:
             corrected = planned(
                 _DECK_FACT_RULES + "\n\nThis slide deck plan cannot be drawn as it stands:\n"
@@ -381,11 +492,12 @@ class PresentationSpecialist(ContentBaseAgent):
                 f"{json.dumps({'title': title, 'slides': slides}, ensure_ascii=False)[:6000]}"
             )
             fixed = [clean(s) for s in corrected.get("slides") or [] if s]
-            if fixed and len(self._deck_issues(fixed, requested,
-                                               self._promised(corrected))) < len(issues):
+            self._deck_issues(fixed, requested, self._promised(corrected), corrected, language)
+            if fixed and self._plan_badness < badness:
                 slides = fixed
                 title = str(corrected.get("title") or title).strip()
-        slides = self._keep_grounded(slides[:_MAX_SLIDES], task, planning_evidence)
+        slides = self._in_language(slides[:_MAX_SLIDES], language[0])
+        slides = self._keep_grounded(slides, task, planning_evidence)
         slides = [s for s in (settle(x, self._pictures) for x in slides) if s]
         # Headlines alone are a table of contents, not a deck: nothing is published
         # rather than a run of title cards reported as finished slides.
@@ -394,6 +506,65 @@ class PresentationSpecialist(ContentBaseAgent):
                    for s in slides):
             return title, []
         return title, slides
+
+    @staticmethod
+    def _text_slots(slides: list[dict]) -> list[tuple]:
+        """Every piece of wording a slide prints, as (container, key) so it can be rewritten
+        in place. Values and people's names are not wording and are left out."""
+        slots: list[tuple] = []
+        for s in slides:
+            slots += [(s, k) for k in ("headline", "kicker", "subtitle", "quote", "attribution")
+                      if s.get(k)]
+            slots += [(s["points"], j) for j in range(len(s.get("points") or []))]
+            for side in ("left", "right"):
+                column = s.get(side)
+                if column:
+                    slots += [(column, "heading")] if column.get("heading") else []
+                    slots += [(column["points"], j) for j in range(len(column.get("points") or []))]
+            slots += [(x, "label") for x in s.get("stats") or [] if x.get("label")]
+            slots += [(x, k) for x in s.get("steps") or [] for k in ("label", "detail") if x.get(k)]
+            slots += [(x, "detail") for x in s.get("items") or [] if x.get("detail")]
+            slots += [(x, "label") for x in s.get("bars") or [] if x.get("label")]
+        return slots
+
+    def _in_language(self, slides: list[dict], language: str) -> list[dict]:
+        """The slides with every line that drifted out of the deck's language put back in it.
+
+        The planner is told the language by name and still lifts a phrase from the request:
+        an English deck asked for in Hinglish kept "Zavorik kya hai?" and "Is hafte ka kaam"
+        as two of its six headlines. Telling it again does not stop that, so the lines are
+        read once more by something asked only this, and code makes the changes - nothing
+        is returned for a line already in the language, so a clean deck costs one short
+        answer."""
+        slots = self._text_slots(slides)
+        if not (language and slots):
+            return slides
+        numbered = "\n".join(f"{k}. {box[key]}" for k, (box, key) in enumerate(slots, start=1))
+        try:
+            said = self.llm_json(
+                f"These numbered lines are the text of a slide deck that must be written in "
+                f"{language}. Return ONLY the lines that are not already written in "
+                f"{language}, each rewritten in {language} with the same meaning and about "
+                "the same length. Names of people, companies and products stay exactly as "
+                f"they are, and so does every number. A line already in {language} is left "
+                "out of your answer.\n"
+                'Return JSON: {"rewrites": [{"n": int, "text": str}]}\n'
+                f"LINES:\n{numbered}", "", max_tokens=2500)
+        except Exception as exc:
+            log.debug("presentation language pass skipped: %s", exc)
+            return slides
+        changed = 0
+        for row in (said.get("rewrites") if isinstance(said, dict) else None) or []:
+            try:
+                k, text = int(row.get("n")), str(row.get("text") or "").strip()
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if 1 <= k <= len(slots) and text and text != slots[k - 1][0][slots[k - 1][1]]:
+                slots[k - 1][0][slots[k - 1][1]] = text
+                changed += 1
+        if changed:
+            log.info("PresentationSpecialist put %d line(s) back into %s", changed, language)
+        return slides
 
     @staticmethod
     def _printed_lines(slides: list[dict]) -> list[tuple[int, str, int | None, str]]:
@@ -545,6 +716,7 @@ class PresentationSpecialist(ContentBaseAgent):
                 "url": f"/api/v1/assets/{asset_id}/file",
             })
         self._deck_pptx = deck["pptx"]
+        self._deck_slides = slides
 
         if not self._external_presentations and self.provider_connected("google_slides"):
             slide_lines = [f"{n}. {caption}" for n, caption in
@@ -573,14 +745,18 @@ class PresentationSpecialist(ContentBaseAgent):
             [],
         )]
 
+    def _read_team_record(self, days: int = 7) -> dict:
+        from app.services.company.team_activity import team_activity
+
+        record = team_activity(self.company_id, days=days)
+        self._team_record = json.dumps(record, ensure_ascii=False, default=str)[:12000]
+        return record
+
     def _execute_extra(self, name: str, args: dict) -> tuple[dict, dict] | None:
         if name != "team_activity":
             return None
-        from app.services.company.team_activity import team_activity
-
-        record = team_activity(self.company_id, days=args.get("days") or 7)
         # The slide planner runs after this loop; it gets the same record as evidence.
-        self._team_record = json.dumps(record, ensure_ascii=False, default=str)[:12000]
+        record = self._read_team_record(args.get("days") or 7)
         return ({"record": record,
                  "instruction": "Write the slides about the teams from this record, with its "
                                 "dates and counts as given. What it does not show did not "

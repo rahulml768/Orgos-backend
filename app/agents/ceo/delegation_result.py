@@ -681,6 +681,35 @@ def _delegation_user_instruction(
             "Do NOT ask if it's 'ready to publish'."
         )
 
+    # A BUILT DECK IS ALREADY ON SCREEN - its slides as previews, its PDF and PowerPoint as
+    # file chips - so Alex hands it over rather than re-authoring it.
+    #
+    # Under the default "show the full deliverable, verbatim" the same finished deck was
+    # handed over three ways in three runs: the slides retyped as a text outline that no
+    # longer matched them, "deck ready ho jayega" - will be ready - above a deck that was
+    # ready, and two bare /api/v1/... paths pasted as the whole reply. Whether a deck was
+    # built is a fact about the run: slide images and a presentation file both exist.
+    deck_slides = [a for a in generated_assets
+                   if re.match(r"slide[_-]?\d", str(a.get("platform") or ""), re.I)]
+    deck_files = [a for a in artifacts
+                  if a.get("report_type") == "presentation" and not a.get("external")]
+    if deck_slides and deck_files:
+        who = specialist_name or "The presentation specialist"
+        editable = any(str(a.get("format") or "").lower() == "pptx" for a in deck_files)
+        return (
+            f"DECK HANDOFF. {who} BUILT the deck - {len(deck_slides)} slides - and it is on "
+            "screen below this reply: every slide as a preview, and the PDF"
+            + (" and the editable PowerPoint file" if editable else "")
+            + " as file chips. It is finished, so say it in the past tense; never that it "
+            "will be made, sent or ready. Write a short hand-off in the user's own language: "
+            "that the deck is ready and who built it, then what it covers, taken from the "
+            "slide titles in the deliverable, in a sentence or a short list. If the "
+            "deliverable says lines were left off the slides, say which and why - that is "
+            "the one thing the founder may want to supply. Do NOT retype the slides or add "
+            "slide content of your own, and do NOT paste file paths or links: the chips "
+            "are the links. Close by offering changes to any slide."
+        )
+
     # SEO audits already render as Open Report cards — Alex must hand off, not re-author.
     if _is_seo_audit_handoff(result, artifacts):
         who = specialist_name or "Reese"

@@ -215,12 +215,14 @@ def _site(names=(), *, logo=False):
             "pictures": [pic(f"p{i}", name, "#fe6a3d") for i, name in enumerate(names, start=1)]}
 
 
-def _morgan(storage, monkeypatch, plans, *, connected=False, judge=None, site=None):
+def _morgan(storage, monkeypatch, plans, *, connected=False, judge=None, site=None,
+            records=None, asks_language="", rewrites=None):
     """Morgan with a scripted planner and the real renderer, PNG store, PDF and PPTX.
 
     `judge(numbered_lines) -> verdict` answers the grounding pass; by default it returns
     no verdicts, which keeps every line. `site` is what the company's website yields in
-    pictures; by default nothing, and no test reads a real site."""
+    pictures; by default nothing, and no test reads a real site. `records` is what the
+    team's records hold; by default they cannot be read, and no test reads a real database."""
     from app.agents.marketing.content_base import ContentBaseAgent
     from app.agents.marketing.presentation_specialist import PresentationSpecialist
     from app.services.content import asset_generation_service as generation
@@ -253,6 +255,26 @@ def _morgan(storage, monkeypatch, plans, *, connected=False, judge=None, site=No
     monkeypatch.setattr(slide_deck, "theme_for", lambda _: slide_deck.make_theme([], "Inter"))
     from app.services.content import deck_pictures
     monkeypatch.setattr(deck_pictures, "site_pictures", lambda _: site or _site())
+    from app.services.company import team_activity as activity
+
+    def read_records(company_id, days=7):
+        if records is None:
+            raise RuntimeError("no records in this test")
+        return records
+
+    monkeypatch.setattr(activity, "team_activity", read_records)
+    # two small questions outside the plan: which language, and which lines drifted from it
+    agent.language_asked, agent.language_pass = [], []
+
+    def small(instruction, *a, **k):
+        if instruction.startswith("These numbered lines are the text of a slide deck"):
+            agent.language_pass.append(instruction)
+            return {"rewrites": rewrites(instruction) if callable(rewrites) else (rewrites or [])}
+        agent.language_asked.append(instruction)
+        return {"names_a_language_for_the_deck": bool(asks_language), "language": asks_language,
+                "profile_language": "English"}
+
+    monkeypatch.setattr(agent, "llm_json", small)
     monkeypatch.setattr(generation.AssetGenerationService, "__init__", lambda self: None)
     monkeypatch.setattr(generation.AssetGenerationService, "_save_to_db",
                         lambda self, **kw: saved.append(kw))
@@ -347,12 +369,10 @@ def test_unfixed_slide_is_drawn_from_its_own_words_never_an_empty_card(storage, 
 def test_team_records_read_in_the_run_reach_the_slide_planner(storage, monkeypatch):
     """A deck about what the teams did is written from their records, not a web search."""
     from app.agents.marketing.content_base import ContentBaseAgent
-    from app.services.company import team_activity as activity
 
     record = {"as_of": "Sunday 11 October 2026",
               "departments": {"Sales": {"emails_sent": [{"to": "Missive", "status": "sent"}]}}}
-    monkeypatch.setattr(activity, "team_activity", lambda company_id, days=7: record)
-    agent, prompts, _ = _morgan(storage, monkeypatch, [_plan(4)])
+    agent, prompts, _ = _morgan(storage, monkeypatch, [_plan(4)], records=record)
     assert "team_activity" in [t["function"]["name"] if "function" in t else t.get("name")
                                for t in agent._extra_tools()]
 
@@ -368,10 +388,51 @@ def test_team_records_read_in_the_run_reach_the_slide_planner(storage, monkeypat
     assert "Today is " in prompts[0]
 
 
-def test_without_the_records_the_planner_is_not_told_it_has_them(storage, monkeypatch):
+def test_records_that_cannot_be_read_are_not_claimed_and_the_deck_is_still_made(storage, monkeypatch):
     agent, _, _ = _morgan(storage, monkeypatch, [_plan(4)])
-    agent.run("4 slides on our positioning")
+    result = agent.run("4 slides on our positioning")
     assert "THE COMPANY'S OWN RECORDS" not in agent.evidence_seen[0]
+    assert result["pdf_export"]["slide_count"] == 4
+
+
+def test_the_records_are_read_for_the_planner_even_when_the_loop_never_opened_them(storage, monkeypatch):
+    """Asked what happened this week, the loop recalled memory and never looked."""
+    record = {"departments": {"Sales": {"email_counts": {"emails_sent": 7}, "to": "PeopleHum"}}}
+    agent, _, _ = _morgan(storage, monkeypatch, [_plan(4)], records=record)
+    agent.run("4 slides: is hafte kya hua")
+    assert "THE COMPANY'S OWN RECORDS" in agent.evidence_seen[0]
+    assert "PeopleHum" in agent.evidence_seen[0]
+    assert "PeopleHum" in agent.judged[0][1]
+
+
+def test_the_reply_is_the_deck_that_was_built_and_the_build_is_recorded_as_work(storage, monkeypatch):
+    from app.agents.marketing.content_base import ContentBaseAgent
+
+    agent, prompts, _ = _morgan(storage, monkeypatch, [_plan(4)], site=_site([], logo=True))
+    monkeypatch.setattr(ContentBaseAgent, "run", lambda *args: {
+        "output": "I need the team's names and this week's activity before I can make the deck.",
+        "tools_used": ["recall - Search company memory"], "changed_something": False})
+    result = agent.run("4 slides on our launch")
+    assert "I need the team's names" not in result["output"]
+    assert result["output"].startswith(
+        "Built **Zavorik Marketing Plan**: 4 slides, set in the company's own colours and "
+        "typeface, with its logo.\n1. Zavorik marketing plan\n2. Point 2")
+    assert "[Open presentation.pdf]" in result["output"]
+    assert result["tools_used"][0] == "recall - Search company memory"
+    assert result["tools_used"][1].startswith("build_slide_deck - laid out 4 slides")
+    assert result["changed_something"] is True
+    # the loop's words still reach the planner, as the unverified outline they are
+    assert "I need the team's names" in prompts[0]
+    assert "is not a request for a deck in it" in prompts[0]
+
+
+def test_when_no_deck_is_built_the_loops_own_reply_stands(storage, monkeypatch):
+    plan = {"title": "Incomplete", "slides": [{"num": 1, "headline": "Empty title only"}]}
+    agent, _, _ = _morgan(storage, monkeypatch, [plan])
+    result = agent.run("1 slide")
+    assert result["output"].startswith("Grounded outline")
+    assert not any("build_slide_deck" in t for t in result.get("tools_used") or [])
+    assert not result.get("changed_something")
 
 
 def test_lines_nothing_on_record_supports_are_left_off_and_named(storage, monkeypatch):
@@ -409,11 +470,9 @@ def test_lines_nothing_on_record_supports_are_left_off_and_named(storage, monkey
 
 def test_the_judge_reads_the_same_records_the_planner_wrote_from(storage, monkeypatch):
     from app.agents.marketing.content_base import ContentBaseAgent
-    from app.services.company import team_activity as activity
 
-    monkeypatch.setattr(activity, "team_activity",
-                        lambda company_id, days=7: {"departments": {"Sales": {"to": "Missive"}}})
-    agent, _, _ = _morgan(storage, monkeypatch, [_plan(4)])
+    agent, _, _ = _morgan(storage, monkeypatch, [_plan(4)],
+                          records={"departments": {"Sales": {"to": "Missive"}}})
 
     def loop(self, task, context=""):
         self._execute_extra("team_activity", {})
@@ -613,18 +672,122 @@ def test_deck_planning_uses_supplied_evidence_and_neutral_profile_without_brand_
     monkeypatch.setattr(agent, "llm_json", model)
     from app.services.content import deck_pictures
     monkeypatch.setattr(deck_pictures, "site_pictures", lambda _: _site())
+    from app.services.company import team_activity as activity
+    monkeypatch.setattr(activity, "team_activity",
+                        lambda company_id, days=7: {"as_of": "today", "missions": []})
     neutral = agent._extra_llm_context("slide comparison")
     assert "name: Zavorik" in neutral and "free early access" in neutral
     assert misleading not in neutral
     title, slides = agent._plan_deck(agent._task, "Earlier generated draft with unsupported claims.")
     assert title == "Sourced comparison" and len(slides) == 1
-    instruction, evidence = captured[0]
+    instruction, evidence = next(c for c in captured if "Plan a professional slide deck" in c[0])
     assert misleading not in instruction + evidence
     assert evidence.startswith(agent._presentation_context)
-    assert "STORED WORKSPACE PROFILE" in evidence
+    assert evidence.index("THE COMPANY'S OWN RECORDS") < evidence.index("STORED WORKSPACE PROFILE")
     assert "supplied source evidence take precedence" in instruction
     assert "provided source evidence and retain their source URLs" in instruction
     assert "Do not infer that a competitor lacks departments" in instruction
     assert "Prices, plan names, integration counts, sign-ups" in instruction
     assert "as Proposed" in instruction
     assert "EARLIER GENERATED OUTLINE (unverified layout suggestion" in instruction
+
+
+def test_alex_hands_a_built_deck_over_instead_of_retyping_it(storage, monkeypatch):
+    """Under "show the deliverable verbatim" a finished deck came back as a retyped outline,
+    as "will be ready", and as two bare file paths. A built deck gets a hand-off."""
+    from app.agents.ceo.delegation_result import (
+        _delegation_user_instruction, _harvest_artifacts, _harvest_assets)
+
+    agent, _, _ = _morgan(storage, monkeypatch, [_plan(4)])
+    result = agent.run("4 slides on our launch")
+    said = _delegation_user_instruction(
+        result=result, connect_suggestions=[], artifacts=_harvest_artifacts(result),
+        generated_assets=_harvest_assets(result), specialist_name="Morgan",
+        dept_name="Marketing")
+    assert said.startswith("DECK HANDOFF. Morgan BUILT the deck - 4 slides")
+    assert "the PDF and the editable PowerPoint file as file chips" in said
+    assert "past tense" in said and "do NOT paste file paths or links" in said
+    assert "VERBATIM" not in said
+
+    # a Google Slides link alone, or a run that built nothing, is not a built deck
+    link_only = [{"report_type": "presentation", "format": "slides", "external": True,
+                  "url": "https://docs.google.com/presentation/d/x"}]
+    for artifacts, assets in ((link_only, []), ([], [])):
+        other = _delegation_user_instruction(
+            result={"output": "Outline", "changed_something": True}, connect_suggestions=[],
+            artifacts=artifacts, generated_assets=assets, specialist_name="Morgan",
+            dept_name="Marketing")
+        assert "DECK HANDOFF" not in other
+
+
+def test_a_deck_in_the_language_the_request_was_typed_in_is_sent_back(storage, monkeypatch):
+    hinglish = {**_plan(4), "language": {"company_material": "English", "deck": "Hinglish"}}
+    english = {**_plan(4), "language": {"company_material": "English", "deck": "English"}}
+    agent, prompts, _ = _morgan(storage, monkeypatch, [hinglish, english])
+    result = agent.run("Zavorik ka ek 4-slide deck bana do")
+    assert len(agent.language_asked) == 1 and "Zavorik ka ek 4-slide deck" in agent.language_asked[0]
+    assert ("Write every slide in English: it is the language the company's own profile is "
+            "written in, and the task names no other.") in prompts[0]
+    assert len(prompts) == 2
+    assert ("The slides are written in hinglish, but the company's own material is in english "
+            "and the task names no other language: rewrite every slide in english.") in prompts[1]
+    assert result["pdf_export"]["slide_count"] == 4
+
+
+def test_a_language_the_task_names_is_supplied_to_the_planner_and_held_to(storage, monkeypatch):
+    in_english = {**_plan(4), "language": {"company_material": "English", "deck": "English"}}
+    in_hindi = {**_plan(4), "language": {"company_material": "English", "deck": "Hindi (Devanagari)"}}
+    agent, prompts, _ = _morgan(storage, monkeypatch, [in_english, in_hindi], asks_language="Hindi")
+    agent.run("Hindi mein 4-slide deck banao")
+    assert "Write every slide in Hindi: the task asks for it." in prompts[0]
+    assert "but the task asks for hindi: rewrite every slide in hindi." in prompts[1]
+
+
+def test_language_issue_compares_only_what_it_was_told():
+    from app.agents.marketing.presentation_specialist import PresentationSpecialist as Morgan
+
+    same = {"language": {"company_material": "English", "deck": "english"}}
+    assert Morgan._language_issue(same) == "" and Morgan._language_issue(same, "English") == ""
+    assert Morgan._language_issue({"language": "English"}) == ""      # nothing to compare
+    assert Morgan._language_issue({}) == "" and Morgan._language_issue({}, "Hindi", True) == ""
+    # with no answer to the language question, the plan's own account of the company is used
+    drifted = {"language": {"company_material": "English", "deck": "Hindi"}}
+    assert "rewrite every slide in english" in Morgan._language_issue(drifted)
+
+
+def test_a_correction_that_fixes_the_language_wins_even_if_it_trips_something_small(storage, monkeypatch):
+    """Counted one-for-one, an English plan one point short lost to the Hindi plan it replaced."""
+    hindi = {**_plan(4), "language": {"company_material": "English", "deck": "Hindi"}}
+    english = {**_plan(4), "language": {"company_material": "English", "deck": "English"}}
+    english["slides"] = [dict(s) for s in english["slides"]]
+    english["slides"][1]["points"] = ["Only one point here"]          # a small new problem
+    english["slides"][2]["points"] = ["And only one here"]            # ...and another
+    agent, prompts, _ = _morgan(storage, monkeypatch, [hindi, english])
+    result = agent.run("Zavorik ka ek 4-slide deck bana do")
+    assert len(prompts) == 2
+    assert "Only one point here" in " ".join(a["prompt"] for a in result["assets"])
+
+
+def test_lines_that_drift_from_the_decks_language_are_put_back_by_code(storage, monkeypatch):
+    """The planner, told to write in English, kept two headlines lifted from a Hinglish ask."""
+    plan = _plan(4)
+    plan["slides"] = [dict(s) for s in plan["slides"]]
+    plan["slides"][1]["headline"] = "Zavorik kya hai?"
+    plan["slides"][2]["headline"] = "Is hafte ka kaam"
+
+    def rewrites(instruction):
+        lines = [l for l in instruction.split("LINES:\n", 1)[1].splitlines()]
+        fixed = {"Zavorik kya hai?": "What is Zavorik?", "Is hafte ka kaam": "This week's work"}
+        return [{"n": int(l.split(". ", 1)[0]), "text": fixed[l.split(". ", 1)[1]]}
+                for l in lines if l.split(". ", 1)[1] in fixed] + [{"n": 999, "text": "ignored"}]
+
+    agent, _, _ = _morgan(storage, monkeypatch, [plan], rewrites=rewrites)
+    result = agent.run("Zavorik ka ek 4-slide deck bana do")
+    assert "must be written in English" in agent.language_pass[0]
+    said = result["output"]
+    assert "2. What is Zavorik?" in said and "3. This week's work" in said
+    assert "kya hai" not in said and "hafte" not in said
+    # the judge reads the corrected wording, under the corrected headline
+    assert 'ON THE SLIDE "What is Zavorik?"' in agent.judged[0][0]
+    # values, names and lines already in the language are untouched
+    assert "Alex routes request 2 to the right team" in result["assets"][1]["prompt"]

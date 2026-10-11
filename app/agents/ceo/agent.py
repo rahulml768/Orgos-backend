@@ -5370,7 +5370,12 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "account changes nothing in it. Measured twice, that one "
                     "substitution carried a whole false report - an ad was written, "
                     "and the founder was told the campaign was live.\n"
-                    "Reply JSON only: {\"claimed\": true|false, \"quote\": \"<the sentence, or empty>\"}"},
+                    "Reply JSON only: {\"claimed\": true|false, \"quote\": \"<the sentence, or "
+                    "empty>\", \"quote_says\": \"finished|intended\"} - where quote_says is the "
+                    "KIND of sentence you quoted, whatever language or tense it is written "
+                    "in: `intended` when it says what the assistant is about to do, is doing, "
+                    "or is handing to a colleague; `finished` when it reports the thing as "
+                    "already done."},
                     {"role": "user", "content": claim_context}],
             )
             import json as _json
@@ -5381,6 +5386,13 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 return ""
             data = _json.loads(m.group(0))
             quote = str(data.get("quote") or "").strip() if data.get("claimed") else ""
+            # An intent is not a report, in any language. The check below reads English
+            # "I'll"; a founder writing Hinglish got "presentation specialist ko deck bhej
+            # raha hoon" flagged as a finished send, and "nothing was actually changed" was
+            # stamped under a deck that had just been built. So the judge names the kind of
+            # sentence it quoted, and an intended one is never a false claim of work.
+            if str(data.get("quote_says") or "").strip().lower() == "intended":
+                return ""
             # The streamed lead-in announces intent before delegation. A judge has
             # repeatedly labelled that exact future-tense sentence a completed send.
             future = re.search(r"(?i)\b(?:I|we)(?:['’]ll| will)\b", quote)

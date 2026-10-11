@@ -371,6 +371,34 @@ def test_future_handoff_is_not_a_completed_send_claim(monkeypatch):
     assert alex._claimed_a_change(quote, actions) == quote
 
 
+def test_an_intent_in_any_language_is_not_a_claim_of_finished_work(monkeypatch):
+    """The English "I'll" check let a Hinglish hand-off through as a finished send, and
+    "nothing was actually changed" was stamped under a deck that had just been built."""
+    import json
+    from types import SimpleNamespace
+    from app.agents.ceo.agent import CeoAgent
+    handoff = ("On it – presentation specialist ko 6-slide deck bhej raha hoon. Usme team, "
+               "is hafte ka kaam aur next steps honge.")
+    asked = []
+
+    def judge(kind):
+        def reply(**kwargs):
+            asked.append(kwargs["messages"][0]["content"])
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps({"claimed": True, "quote": handoff, "quote_says": kind})))])
+        return reply
+
+    alex = object.__new__(CeoAgent)
+    actions = [{"type": "department_delegated", "tools_used": ["build_slide_deck - laid out 6 slides"]}]
+    monkeypatch.setattr("app.agents.ceo.agent._llm_call_resilient", judge("intended"))
+    assert alex._claimed_a_change(handoff, actions) == ""
+    assert '"quote_says": "finished|intended"' in asked[0]
+    assert "whatever language or tense" in asked[0]
+    # the same sentence judged a report of finished work is still a claim
+    monkeypatch.setattr("app.agents.ceo.agent._llm_call_resilient", judge("finished"))
+    assert alex._claimed_a_change(handoff, actions) == handoff
+
+
 def test_followup_carries_actual_displayed_draft_not_only_specialist_excerpt():
     from app.agents.job_file import RENDER_CHARS
     original = "Reliability and human oversight matter. What does your team evaluate first?"

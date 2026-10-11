@@ -50,8 +50,8 @@ LAYOUTS = {
              "as bars: each a label and its value as it should be shown - never an estimate",
     "picture": "a headline and 1-4 points beside ONE picture from the company's own site "
                "that shows what the slide is about",
-    "gallery": "2-8 pictures from the company's own site side by side - people, products, "
-               "places - each with its name and one line",
+    "gallery": "2-8 square or upright pictures of one kind from the company's own site, "
+               "side by side - people, products, places - each with its name and one line",
     "closing": "the ask or next steps: a headline and up to 4 points",
 }
 #: Layouts that place the company's own pictures - offered only when its site has some.
@@ -174,6 +174,33 @@ def _drawable(text: str, theme: Theme, weight: int) -> str:
             out.append("".join(c for c in unicodedata.normalize("NFKD", ch)
                                if c.isascii() or _has_glyph(font, c)))
     return re.sub(r"[ ]{2,}", " ", "".join(out)).strip()
+
+
+def _script_family(text: str, theme: Theme) -> str | None:
+    """The typeface to set this deck in when the company's own cannot draw its letters.
+
+    A brand's web font covers the script its site is written in. Asked for the deck in
+    another - Hindi, Arabic, Japanese - every letter is one it has no glyph for, `_drawable`
+    drops each of them, and the slides come out as headings made of punctuation. The Noto
+    family is named after the script it draws, so the family follows from the first letter
+    the brand's font lacks; a script Noto Sans itself covers needs no name after it."""
+    if text.isascii():
+        return None
+    font = _font(theme, 40, 600)
+    for ch in text:
+        if ch.isascii() or not unicodedata.category(ch).startswith("L") or _has_glyph(font, ch):
+            continue
+        script = unicodedata.name(ch, "").split(" ")[0]
+        if script in ("CJK", "IDEOGRAPHIC"):
+            return "Noto Sans SC"
+        if script in ("HIRAGANA", "KATAKANA"):
+            return "Noto Sans JP"
+        if script == "HANGUL":
+            return "Noto Sans KR"
+        if script in ("", "LATIN", "CYRILLIC", "GREEK"):
+            return "Noto Sans"
+        return f"Noto Sans {script.title()}"
+    return None
 
 
 _BULLET_INDENT = 46
@@ -306,6 +333,16 @@ def clean(slide: dict) -> dict:
     return out
 
 
+def _sits_in_gallery(picture_id, pictures) -> bool:
+    """A gallery sets each picture in a circle, which a face or a product fills and a wide
+    banner does not: one was once cropped to a disc and captioned beside the team as if it
+    were a colleague. Known ids with no image to measure (a bare list of ids) pass."""
+    if picture_id not in pictures:
+        return False
+    size = getattr(pictures[picture_id] if isinstance(pictures, dict) else None, "size", None)
+    return not size or 0.7 <= size[0] / max(1, size[1]) <= 1.45
+
+
 def problems(slide: dict, pictures=()) -> list[str]:
     """What a cleaned slide lacks for the layout it chose. Empty when it can be drawn.
 
@@ -342,12 +379,17 @@ def problems(slide: dict, pictures=()) -> list[str]:
         if not slide.get("points"):
             found.append("a picture slide needs at least 1 point beside the picture")
     elif kind == "gallery":
-        placed = [x for x in slide.get("items") or [] if x.get("picture") in pictures]
+        items = slide.get("items") or []
+        placed = [x for x in items if _sits_in_gallery(x.get("picture"), pictures)]
         if len(placed) < 2:
             found.append("a gallery needs at least 2 items, each with a listed picture id "
                          "and a name")
-        elif len(placed) < len(slide.get("items") or []):
-            found.append("every gallery item needs a listed picture id")
+        elif len(placed) < len(items):
+            wide = [x["picture"] for x in items if x.get("picture") in pictures
+                    and not _sits_in_gallery(x["picture"], pictures)]
+            found.append("every gallery item needs a listed picture id"
+                         + (f"; {', '.join(wide)} is a wide banner, which cannot sit in a "
+                            "gallery of faces or products" if wide else ""))
     return found
 
 
@@ -356,6 +398,11 @@ def settle(slide: dict, pictures=()) -> dict | None:
     points on a bullets slide, or None when it has nothing to say."""
     if not problems(slide, pictures):
         return slide
+    if slide.get("layout") == "gallery" and slide.get("headline"):
+        # The items that can be placed are the gallery; one bad id does not cost the rest.
+        placed = [x for x in slide.get("items") or [] if _sits_in_gallery(x.get("picture"), pictures)]
+        if len(placed) >= 2:
+            return {**slide, "items": placed}
     points = list(slide.get("points") or [])
     for side in ("left", "right"):
         sd = slide.get(side) or {}
@@ -545,7 +592,8 @@ def layout_ops(slide: dict, t: Theme, *, n: int, total: int, deck_title: str,
                 picture((M + 940, body_top - 30, W - 2 * M - 940, body_h + 30),
                         pictures[slide["picture"]])]
     elif kind == "gallery":
-        shown = [x for x in slide.get("items") or [] if x.get("picture") in pictures][:8]
+        shown = [x for x in slide.get("items") or []
+                 if _sits_in_gallery(x.get("picture"), pictures)][:8]
         col_w = (W - 2 * M) // max(1, len(shown))
         size = min(col_w - 40, 300)
         text_w = col_w - 24
@@ -716,6 +764,15 @@ def build_deck(company_id: str, slides: list[dict], *, title: str,
     `pictures` (id -> image) and `logo` are the company's own, read off its site by
     deck_pictures; without them the deck is set in type alone."""
     theme = theme or theme_for(company_id)
+    words = title + " " + " ".join(slide_caption(s) for s in slides)
+    family = _script_family(words, theme)
+    if family and family != theme.font:
+        other = Theme(**{**theme.__dict__, "font": family})
+        # Only when it really is better: offline, the family cannot be fetched and the
+        # host's fallback font draws no more of the script than the brand's did.
+        if _script_family(words, other) is None:
+            log.info(f"deck set in {family}: {theme.font} cannot draw this deck's script")
+            theme = other
     total = len(slides)
     all_ops = [layout_ops(s, theme, n=i, total=total, deck_title=title,
                           pictures=pictures, logo=logo)
