@@ -42,6 +42,8 @@ def route_answer(company_id: str, question: dict, answer: str) -> dict:
         out = _approval_edit(company_id, question, text)
     elif kind == "scheduling_confirm":
         out = _scheduling_confirm(company_id, question, text)
+    elif kind == "company_site":
+        out = _company_site(company_id, text)
     else:
         return {"routed": False, "reason": f"nothing listens for {kind!r}"}
 
@@ -87,6 +89,24 @@ def _competitors(company_id: str, answer: str) -> dict:
         return {"routed": bool(out.get("recorded")), "detail": out}
     except Exception as e:
         log.warning(f"answer routing failed for competitors: {e}")
+        return {"routed": False, "reason": str(e)[:120]}
+
+
+def _company_site(company_id: str, answer: str) -> dict:
+    """What the founder pasted after we said we could not read their site.
+
+    The question asks for exactly what the fact sheet is missing - what it is, what it
+    costs, who it is for - and closing it without putting the answer there would leave the
+    writers and the comment classifier as blind as before they replied.
+    """
+    try:
+        from app.services.memory.company_knowledge_service import record_founder_text
+
+        saved = record_founder_text(company_id, answer)
+        log.info(f"answer routed: company_site - {'saved' if saved else 'not saved'}")
+        return {"routed": bool(saved)}
+    except Exception as e:
+        log.warning(f"answer routing failed for company_site: {e}")
         return {"routed": False, "reason": str(e)[:120]}
 
 

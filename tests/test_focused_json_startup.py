@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.agents import intent_router as router
-from app.services.memory.company_knowledge_service import _distil
+from app.services.memory.company_knowledge_service import extract_facts
 
 
 def reply(content):
@@ -14,9 +14,9 @@ def reply(content):
 def test_website_facts_survive_the_real_focused_parser(monkeypatch):
     monkeypatch.setattr(router, "_llm_call", lambda *a, **k: reply(
         '{"facts":["Product: AI workspace", "Pricing: NOT STATED"]}'))
-    sheet = _distil("Fresh company", "https://example.test", "An AI workspace.")
-    assert "- Product: AI workspace" in sheet
-    assert "- Pricing: NOT STATED" in sheet
+    facts = extract_facts("Fresh company", "own website (https://example.test)",
+                          "An AI workspace.")
+    assert facts == ["Product: AI workspace", "Pricing: NOT STATED"]
 
 
 @pytest.mark.parametrize("content", [
@@ -36,4 +36,5 @@ def test_main_router_still_rejects_an_object_without_action():
 
 def test_focused_invalid_response_preserves_existing_knowledge(monkeypatch):
     monkeypatch.setattr(router, "_llm_call", lambda *a, **k: reply("I cannot read it."))
-    assert _distil("Fresh company", "https://example.test", "Text") == ""
+    # nothing extracted is nothing written: refresh() leaves the sheet as it was
+    assert extract_facts("Fresh company", "own website (https://example.test)", "Text") == []

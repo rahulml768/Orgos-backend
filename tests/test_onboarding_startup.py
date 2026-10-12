@@ -77,7 +77,7 @@ def test_overlapping_signup_completion_reads_once_then_sets_voice_and_rechecks_w
     ceo._analyze_website.side_effect = crawl
     with ExitStack() as stack:
         welcome = _research_mocks(stack, ceo)
-        welcome.side_effect = lambda cid: (calls.append("welcome"), finished.set())
+        welcome.side_effect = lambda cid, **told: (calls.append("welcome"), finished.set())
         voice = stack.enter_context(patch.object(OnboardingService, "_ensure_brand_voice",
                                                  side_effect=lambda cid: calls.append("voice")))
         OnboardingService._kickoff_profile_research("co-1", website="https://acme.example", competitors=[])
@@ -92,6 +92,9 @@ def test_overlapping_signup_completion_reads_once_then_sets_voice_and_rechecks_w
             release.set()
         assert finished.wait(3)
         assert calls == ["crawl", "voice", "welcome"]
+        # ...and the welcome is told the reading is over, so an unreadable site is not
+        # waited on for ever.
+        welcome.assert_called_once_with("co-1", research_done=True)
         assert "co-1" not in OnboardingService._research_running
 
 

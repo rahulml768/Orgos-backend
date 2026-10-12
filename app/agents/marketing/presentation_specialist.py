@@ -109,12 +109,10 @@ class PresentationSpecialist(ContentBaseAgent):
                 result["output"] = (result.get("output") or "").rstrip() + (
                     "\n\n**Presentation:**\n" + "\n".join(lines)
                 )
-        slide_n = self._slide_asset_count()
-        if slide_n and "slide preview" not in (result.get("output") or "").lower():
-            result["output"] = (result.get("output") or "").rstrip() + (
-                f"\n\n**Slide deck:** {slide_n} slides are ready - "
-                "scroll down to browse the deck preview."
-            )
+        # Nothing here about where on the screen the slides are. This reply is also what a
+        # plan's thread carries when the deck was a step of it, and no preview follows it
+        # there - "scroll down to browse the deck preview" pointed at nothing. What was
+        # built and the files that hold it are already said above.
         return result
 
     def _deck_reply(self) -> str:
@@ -197,12 +195,6 @@ class PresentationSpecialist(ContentBaseAgent):
                 f"{_MAX_SLIDES}, so this deck has {manifest['slide_count']}."
             )
 
-    def _slide_asset_count(self) -> int:
-        return sum(
-            1 for a in (getattr(self, "_generated_assets", None) or [])
-            if _SLIDE_PLATFORM_RE.search(a.get("platform") or "")
-        )
-
     def _generate_image(self, args: dict) -> tuple[dict, dict]:
         """A picture made during a deck run sits beside the deck, never in a slide's place.
 
@@ -225,6 +217,12 @@ class PresentationSpecialist(ContentBaseAgent):
             log.warning("PresentationSpecialist could not read site pictures: %s", exc)
             return ""
         self._logo = got["logo"].image if got.get("logo") else None
+        # An uploaded logo wins: the founder put it there because the site's was wrong.
+        try:
+            from app.services.company.brand_logo_service import founder_logo_image
+            self._logo = founder_logo_image(self.company_id) or self._logo
+        except Exception as exc:
+            log.debug("founder logo unavailable for the deck: %s", exc)
         self._pictures = {pic.id: pic.image for pic in got.get("pictures") or []}
         return "\n".join(pic.listing() for pic in got.get("pictures") or [])
 

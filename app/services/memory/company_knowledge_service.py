@@ -66,15 +66,21 @@ def refresh(company_id: str, *, url: str = "") -> dict:
                 "client_fetched": bool(crawl.get("client_fetched")),
                 "unreadable": bool(crawl.get("unreadable"))}
 
-    facts = _distil(company.get("name") or "", site, text)
-    if not facts:
+    lines = extract_facts(company.get("name") or "", f"own website ({site})", text)
+    if not lines:
         return {"ok": False, "error": "nothing extractable from the site"}
 
-    try:
-        supabase.table("companies").update(
-            {"knowledge": facts[:MAX_KNOWLEDGE_CHARS]}).eq("id", company_id).execute()
-    except Exception as e:
-        return {"ok": False, "error": f"could not save: {str(e)[:120]}"}
+    # ONLY THE SITE'S OWN SECTION IS REPLACED. This used to write the whole column, which
+    # was harmless while the site was the only thing that ever wrote here - and is not now
+    # that the founder answers gaps and uploads documents into the same sheet. A re-crawl
+    # must not quietly throw away the price they typed in because the page still hides it.
+    # Read again at write time, not reused from above: the crawl takes long enough for the
+    # founder to answer a gap in the meantime, and writing back the copy read before it
+    # started would erase that answer.
+    facts = write_section(company_id, f"From {site} {SITE_TAG}:", lines,
+                          replace_kind="site")
+    if facts is None:
+        return {"ok": False, "error": "could not save the fact sheet"}
 
     log.info(f"knowledge refreshed for {company_id[:8]} from {site} "
              f"({len(crawl.get('pages') or [])} pages, {len(facts)} chars)")
@@ -106,47 +112,265 @@ def _unglue(facts) -> list[str]:
     return out
 
 
-def _distil(name: str, site: str, text: str) -> str:
-    """Site text -> the statements it makes, as plain lines.
+def extract_facts(name: str, source: str, text: str) -> list[str]:
+    """Source text -> the statements it makes, as plain lines.
 
-    Asked for extraction, not description. The model is told to quote what the page says
+    Asked for extraction, not description. The model is told to quote what the text says
     and to write NOT STATED where it says nothing - which is the difference between a fact
     sheet a public reply can be built from and a paragraph of marketing that reads as one.
+
+    `source` names what the text is ("own website (https://...)", "pricing sheet
+    pricing.pdf"); the rules are the same whichever it is, because the sheet is read the
+    same way whichever wrote it.
     """
     from app.agents.intent_router import IntentRouter
 
     prompt = (
-        f"Below is the text of {name or 'a company'}'s own website ({site}).\n\n"
-        "Extract ONLY what the site actually states, as short factual lines a support "
+        f"Below is the text of {name or 'a company'}'s {source}.\n\n"
+        "Extract ONLY what the text actually states, as short factual lines a support "
         "agent could quote back to a customer. Cover, where present: what the product "
         "is, who it is for, pricing and plans, what is included, shipping or delivery, "
         "returns and refunds, support hours, guarantees, and anything else stated as a "
         "commitment.\n\n"
         "Rules that matter more than completeness:\n"
         "- Quote figures exactly as written. Never round, convert or estimate.\n"
-        "- Only statements the company makes about ITSELF count. Websites are full of "
-        "illustrations - sample dashboards, example reports, demo conversations, mock "
-        "data, hypothetical customers - and a number or policy shown inside one is not "
-        "the company's own. When a statement is presented as an example of what the "
+        "- Only statements the company makes about ITSELF count. Websites and decks are "
+        "full of illustrations - sample dashboards, example reports, demo conversations, "
+        "mock data, hypothetical customers - and a number or policy shown inside one is "
+        "not the company's own. When a statement is presented as an example of what the "
         "product does, or describes someone else's business, leave it out.\n"
-        "- If the site does not state something, write that heading followed by "
+        "- If the text does not state something, write that heading followed by "
         "'NOT STATED'. Do not infer it from context and do not leave it out silently - "
         "an agent needs to know the gap exists.\n"
-        "- No marketing language, no adjectives the site did not use, no summary of "
+        "- No marketing language, no adjectives the text did not use, no summary of "
         "positioning. This is a fact sheet, and a public reply may be written from it.\n\n"
-        f"SITE TEXT:\n{text[:9000]}\n\n"
+        f"TEXT:\n{text[:9000]}\n\n"
         'Return JSON: {"facts": [str]}'
     )
     try:
         # Generous, because the primary model reasons before it answers and a budget that
         # only fits the answer is spent entirely on the thinking - the call then returns
-        # `finish=length` with no text at all, which looks exactly like a site that had
-        # nothing on it.
+        # `finish=length` with no text at all, which looks exactly like a source that had
+        # nothing in it.
         data = IntentRouter._llm_json(prompt, max_tokens=4000) or {}
     except Exception as e:
         log.warning(f"knowledge distillation failed: {e}")
-        return ""
-    lines = _unglue(str(f) for f in (data.get("facts") or []))
+        return []
+    return _unglue(str(f) for f in (data.get("facts") or []))
+
+
+# ── The sheet, in sections ───────────────────────────────────────────────────
+#
+# `companies.knowledge` is one text column, and for a long time one writer: the site
+# crawl. Now three things write it - the crawl, the founder answering a gap, and a document
+# they upload - and each has to be able to replace its OWN part without touching the
+# others. So the sheet is a run of sections, each opened by a provenance header:
+#
+#     From https://acme.com (auto-extracted):
+#     - Pricing: NOT STATED
+#
+#     From the founder (stated directly):
+#     - Pricing: Rs 999/month
+#
+# Plain text on purpose: Alex's prompt and the comment classifier read this column as it
+# is, and the header is what tells them where each line came from. Anything above the first
+# header - what the founder typed at signup, or on the profile page - is kept verbatim.
+
+SITE_TAG = "(auto-extracted)"
+FOUNDER_HEADER = "From the founder (stated directly):"
+DOCUMENT_TAG = "(uploaded document)"
+
+#: Only headers this module writes. A looser "From ...:" would read a line of the
+#: founder's own notes - "From Monday to Friday we deliver:" - as a section, and rewrite
+#: everything under it as bullets.
+_HEADER = re.compile(r"^(From .+ \((auto-extracted|uploaded document)\):"
+                     r"|From the founder \(stated directly\):)$")
+
+
+def section_kind(header: str) -> str:
+    h = (header or "").strip().rstrip(":").strip()
+    if h.endswith(SITE_TAG):
+        return "site"
+    if h == FOUNDER_HEADER.rstrip(":"):
+        return "founder"
+    if h.endswith(DOCUMENT_TAG):
+        return "document"
+    return "other"
+
+
+def parse_sections(raw: str) -> tuple[str, list[tuple[str, list[str]]]]:
+    """The sheet as (preamble, [(header, [line, ...]), ...]).
+
+    Lines are kept without their "- " bullet. A header is only recognised on a line of its
+    own, and only in one of the three shapes the writers here produce.
+    """
+    preamble: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    for line in (raw or "").splitlines():
+        stripped = line.strip()
+        if _HEADER.match(stripped):
+            sections.append((stripped, []))
+            continue
+        if not sections:
+            preamble.append(line.rstrip())
+            continue
+        if stripped.startswith("- "):
+            sections[-1][1].append(stripped[2:].strip())
+        elif stripped:
+            sections[-1][1].append(stripped)
+    return "\n".join(preamble).strip(), sections
+
+
+def line_label(line: str) -> str:
+    label, sep, value = (line or "").partition(":")
+    return label.strip().lower() if sep and value.strip() else ""
+
+
+def not_stated(line: str) -> bool:
+    return bool(re.search(r"\bnot stated\b", line or "", re.I))
+
+
+#: Which section gives up lines first when the sheet is over budget. The founder's own
+#: words go last: they are the part nobody can re-derive by crawling again.
+_TRIM_ORDER = ("site", "other", "document", "founder")
+
+
+def compose(preamble: str, sections: list[tuple[str, list[str]]]) -> str:
+    """Write the sheet back out - without contradicting itself, and within budget.
+
+    A "Pricing: NOT STATED" from the site sitting under the founder's "Pricing: Rs 999"
+    would hand every reader both answers, and the comment classifier holds back on any
+    doubt. So a NOT STATED line is dropped once any other section states that label.
+    """
+    stated = {line_label(l) for _h, lines in sections for l in lines
+              if line_label(l) and not not_stated(l)}
+    cleaned = [(h, [l for l in lines
+                     if not (not_stated(l) and line_label(l) in stated)])
+               for h, lines in sections]
+    cleaned = [(h, lines) for h, lines in cleaned if lines]
+
+    def render(secs) -> str:
+        parts = [preamble] if preamble else []
+        parts += [h + "\n" + "\n".join(f"- {l}" for l in lines) for h, lines in secs]
+        return "\n\n".join(parts).strip()
+
+    text = render(cleaned)
+    for kind in _TRIM_ORDER:
+        while len(text) > MAX_KNOWLEDGE_CHARS:
+            idx = next((i for i in range(len(cleaned) - 1, -1, -1)
+                        if section_kind(cleaned[i][0]) == kind and cleaned[i][1]), None)
+            if idx is None:
+                break
+            h, lines = cleaned[idx]
+            cleaned[idx] = (h, lines[:-1])
+            cleaned = [(hh, ll) for hh, ll in cleaned if ll]
+            text = render(cleaned)
+    return text[:MAX_KNOWLEDGE_CHARS]
+
+
+def merge_section(raw: str, header: str, lines: list[str], *,
+                  replace_kind: str | None = None, by_label: bool = False) -> str:
+    """`raw` with one section put in place.
+
+    `replace_kind` drops every section of that kind first (a site's URL can change, and the
+    old reading is superseded either way). `by_label` merges into an existing section with
+    the same header instead of replacing it: a newer line for "Pricing" replaces the older
+    one, and other labels stay.
+    """
+    preamble, sections = parse_sections(raw)
+    lines = [re.sub(r"^-\s+", "", str(l).strip()) for l in (lines or []) if str(l).strip()]
+    if replace_kind:
+        sections = [(h, ls) for h, ls in sections if section_kind(h) != replace_kind]
+    existing = next((i for i, (h, _ls) in enumerate(sections) if h == header), None)
+    if existing is not None and by_label:
+        new_labels = {line_label(l) for l in lines if line_label(l)}
+        kept = [l for l in sections[existing][1]
+                if not (line_label(l) and line_label(l) in new_labels) and l not in lines]
+        sections[existing] = (header, kept + lines)
+    elif existing is not None:
+        sections[existing] = (header, lines)
+    else:
+        # The founder's section leads: it is what a reader should believe first.
+        if section_kind(header) == "founder":
+            sections.insert(0, (header, lines))
+        else:
+            sections.append((header, lines))
+    return compose(preamble, sections)
+
+
+def has_site_section(raw: str) -> bool:
+    return any(section_kind(h) == "site" for h, _ls in parse_sections(raw)[1])
+
+
+def write_section(company_id: str, header: str, lines: list[str], *,
+                  replace_kind: str | None = None, by_label: bool = False,
+                  current: str | None = None) -> str | None:
+    """Read the sheet, put one section in place, write it back. Returns the new sheet, or
+    None if it could not be saved."""
+    from app.db.client import supabase
+
+    if current is None:
+        try:
+            row = (supabase.table("companies").select("knowledge")
+                   .eq("id", company_id).maybe_single().execute())
+            current = str(((row.data if row else None) or {}).get("knowledge") or "")
+        except Exception as e:
+            log.warning(f"knowledge read failed for {company_id}: {e}")
+            return None
+    text = merge_section(current, header, lines,
+                         replace_kind=replace_kind, by_label=by_label)
+    try:
+        supabase.table("companies").update({"knowledge": text}).eq("id", company_id).execute()
+    except Exception as e:
+        log.warning(f"knowledge save failed for {company_id}: {e}")
+        return None
+    _invalidate_alex(company_id)
+    return text
+
+
+def record_founder_facts(company_id: str, answers: list[dict]) -> str | None:
+    """The founder closing gaps in the sheet, in their own words.
+
+    Deterministic - no model between what they typed and what is stored. They are the
+    authority on their own pricing, and a rewrite of "Rs 999 a month, billed yearly" is
+    exactly the kind of paraphrase this sheet exists to avoid.
+    """
+    lines = []
+    for a in answers or []:
+        label = " ".join(str(a.get("label") or "").split())[:80].rstrip(":")
+        value = " ".join(str(a.get("answer") or "").split())[:600]
+        if label and value:
+            lines.append(f"{label}: {value}")
     if not lines:
-        return ""
-    return (f"From {site} (auto-extracted):\n" + "\n".join(f"- {line}" for line in lines))
+        return None
+    return write_section(company_id, FOUNDER_HEADER, lines, by_label=True)
+
+
+def record_founder_text(company_id: str, text: str) -> str | None:
+    """Free text from the founder - a pasted product description, an answer to "we could
+    not read your site" - distilled into labelled lines under their own header."""
+    from app.db.client import supabase
+
+    name = ""
+    try:
+        row = (supabase.table("companies").select("name")
+               .eq("id", company_id).maybe_single().execute())
+        name = str(((row.data if row else None) or {}).get("name") or "")
+    except Exception:
+        pass
+    lines = [l for l in extract_facts(name, "founder's own description of the company",
+                                       text) if not not_stated(l)]
+    if not lines:
+        # Nothing labelled came back, but they still told us something. Kept as written
+        # rather than lost - it is their own words, which is the safest thing to store.
+        lines = [" ".join(text.split())[:1200]]
+    return write_section(company_id, FOUNDER_HEADER, lines, by_label=True)
+
+
+def _invalidate_alex(company_id: str) -> None:
+    """Alex's company snapshot carries this sheet and is cached for two minutes."""
+    try:
+        from app.agents.ceo.agent import _invalidate_snapshot
+        _invalidate_snapshot(company_id)
+    except Exception as e:
+        log.debug(f"snapshot not invalidated after knowledge write: {e}")

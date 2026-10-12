@@ -35,28 +35,44 @@ _NOT_STATED = re.compile(r"\bnot stated\b", re.I)
 
 
 def _knowledge_lines(raw: str) -> tuple[list[dict], str]:
-    """Split the stored fact sheet into labelled lines, and lift its provenance header."""
+    """Split the stored fact sheet into labelled lines, and lift the site's provenance.
+
+    The sheet is in sections now - the site, the founder, each uploaded document - so every
+    fact says which one it came from (`origin`, `source`). A founder looking at "Pricing:
+    Rs 999" needs to see that it is theirs, and one looking at a gap needs to see that it is
+    the SITE that does not say.
+    """
+    from app.services.memory.company_knowledge_service import parse_sections, section_kind
+
     source = ""
     facts: list[dict] = []
-    for line in (raw or "").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if line.lower().startswith("from ") and line.endswith(":"):
-            source = line.rstrip(":").strip()
-            continue
-        if not line.startswith("- "):
-            continue
-        body = line[2:].strip()
-        label, _, value = body.partition(":")
-        if not value.strip():
-            label, value = "", body
-        facts.append({
-            "label": label.strip(),
-            "value": value.strip() or body,
-            "stated": not _NOT_STATED.search(body),
-        })
+    preamble, sections = parse_sections(raw or "")
+    blocks = [("", [l.strip()[2:].strip() for l in preamble.splitlines()
+                    if l.strip().startswith("- ")])] + sections
+    for header, lines in blocks:
+        kind = section_kind(header) if header else "profile"
+        label_src = header.rstrip(":").strip()
+        if kind == "site" and not source:
+            source = label_src
+        for body in lines:
+            label, _, value = body.partition(":")
+            if not value.strip():
+                label, value = "", body
+            facts.append({
+                "label": label.strip(),
+                "value": value.strip() or body,
+                "stated": not _NOT_STATED.search(body),
+                "origin": kind,
+                "source": label_src,
+            })
     return facts, source
+
+
+def _document_name(source: str) -> str:
+    """'From deck.pdf (uploaded document)' -> 'deck.pdf'."""
+    from app.services.memory.company_knowledge_service import DOCUMENT_TAG
+    name = source[5:] if source.startswith("From ") else source
+    return name.replace(DOCUMENT_TAG, "").strip()
 
 
 def _brand_profile(company_id: str) -> dict:
@@ -138,17 +154,27 @@ def _competitors(company_id: str) -> list[dict]:
     return out[:5]
 
 
-def _open_questions(company_id: str) -> list[str]:
-    """What the system knows it still needs from the founder."""
+def _open_questions(company_id: str) -> list[dict]:
+    """What the system knows it still needs from the founder - and only what it STILL needs.
+
+    This read every row ever asked, answered or not, so a founder who had already told us
+    their competitors kept seeing the question. Each comes with its id: the screen answers
+    it in place through POST /alex/questions/{id}/answer, the same route the Alex page
+    uses, so the answer is routed to whatever asked for it (competitor names start the
+    research, an unreadable-site answer lands in the fact sheet).
+    """
     from app.db.client import supabase
 
     try:
-        rows = (supabase.table("open_questions").select("question")
-                .eq("company_id", company_id).execute()).data or []
+        rows = (supabase.table("open_questions").select("id,question,subject_kind")
+                .eq("company_id", company_id)
+                .is_("answered_at", "null").execute()).data or []
     except Exception as e:
         log.debug(f"open question read failed for {company_id}: {e}")
         return []
-    return [str(r.get("question") or "").strip() for r in rows if r.get("question")][:4]
+    return [{"id": r.get("id"), "question": str(r.get("question") or "").strip(),
+             "kind": r.get("subject_kind") or ""}
+            for r in rows if r.get("question")][:4]
 
 
 def learned(company_id: str) -> dict:
@@ -166,6 +192,7 @@ def learned(company_id: str) -> dict:
         return {"status": "unknown", "facts": [], "brand": {}, "competitors": []}
 
     facts, source = _knowledge_lines(company.get("knowledge") or "")
+    questions = _open_questions(company_id)
     brand = _brand_profile(company_id)
     rivals = _competitors(company_id)
 
@@ -173,10 +200,18 @@ def learned(company_id: str) -> dict:
     # and mean opposite things to someone watching: one is a failure to report, the other
     # is a reason to wait. A company with a website and no facts yet is mid-crawl; one
     # with no website was never going to have any.
-    if facts or brand:
+    #
+    # Only the SITE'S facts count towards "done reading the site". The founder can answer
+    # a gap or upload a deck while the crawl is still running, and that must not flip the
+    # screen to ready - nor release the welcome email, which waits on this - before the
+    # site has been read.
+    site_read = any(f["origin"] == "site" for f in facts)
+    if site_read or brand:
         status = "ready"
     elif (company.get("website") or "").strip():
         status = "working"
+    elif facts:
+        status = "ready"
     else:
         status = "nothing_to_read"
 
@@ -186,8 +221,12 @@ def learned(company_id: str) -> dict:
         "site": company.get("website") or "",
         "source": source,
         "facts": facts,
+        # Answerable in place: POST /onboarding/gaps with these labels.
         "gaps": [f["label"] for f in facts if not f["stated"] and f["label"]],
         "brand": brand,
         "competitors": rivals,
-        "questions": _open_questions(company_id),
+        "questions": [q["question"] for q in questions],
+        "open_questions": questions,
+        "documents": sorted({_document_name(f["source"]) for f in facts
+                             if f["origin"] == "document"}),
     }

@@ -225,8 +225,12 @@ class OnboardingService:
         try:
             row = (supabase.table("companies").select("knowledge")
                    .eq("id", company_id).maybe_single().execute())
-            knowledge_missing = not str(((row.data if row else None) or {})
-                                        .get("knowledge") or "").strip()
+            # The SITE'S section, not the column: the founder can answer gaps and upload
+            # documents into the same sheet before this runs, and a sheet holding only
+            # their pricing sheet has still never been given what the site says.
+            from app.services.memory.company_knowledge_service import has_site_section
+            knowledge_missing = not has_site_section(
+                str(((row.data if row else None) or {}).get("knowledge") or ""))
         except Exception as e:
             log.debug(f"knowledge gap check failed for {company_id}: {e}")
 
@@ -272,7 +276,7 @@ class OnboardingService:
         if not website and not names:
             return
 
-        def run() -> None:
+        def research() -> None:
             try:
                 from app.agents.ceo.agent import CeoAgent
                 agent = CeoAgent(company_id)
@@ -378,7 +382,7 @@ class OnboardingService:
         def guarded_run() -> None:
             try:
                 with cls._profile_lock(company_id):
-                    run()
+                    research()
                     # Marketing can have been installed while the signup crawl ran.
                     # Its voice must use the strategy that just landed, rather than race it.
                     try:
@@ -391,9 +395,14 @@ class OnboardingService:
             finally:
                 with cls._work_lock:
                     cls._research_running.discard(company_id)
-                # Completion may have held the welcome while the crawl was running.
-                # Re-check the durable completion/sent flags after the evidence lands.
-                cls()._send_welcome_with_retry(company_id)
+                # THE WELCOME WAITS FOR THIS, SO THIS IS WHAT RELEASES IT. The email is held
+                # while the site is still being read, and the only other attempt is when
+                # onboarding completes - so a founder who clicked Launch inside the first
+                # hundred seconds was held at that one attempt and never written to at all.
+                # In `finally` because a crawl that dies is still a crawl that is over.
+                # The durable completion/sent flags are read again now the evidence has
+                # landed, and a send that fails for a moment is tried again.
+                cls()._send_welcome_with_retry(company_id, research_done=True)
 
         try:
             threading.Thread(target=guarded_run, daemon=True).start()
@@ -794,8 +803,9 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
             log.warning(f"Profile research re-kick on complete failed for {company_id}: {e}")
         self._send_welcome_with_retry(company_id)
 
-    def _send_welcome_with_retry(self, company_id: str, attempt: int = 0) -> None:
-        if self._send_welcome_once(company_id):
+    def _send_welcome_with_retry(self, company_id: str, attempt: int = 0, *,
+                                 research_done: bool = False) -> None:
+        if self._send_welcome_once(company_id, research_done=research_done):
             with self._work_lock:
                 timer = self._welcome_timers.pop(company_id, None)
             if timer:
@@ -811,7 +821,8 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
             def retry() -> None:
                 with self._work_lock:
                     self._welcome_timers.pop(company_id, None)
-                self._send_welcome_with_retry(company_id, attempt + 1)
+                self._send_welcome_with_retry(company_id, attempt + 1,
+                                              research_done=research_done)
 
             timer = threading.Timer(self._WELCOME_RETRY_SECONDS[attempt], retry)
             timer.daemon = True
@@ -823,16 +834,24 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
                 self._welcome_timers.pop(company_id, None)
             log.warning(f"Welcome retry could not be scheduled for {company_id}: {e}")
 
-    def _send_welcome_once(self, company_id: str) -> bool:
-        with self._welcome_lock(company_id):
-            return self._deliver_welcome(company_id)
+    @classmethod
+    def _send_welcome_once(cls, company_id: str, *, research_done: bool = False) -> bool:
+        with cls._welcome_lock(company_id):
+            return cls._deliver_welcome(company_id, research_done=research_done)
 
-    def _deliver_welcome(self, company_id: str) -> bool:
+    @staticmethod
+    def _deliver_welcome(company_id: str, *, research_done: bool = False) -> bool:
         """The first email, with what was actually read off their site in it.
 
-        Guarded on a flag rather than on being called once: complete_onboarding re-runs
-        as a net under the signup thread, and a founder who gets the same welcome three
-        times has learned something true about the product on day one.
+        Called from two places: when onboarding completes, and when the signup research
+        finishes. Whichever comes second sends it - the research alone never does, because
+        the founder may still be on the onboarding screens, and completion alone cannot
+        while the site is still being read, because the point of this email is what was
+        read. Guarded on a flag that is CLAIMED before sending, so the two (and the research
+        re-run under completion) can never send it twice.
+
+        Returns whether the welcome is settled - it has gone, or none is due yet. False is
+        a welcome still owed, which `_send_welcome_with_retry` comes back for.
 
         Wrapped whole. Onboarding finishing is the thing that matters here; an email that
         does not send is a log line, never a failed signup.
@@ -844,7 +863,9 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
                    .eq("id", company_id).maybe_single().execute())
             company = (row.data if row else None) or {}
             if company.get("welcome_email_sent") or not company.get("onboarding_completed"):
-                return True  # Nothing is due before the owner finishes onboarding.
+                # Nothing is due: it has gone, or the owner is still onboarding - completion
+                # sends it then, and finds the research done.
+                return True
 
             owner_id = company.get("owner_id")
             if not owner_id:
@@ -858,12 +879,23 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
 
             from app.services.company.onboarding_learned_service import learned
             read = learned(company_id)
-            # NOTHING TO SAY YET IS A REASON TO WAIT, NOT TO SEND. Mid-crawl the payload
-            # is empty, and the whole point of this email is that it is not empty - it
-            # goes out on the next completion, once there is something in it.
-            if read.get("status") in ("working", "unknown"):
+            status = read.get("status")
+            if status == "unknown" or (status == "working" and not research_done):
+                # NOTHING TO SAY YET IS A REASON TO WAIT, NOT TO SEND. Mid-crawl the payload
+                # is empty, and the whole point of this email is that it is not empty - the
+                # research thread sends it when it finishes. "unknown" is the company not
+                # being readable just now, which says nothing about what was read.
                 log.info(f"welcome email held for {company_id[:8]} - research not ready")
                 return False
+            if status == "working":
+                # The research is over and read nothing - an unreadable site. A plain
+                # welcome, not "We read acme.com - here is what we took" over an empty list.
+                read = {**read, "site": "", "facts": [], "gaps": []}
+
+            claimed = (supabase.table("companies").update({"welcome_email_sent": True})
+                       .eq("id", company_id).eq("welcome_email_sent", False).execute())
+            if not (claimed.data if claimed else None):
+                return True  # the other caller got there first
 
             import asyncio
             from app.core.email import send_welcome_email
@@ -873,9 +905,10 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
                 company_name=company.get("name") or "",
                 learned=read,
             ))
-            if sent:
+            if not sent:
+                # Released, so the next attempt can try again.
                 supabase.table("companies").update(
-                    {"welcome_email_sent": True}).eq("id", company_id).execute()
+                    {"welcome_email_sent": False}).eq("id", company_id).execute()
             return bool(sent)
         except Exception as e:
             log.warning(f"welcome email skipped for {company_id}: {e}")

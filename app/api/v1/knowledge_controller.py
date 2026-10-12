@@ -31,7 +31,7 @@ log = get_logger(__name__)
 #: about them. Everything not named here stays out - see the module docstring.
 SECTIONS: list[tuple[str, str, tuple[str, ...]]] = [
     ("company", "The company itself",
-     ("company_profile", "brand_profile")),
+     ("company_profile", "brand_profile", "company_document")),
     ("learned", "What the team has learned",
      ("agent_learning", "workflow_learning")),
     ("findings", "Findings and research",

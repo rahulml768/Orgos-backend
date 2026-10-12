@@ -764,6 +764,15 @@ class CreativeDesigner(ContentBaseAgent):
             return None
         if _P(p).exists():
             return str(p)
+        # An uploaded logo comes back from storage, not from the site - the site's mark is
+        # the one the founder replaced.
+        try:
+            from app.services.company.brand_logo_service import restore_founder_logo
+            restored = restore_founder_logo(self.company_id)
+            if restored:
+                return str(restored)
+        except Exception as e:
+            log.debug(f"founder logo restore failed: {e}")
         if getattr(self, "_logo_refetch_tried", False):
             return None
         self._logo_refetch_tried = True
@@ -835,6 +844,17 @@ class CreativeDesigner(ContentBaseAgent):
         # unless the company's own nouns are in front of it, and this memory is what every
         # generator reads before it writes.
         identity["voice"] = list(voice or [])[:10]
+        # COLOURS THE FOUNDER SET ARE NOT RE-READ. The capture re-runs every few weeks and
+        # rebuilds this object from the stylesheet, which is how a palette corrected on
+        # the brand review screen would quietly turn back into the one they corrected.
+        founder_colors = ("colors" in (prior.get("founder_set") or [])
+                          and bool(prior.get("colors")))
+        if prior.get("founder_set"):
+            identity["founder_set"] = prior["founder_set"]
+        if founder_colors:
+            identity["colors"] = prior["colors"]
+        if "logo" in (prior.get("founder_set") or []) and prior.get("logo_rules"):
+            identity["logo_rules"] = prior["logo_rules"]
         fact_line = ""
         if identity.get("facts", {}).get("figures"):
             fact_line = "\nWHAT THEIR OWN PAGE SAYS TODAY (read " + \
@@ -845,11 +865,18 @@ class CreativeDesigner(ContentBaseAgent):
                     if isinstance(f, dict))
         term_line = ("\nTHEIR OWN NOUNS: " + ", ".join(identity["terms"][:24])
                      if identity.get("terms") else "")
+        if founder_colors:
+            colour_lines = ((f"\nTYPEFACE: {font}" if font else "")
+                            + "\nCOLOURS (set by the founder): " + ", ".join(
+                                f"{c.get('hex')}" + (f" ({c.get('use')})" if c.get("use") else "")
+                                for c in identity["colors"] if isinstance(c, dict)))
+        else:
+            colour_lines = ((f"\nGROUND (what their pages sit on): {ground}" if ground else "")
+                            + (f"\nINK (their body text): {ink}" if ink else "")
+                            + (f"\nTYPEFACE: {font}" if font else "")
+                            + f"\nACCENTS: {', '.join(palette)}")
         summary = (f"Brand visual identity (read from {url})"
-                   + (f"\nGROUND (what their pages sit on): {ground}" if ground else "")
-                   + (f"\nINK (their body text): {ink}" if ink else "")
-                   + (f"\nTYPEFACE: {font}" if font else "")
-                   + f"\nACCENTS: {', '.join(palette)}"
+                   + colour_lines
                    + term_line + fact_line)
         if voice:
             summary += ("\nHOW THIS COMPANY DESCRIBES ITSELF - use these words, do not "
