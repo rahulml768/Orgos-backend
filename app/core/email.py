@@ -11,9 +11,95 @@ TEMPLATES_DIR = Path(__file__).parent.parent / "templates" / "emails"
 
 _mail = None
 
+#: How this process's mail has fared since it started, for /health/mail.
+#:
+#: Every sender below catches its own failure and returns False. That is right for its
+#: caller and leaves nothing behind. Measured over ten days: production composed a morning
+#: briefing and an update every day and neither reached the founder's inbox once, and the
+#: only trace of why was a log line per failure on a server nobody was reading. The mail
+#: that did arrive in those days had all been sent from a laptop during tests, which is
+#: why it looked as if mail worked.
+_sends = {"attempted": 0, "sent": 0, "last_sent_at": "", "last_error": "", "last_error_at": ""}
+_route: dict = {}
+
 
 def _smtp_configured() -> bool:
     return bool(SMTP_USER and SMTP_PASSWORD and SMTP_FROM)
+
+
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _reason(error: Exception) -> str:
+    """Why a send or a sign-in failed, short enough to show and naming no address."""
+    import re
+    said = " ".join(str(error).split())
+    said = re.sub(r"[^\s<>()\[\]'\",;]+@[^\s<>()\[\]'\",;]+", "<address>", said)
+    return f"{type(error).__name__}: {said}"[:220]
+
+
+class _Counted:
+    """The mailer, counting what it was asked to send and what went."""
+
+    def __init__(self, mail):
+        self._mail = mail
+
+    def __getattr__(self, name):
+        return getattr(self._mail, name)
+
+    async def send_message(self, *args, **kwargs):
+        _sends["attempted"] += 1
+        try:
+            result = await self._mail.send_message(*args, **kwargs)
+        except Exception as e:
+            _sends["last_error"], _sends["last_error_at"] = _reason(e), _now()
+            raise
+        _sends["sent"] += 1
+        _sends["last_sent_at"] = _now()
+        return result
+
+
+def mail_sends() -> dict:
+    """What was handed to the mail server since this process started, and what it took."""
+    return dict(_sends)
+
+
+def mail_route(timeout: float = 8.0, fresh_for: float = 600.0) -> dict:
+    """How far a mail would get from this machine, without sending one.
+
+    Three steps, stopping at the first that fails and saying why: an account is configured,
+    its server is reached, it signs in. A mail port the host blocks and a password the
+    server refuses both end as "the briefing did not arrive", and are fixed in different
+    places - a hosting plan, a setting.
+
+    The answer is kept for ten minutes, because the route that serves it is open to
+    anyone and every fresh look signs in to the mail server.
+    """
+    import smtplib
+    import time
+
+    if _route and time.time() - _route["_at"] < fresh_for:
+        return {k: v for k, v in _route.items() if not k.startswith("_")}
+    found = {"configured": _smtp_configured(), "reached": False, "signed_in": False,
+             "server": f"{SMTP_HOST}:{SMTP_PORT}", "why": "", "checked_at": _now()}
+    if not found["configured"]:
+        found["why"] = "no mail account is configured on this server"
+    else:
+        try:
+            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=timeout) as server:
+                found["reached"] = True
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+                server.login(SMTP_USER, SMTP_PASSWORD)
+                found["signed_in"] = True
+        except Exception as e:
+            found["why"] = _reason(e)
+    _route.clear()
+    _route.update(found, _at=time.time())
+    return found
 
 
 def _get_mail():
@@ -36,7 +122,7 @@ def _get_mail():
         USE_CREDENTIALS=True,
         TEMPLATE_FOLDER=str(TEMPLATES_DIR),
     )
-    _mail = FastMail(config)
+    _mail = _Counted(FastMail(config))
     return _mail
 
 

@@ -729,3 +729,16 @@ def health_renderer():
     return {"success": True, "renderer": renderer_available(),
             "version": (os.getenv("RENDER_GIT_COMMIT") or os.getenv("RAILWAY_GIT_COMMIT_SHA")
                         or "")[:7]}
+
+
+@app.get("/health/mail")
+def health_mail():
+    """Can this server get a mail out - and has it, since it started?
+
+    A briefing that is written and never mailed looks, from the app, exactly like one that
+    was: it is saved, it has its chat, the job ran. This says how far a mail gets from this
+    machine (configured, reached, signed in - no mail is sent to find out) and how the real
+    sends have fared, so "I get no mail" is answered by looking rather than by guessing.
+    """
+    from app.core.email import mail_route, mail_sends
+    return {"success": True, **mail_route(), "since_start": mail_sends()}
