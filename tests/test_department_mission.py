@@ -30,6 +30,25 @@ def test_a_remit_is_what_the_brief_says_they_do_not_the_line_that_names_them():
     assert team[1]["owns"] == "sales development rep"                 # no brief: the role
 
 
+def test_the_presentation_specialists_brief_tells_her_director_how_a_deck_comes_back():
+    """Her brief said she works in Google Slides and hands back share links, so her director
+    wrote "done when: Google Slides deck with shareable link". She built the deck - a PDF and
+    an editable PowerPoint - and the step was reported stuck for want of the link. What she
+    hands back has to sit inside the two sentences a director is shown, uncut."""
+    import pathlib
+    import re
+    sql = pathlib.Path("migrations/126_presentation_specialist_builds_decks.sql").read_text(
+        encoding="utf-8")
+    brief = re.search(r"now_says constant text := '((?:[^']|'')*)';", sql).group(1).replace("''", "'")
+    node = {"name": "Morgan", "role": "presentation_specialist", "system_prompt": (
+        f"You are Morgan, the Presentation Specialist. {brief} Blake writes copy; Jordan "
+        "handles static graphics; you own slide decks end-to-end.")}
+    owns = team_of([node], "marketing_director")[0]["owns"]
+    assert owns == brief
+    assert "a PDF and an editable PowerPoint file" in owns
+    assert "Google Slides" not in owns and "link" not in owns
+
+
 def test_the_director_is_shown_what_each_person_owns_never_their_tools(monkeypatch):
     """Shown each teammate's tools, the director wrote the week as tools - and the person
     given "qualify leads analysis" ran the tool of that name and ended the day with a list

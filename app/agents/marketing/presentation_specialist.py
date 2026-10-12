@@ -109,12 +109,10 @@ class PresentationSpecialist(ContentBaseAgent):
                 result["output"] = (result.get("output") or "").rstrip() + (
                     "\n\n**Presentation:**\n" + "\n".join(lines)
                 )
-        slide_n = self._slide_asset_count()
-        if slide_n and "slide preview" not in (result.get("output") or "").lower():
-            result["output"] = (result.get("output") or "").rstrip() + (
-                f"\n\n**Slide deck:** {slide_n} slides are ready - "
-                "scroll down to browse the deck preview."
-            )
+        # Nothing here about where on the screen the slides are. This reply is also what a
+        # plan's thread carries when the deck was a step of it, and no preview follows it
+        # there - "scroll down to browse the deck preview" pointed at nothing. What was
+        # built and the files that hold it are already said above.
         return result
 
     def _deck_reply(self) -> str:
@@ -196,12 +194,6 @@ class PresentationSpecialist(ContentBaseAgent):
                 f" You asked for {asked.group(1)} slides; one deck is planned to at most "
                 f"{_MAX_SLIDES}, so this deck has {manifest['slide_count']}."
             )
-
-    def _slide_asset_count(self) -> int:
-        return sum(
-            1 for a in (getattr(self, "_generated_assets", None) or [])
-            if _SLIDE_PLATFORM_RE.search(a.get("platform") or "")
-        )
 
     def _generate_image(self, args: dict) -> tuple[dict, dict]:
         """A picture made during a deck run sits beside the deck, never in a slide's place.

@@ -418,6 +418,8 @@ def test_the_reply_is_the_deck_that_was_built_and_the_build_is_recorded_as_work(
         "Built **Zavorik Marketing Plan**: 4 slides, set in the company's own colours and "
         "typeface, with its logo.\n1. Zavorik marketing plan\n2. Point 2")
     assert "[Open presentation.pdf]" in result["output"]
+    # the same reply is carried by a plan's thread, where no preview sits under it
+    assert "scroll down" not in result["output"]
     assert result["tools_used"][0] == "recall - Search company memory"
     assert result["tools_used"][1].startswith("build_slide_deck - laid out 4 slides")
     assert result["changed_something"] is True
