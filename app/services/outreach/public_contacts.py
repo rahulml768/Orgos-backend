@@ -40,8 +40,37 @@ _EMAIL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+\-]*@[A-Za-z0-9][A-Za-z0-9.\-]*\.
 _NOT_AN_ADDRESS = re.compile(r"\.(png|jpe?g|gif|svg|webp|css|js|ico|woff2?)$", re.I)
 
 
+def _published_address(value: str) -> bool:
+    """A single ordinary email, rather than a template, asset name or malformed link."""
+    if len(value) > 254 or not _EMAIL.fullmatch(value) or _NOT_AN_ADDRESS.search(value):
+        return False
+    local, domain = value.rsplit("@", 1)
+    if len(local) > 64 or local.endswith(".") or ".." in local:
+        return False
+    return all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?", label)
+               for label in domain.split("."))
+
+
+def _cloudflare_address(encoded: str) -> str | None:
+    """Decode only the site's published CF email bytes; never construct an address.
+
+    Cloudflare's client email decoder XORs each byte with the first byte. This is
+    presentation encoding on a public email element, not a contact pattern to infer.
+    """
+    if not isinstance(encoded, str) or not 8 <= len(encoded) <= 510 or len(encoded) % 2:
+        return None
+    if not re.fullmatch(r"[A-Fa-f0-9]+", encoded):
+        return None
+    try:
+        data = bytes.fromhex(encoded)
+        address = bytes(byte ^ data[0] for byte in data[1:]).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return address if _published_address(address) else None
+
+
 class _Visible(HTMLParser):
-    """The words a visitor sees, the links on the page and any mailto: address."""
+    """Visible words, page links and published mailto/CF-protected email addresses."""
 
     def __init__(self, base: str):
         super().__init__(convert_charrefs=True)
@@ -56,18 +85,40 @@ class _Visible(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style", "noscript", "template"):
             self._skip += 1
+            return
+        if self._skip:
+            return
+        attributes = dict((k.lower(), v or "") for k, v in attrs)
+        if tag in ("a", "span") and "__cf_email__" in attributes.get("class", "").split():
+            decoded = _cloudflare_address(attributes.get("data-cfemail", ""))
+            if decoded:
+                self._add_address(decoded)
         if tag == "a":
-            href = dict((k.lower(), v or "") for k, v in attrs).get("href", "").strip()
+            href = attributes.get("href", "").strip()
             if href.lower().startswith("mailto:"):
                 address = href[7:].split("?")[0].strip()
-                if address and address not in self.mailto:
-                    self.mailto.append(address)
+                if _published_address(address):
+                    self._add_address(address)
+            elif urlparse(href).path == "/cdn-cgi/l/email-protection":
+                decoded = _cloudflare_address(urlparse(href).fragment)
+                if decoded:
+                    self._add_address(decoded)
             elif href and not href.startswith(("#", "javascript:", "tel:")):
                 self._href, self._link_text = urljoin(self.base, href).split("#")[0], []
+
+    def _add_address(self, address: str):
+        if address not in self.mailto:
+            self.mailto.append(address)
+            # Public contact parsing and its later name/email grounding see the same
+            # address a browser displays after the site's email decoder runs.
+            self.words.append(address)
 
     def handle_endtag(self, tag):
         if tag in ("script", "style", "noscript", "template"):
             self._skip = max(0, self._skip - 1)
+            return
+        if self._skip:
+            return
         if tag == "a" and self._href:
             self.links.append({"url": self._href,
                                "text": " ".join("".join(self._link_text).split())[:80]})
@@ -104,7 +155,7 @@ def read_page(url: str) -> dict | None:
     visible = " ".join(" ".join(page.words).split())
     text = visible[:_TEXT_PER_PAGE]
     addresses = [a for a in dict.fromkeys(page.mailto + _EMAIL.findall(visible))
-                 if not _NOT_AN_ADDRESS.search(a)]
+                 if _published_address(a)]
     return {"url": final, "text": text, "links": page.links, "addresses": addresses}
 
 

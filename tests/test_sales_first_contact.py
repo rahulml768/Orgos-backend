@@ -28,7 +28,9 @@ def test_unreadable_or_missing_identity_cannot_reach_outreach(monkeypatch):
 
 def writer(results):
     agent = OutreachSpecialist.__new__(OutreachSpecialist)
-    agent._llm_json_ctx = MagicMock(return_value={"subject": "A question", "body": "Hello team"})
+    agent._llm_json_ctx = MagicMock(side_effect=lambda prompt, *args, **kwargs:
+        {"unsupported": []} if prompt.startswith("Check recipient facts") else
+        {"subject": "A question", "body": "Hello team,\nWould a conversation be relevant?\nRahul\nReply no thanks and I will stop."})
     agent._send_outreach_email = MagicMock(side_effect=[(r, {}) for r in results])
     return agent
 
@@ -43,7 +45,8 @@ def test_first_contact_rewrites_only_a_copy_refusal():
                     {"sent": True, "message_id": "gmail-receipt"}])
     assert deliver(agent)["sent"]
     assert agent._send_outreach_email.call_count == 2
-    assert "sync" in agent._llm_json_ctx.call_args.args[0]
+    drafts = [c for c in agent._llm_json_ctx.call_args_list if c.args[0].startswith("Write one")]
+    assert "sync" in drafts[-1].args[0]
     assert agent._send_outreach_email.call_args.args[0]["lead_id"] == "lead"
 
 

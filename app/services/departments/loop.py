@@ -389,18 +389,28 @@ class DepartmentLoop:
         return counts
 
     def run_for_company(self, company_id: str, *, company: dict | None = None,
-                        now: datetime | None = None) -> dict:
+                        now: datetime | None = None,
+                        department: str | None = None) -> dict:
         from app.repositories.company_repository import CompanyRepository
         from app.repositories.department_repository import DepartmentRepository
         from app.repositories.department_signal_repository import SignalStoreMissing
         from app.services.company.guardrail_service import GuardrailService
 
+        scope = None
+        if department is not None:
+            if not isinstance(department, str) or not department.strip():
+                raise ValueError("Department scope must name exactly one department")
+            scope = department.strip().casefold()
         guardrails = GuardrailService().get_guardrails(company_id)
         if not guardrails.get("monitoring_enabled", True):
             return {"skipped": 1}
         now = now or datetime.now(timezone.utc)
         out: dict[str, int] = {}
         for dept in DepartmentRepository().get_by_company(company_id) or []:
+            # Filter before any watcher, employee, or meeting work. A Sales-only
+            # local worker must not wake Marketing or a similarly named department.
+            if scope is not None and str(dept.get("name") or "").strip().casefold() != scope:
+                continue
             charter = charter_for(dept.get("name"))
             if (not charter or dept.get("is_temporary")
                     or dept.get("status", "active") != "active"):
@@ -818,16 +828,18 @@ class DepartmentLoop:
         if not writer:
             failed = True
             outputs.append(f"Nobody in {dept['name']} writes outreach ({charter.outreach_role}).")
-        elif reachable and direct and email == "first email":
-            # A background first-contact job must call the delivery tool, rather than
-            # leave an open-ended agent plan that may stop at a sequence spreadsheet.
+        elif reachable and direct and email in ("first email", "follow-up"):
+            # Direct standing work composes a bounded message and calls its real
+            # delivery tool. Its purpose comes from the director's actual brief.
             from app.agents.registry import agent_for
             agent = agent_for(company_id, {k: v for k, v in writer.items() if k != "department"})
+            deliver = agent.deliver_first_contact if email == "first email" else agent.deliver_followup
+            purpose = "\n\n".join(part for part in (why_now, ask) if part)
             for position, lead_id in enumerate(reachable):
                 if position and datetime.now(timezone.utc) - started > PLAY_BUDGET:
                     break
                 try:
-                    result = agent.deliver_first_contact(by_id[lead_id], company, research, sender)
+                    result = deliver(by_id[lead_id], company, research, sender, purpose=purpose)
                     outputs.append(f"{by_id[lead_id]['company']}: {json.dumps(result, default=str)}")
                 except Exception as exc:
                     outputs.append(f"{by_id[lead_id]['company']}: delivery work failed: {str(exc)[:300]}")

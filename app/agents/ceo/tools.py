@@ -201,7 +201,11 @@ _HANDLER_TOOLS = [
           "steps by their exact title, and only where the wait is REAL - two things that "
           "merely happen in an order are not dependent, and a false edge invents risks that "
           "do not exist. It may name a step from a DIFFERENT live initiative, which is "
-          "often where the real chain runs.",
+          "often where the real chain runs. For every team-owned step, set owner to the "
+          "exact department name, not its director's personal name. Save a brief stating "
+          "the assigned work and a concrete 'Done when:' condition that the returned work "
+          "can prove. Include the founder's requested deliverables and dependencies in "
+          "these fields; the title or overall outcome does not carry the execution brief.",
           {"name": {"type": "string", "description": "Short name, e.g. 'Launch Zavorik'"},
            "outcome": {"type": "string", "description": "What done looks like"},
            "target_date": {"type": "string", "description": "YYYY-MM-DD, if there is one"},
@@ -214,7 +218,12 @@ _HANDLER_TOOLS = [
                    "owner": {"type": "string",
                              "description": "Who does it: the exact name of one of your "
                                             "teams, or 'founder'. A team's step is handed "
-                                            "to that team automatically on its date."},
+                                            "to that team automatically on its date. Use "
+                                            "the department, not its director's name."},
+                   "brief": {"type": "string",
+                             "description": "Assigned work, factual constraints and 'Done when:' "
+                                            "acceptance condition. Save the requested deliverables "
+                                            "here so the team can execute and verify this step."},
                    "after": {"type": "array", "items": {"type": "string"},
                              "description": "Exact titles of steps this cannot start "
                                             "until, e.g. [\"Landing page\"]"},
@@ -777,7 +786,13 @@ _FAMILY_TOOLS = [
           "with its steps. action: 'start' (declare one, with the outcome it is reaching "
           "for and its steps; the founder's call, not yours to invent) or 'update' (move a "
           "step: mark it done or blocked with a reason, add one, or close the initiative). "
-          "Ids come from the snapshot in your context.",
+          "Ids come from the snapshot in your context. When starting, every team step "
+          "needs the exact department name in owner, never the director's personal name; "
+          "a brief with the assigned deliverables and 'Done when:' acceptance condition; "
+          "and after listing exact prerequisite step titles where the work must wait. "
+          "If Sales uses Marketing's output, save that dependency in Sales' after list. "
+          "Listing Sales later or stating the dependency in the overall outcome is "
+          "not enough to make it wait.",
           {"action": {"type": "string", "enum": ["start", "update"]},
            "name": {"type": "string", "description": "start only"},
            "outcome": {"type": "string", "description": "start only - what done looks like"},
@@ -794,7 +809,16 @@ _FAMILY_TOOLS = [
                                    "description": "Who does it: the exact name of one of "
                                                   "your teams, or 'founder'. A team's step "
                                                   "is handed to that team automatically on "
-                                                  "its date - you do not delegate it."}},
+                                                  "its date - you do not delegate it. Use "
+                                                  "the department, not its director's name."},
+                         "brief": {"type": "string",
+                                   "description": "Assigned work, factual constraints and 'Done when:' "
+                                                  "acceptance condition. Include the actual requested "
+                                                  "deliverables, not just the step title."},
+                         "after": {"type": "array", "items": {"type": "string"},
+                                   "description": "Exact titles of prerequisite steps this cannot "
+                                                  "start until. Include dependencies the founder "
+                                                  "requested; use [] for independent work."}},
                          "required": ["title"]}},
            "initiative_id": {"type": "string"},
            "initiative_status": {"type": "string"},

@@ -51,10 +51,19 @@ def check_buyer_site(name, domain, segment, *, ask=None, we_sell: str = "",
     data = (ask or _ask)(
         "Check the actual website below against the proposed account. "
         "A name shared by a band, agency or another business is not this account.\n"
-        + ("Does it belong to the buyer segment? Judge by what the site shows the business "
-           "IS and sells; an agency, consultant or directory serving that segment is not a "
-           "member of it. A business can be a prospective buyer without documented purchase "
-           "intent.\n" if segment else "")
+        + ("FIRST, assess segment membership. The buyer segment describes the prospect "
+           "business itself, NOT the prospect's customers or target audience. Judge what "
+           "this company IS and sells, not whether its customers belong to our buyer segment. "
+           "For example, inventory SaaS sold to businesses is a B2B SaaS company even when "
+           "its customers are retailers or manufacturers rather than other SaaS companies. "
+           "An agency, consultant or directory serving B2B SaaS companies is not itself a "
+           "B2B SaaS company unless its own product is evidenced as business SaaS. A business "
+           "can be a prospective buyer without documented purchase intent.\n" if segment else "")
+        + "Segment membership and competitor status are INDEPENDENT judgments. A core "
+        "product unlike ours is NOT a segment-membership failure: a business can belong to "
+        "our buyer segment and sell a different product. Do not require it to sell or buy "
+        "our jobs to answer matches_segment true.\n"
+        "SECOND, assess competitor status independently. "
         + "Does its own core product do any one of the main jobs OUR product does (given "
         "below), for its customers? Go job by job. If it does, it is a competitor: a company "
         "that sells a job does not buy that job from someone else, and offering it what it "
@@ -66,7 +75,8 @@ def check_buyer_site(name, domain, segment, *, ask=None, we_sell: str = "",
         # false into the field - for every competitor tested.
         "Return ONLY JSON: {\"reason\": \"...\", \"matches_segment\": true|false, "
         "\"sells_what_we_sell\": true|false, \"evidence_ids\": [0]} - write the reason first "
-        "and set both answers to agree with it. Select 1-3 numeric IDs of the website "
+        "with separate membership and competitor findings; set each answer to agree with "
+        "its own finding, without making one answer depend on the other. Select 1-3 numeric IDs of the website "
         "excerpts that describe its business/product. Do not rewrite or synthesise a "
         "quotation. Use matches_segment false when evidence is missing or the business is "
         "different.",

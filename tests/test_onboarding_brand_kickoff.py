@@ -26,8 +26,15 @@ def test_kickoff_calls_brand_strategy_after_crawl():
         return {"ok": True}
 
     with patch("app.agents.ceo.agent.CeoAgent", FakeCeo), \
+         patch.object(OnboardingService, "_research_gaps",
+                      return_value={"knowledge": True, "competitors": ["Acme"]}), \
          patch("app.services.memory.company_knowledge_service.refresh",
                return_value={"ok": True}), \
+         patch.object(OnboardingService, "_ensure_brand_visuals", return_value={"ok": True}), \
+         patch("app.services.company.product_understanding_service.derive"), \
+         patch("app.repositories.department_repository.DepartmentRepository.get_by_company",
+               return_value=[]), \
+         patch.object(OnboardingService, "_send_welcome_with_retry"), \
          patch.object(OnboardingService, "_ensure_brand_strategy", side_effect=fake_ensure):
         # Run the worker synchronously by patching Thread
         with patch("threading.Thread") as T:

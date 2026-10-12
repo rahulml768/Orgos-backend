@@ -21,6 +21,9 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 from app.core.logger import get_logger
 
@@ -44,6 +47,30 @@ _CONNECTABLE = {
 #: never arrives is worse.
 _RESEARCH_WAIT_S = 360
 _RESEARCH_POLL_S = 20
+
+# One writer within a process, plus a persisted claim on the pending note for other
+# API processes. A dead process can be recovered by reading this owned thread; normal
+# chat polling cannot create an unbounded stream of expensive retries.
+_WRITER_LEASE_S = 900
+_MAX_ATTEMPTS = 2
+_OPEN_WAIT_S = 10
+_WRITER_LOCK = threading.Lock()
+
+
+@dataclass
+class _Writer:
+    session_id: str | None = None
+    ready: threading.Event = field(default_factory=threading.Event)
+    pending_id: str | None = None
+    token: str = field(default_factory=lambda: str(uuid4()))
+
+
+_WRITERS: dict[str, _Writer] = {}
+
+_FAILED_TEXT = (
+    "I couldn't finish your plan just now. Your onboarding is saved. "
+    "Say **“make my growth plan”** and I'll help you finish it here."
+)
 
 _PENDING_TEXT = (
     "Welcome in. I'm reading your company now - your site, your competitors and the goals "
@@ -79,24 +106,166 @@ def open_plan_thread(company_id: str) -> str | None:
                         metadata={"proactive": True, "growth_plan_pending": True})
         return session.get("id")
     except Exception as e:
+        # The unique (company_id, external_ref) key may have been won by another
+        # process between our read and insert. Return its thread rather than failing
+        # onboarding or opening a different conversation.
+        try:
+            existing = _sessions().find_by_external_ref(company_id, _REF)
+            if existing:
+                return existing.get("id")
+        except Exception:
+            pass
         log.warning(f"growth plan thread not opened for {company_id}: {e}")
         return None
 
 
 def start(company_id: str) -> str | None:
-    """Open the thread now and write the plan in the background. Idempotent."""
-    session_id = open_plan_thread(company_id)
-    if not session_id:
-        return None
+    """Open the thread now and reserve one background writer for this company."""
+    return _start(company_id)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _lease_live(metadata: dict) -> bool:
     try:
-        rows = _messages().get_by_session(session_id)
-        if any((m.get("metadata") or {}).get("growth_plan") for m in rows):
-            return session_id  # already written
-    except Exception:
-        pass
-    threading.Thread(target=_write_when_ready, args=(company_id, session_id),
-                     daemon=True).start()
-    return session_id
+        expiry = datetime.fromisoformat(str(metadata.get("growth_plan_writer_expires_at")
+                                           or "").replace("Z", "+00:00"))
+        return expiry > _now()
+    except (ValueError, TypeError):
+        return False
+
+
+def _finished(rows: list[dict]) -> bool:
+    return any((m.get("metadata") or {}).get("growth_plan") for m in rows)
+
+
+def _pending(rows: list[dict]) -> dict | None:
+    return next((m for m in rows if (m.get("metadata") or {}).get("growth_plan_pending")), None)
+
+
+def _claim_pending(writer: _Writer, pending: dict) -> bool:
+    meta = pending.get("metadata") or {}
+    if _lease_live(meta):
+        return False
+    try:
+        attempts = int(meta.get("growth_plan_attempts") or 0)
+    except (ValueError, TypeError):
+        attempts = _MAX_ATTEMPTS
+    repo = _messages()
+    if attempts >= _MAX_ATTEMPTS:
+        # A second process dying mid-write must not leave an eternal "writing" note.
+        # The CAS also ensures repeated polling writes this notice only once.
+        if not meta.get("growth_plan_recovery_exhausted"):
+            changed = repo.compare_and_set_metadata(pending["id"], writer.session_id,
+                meta, {"growth_plan_status": "failed", "growth_plan_recovery_exhausted": True})
+            if changed and not any((m.get("metadata") or {}).get("growth_plan_failed")
+                                   for m in repo.get_by_session(writer.session_id)):
+                repo.add(writer.session_id, "assistant", _FAILED_TEXT,
+                         metadata={"proactive": True, "growth_plan_failed": True})
+        return False
+    claimed = repo.compare_and_set_metadata(pending["id"], writer.session_id, meta, {
+        "growth_plan_attempts": attempts + 1,
+        "growth_plan_status": "writing",
+        "growth_plan_writer_id": writer.token,
+        "growth_plan_writer_expires_at": (_now() + timedelta(seconds=_WRITER_LEASE_S)).isoformat(),
+    })
+    if claimed:
+        writer.pending_id = pending["id"]
+    return bool(claimed)
+
+
+def _update_claim(writer: _Writer, patch: dict) -> bool:
+    """Only the writer still holding this pending note may finish or renew it."""
+    rows = _messages().get_by_session(writer.session_id)
+    pending = next((m for m in rows if m.get("id") == writer.pending_id), None)
+    meta = (pending or {}).get("metadata") or {}
+    if not pending or meta.get("growth_plan_writer_id") != writer.token:
+        return False
+    return bool(_messages().compare_and_set_metadata(writer.pending_id, writer.session_id,
+                                                     meta, patch))
+
+
+def _release_local(company_id: str, writer: _Writer) -> None:
+    with _WRITER_LOCK:
+        if _WRITERS.get(company_id) is writer:
+            _WRITERS.pop(company_id, None)
+    writer.ready.set()
+
+
+def _start(company_id: str, existing_session_id: str | None = None) -> str | None:
+    if not company_id:
+        return None
+    # Reserve before any session creation. Repeated completion can race even before
+    # the first caller has inserted its thread, not only while the LLM is running.
+    with _WRITER_LOCK:
+        writer = _WRITERS.get(company_id)
+        owned = writer is None
+        if owned:
+            writer = _Writer()
+            _WRITERS[company_id] = writer
+    if not owned:
+        writer.ready.wait(_OPEN_WAIT_S)
+        return writer.session_id
+    launched = False
+    try:
+        writer.session_id = existing_session_id or open_plan_thread(company_id)
+        writer.ready.set()
+        if not writer.session_id:
+            return None
+        rows = _messages().get_by_session(writer.session_id)
+        if _finished(rows):
+            return writer.session_id
+        pending = _pending(rows)
+        if not pending:
+            pending = _messages().add(writer.session_id, "assistant", _PENDING_TEXT,
+                metadata={"proactive": True, "growth_plan_pending": True})
+        if not _claim_pending(writer, pending):
+            return writer.session_id
+        threading.Thread(target=_run_writer, args=(company_id, writer), daemon=True).start()
+        launched = True
+        return writer.session_id
+    except Exception as e:
+        log.warning(f"growth plan writer not started for {company_id}: {e}")
+        if writer.pending_id:
+            try:
+                _update_claim(writer, {"growth_plan_writer_id": None,
+                    "growth_plan_writer_expires_at": None, "growth_plan_status": "failed"})
+                _messages().add(writer.session_id, "assistant", _FAILED_TEXT,
+                    metadata={"proactive": True, "growth_plan_failed": True})
+            except Exception:
+                pass
+        return writer.session_id
+    finally:
+        if not launched:
+            _release_local(company_id, writer)
+
+
+def recover_pending(company_id: str, session_id: str, rows: list[dict]) -> None:
+    """Resume only this company's existing pending welcome plan on an authorized read.
+
+    It never creates a session and only schedules a writer; research and LLM work stay
+    off the request. The caller must already have passed the Alex chat permission guard.
+    """
+    if not _pending(rows) or _finished(rows):
+        return
+    try:
+        session = _sessions().get_session(session_id, company_id)
+        if (not session or session.get("id") != session_id
+                or session.get("company_id") != company_id
+                or session.get("external_ref") != _REF):
+            return
+        _start(company_id, existing_session_id=session_id)
+    except Exception as e:
+        log.warning(f"growth plan recovery not started for {company_id}: {e}")
+
+
+def _run_writer(company_id: str, writer: _Writer) -> None:
+    try:
+        _write_when_ready(company_id, writer.session_id, writer)
+    finally:
+        _release_local(company_id, writer)
 
 
 # ── evidence ────────────────────────────────────────────────────────────────
@@ -242,7 +411,7 @@ Return JSON only:
 {{"headline": "one sentence on what the next month will achieve for this company",
  "where_you_stand": [{{"point": "...", "from": "your site | your onboarding answers | competitor research | company strategy | your setup"}}],
  "focus": {{"goal": "...", "measure": "...", "target": "number from the founder or null"}},
- "weeks": [{{"week": 1, "theme": "...", "tasks": [{{"task": "...", "owner": "exact team name", "owner_role": "their exact role", "why": "...", "needs_approval": false}}]}}],
+ "weeks": [{{"week": 1, "theme": "...", "tasks": [{{"task": "...", "owner": "exact person name from the team", "owner_role": "their exact role", "why": "...", "needs_approval": false}}]}}],
  "connect": [{{"provider": "slug from the list", "why": "..."}}],
  "your_part": ["..."],
  "gaps": ["..."],
@@ -386,12 +555,17 @@ def render(plan: dict, company_name: str) -> str:
     return "\n\n".join(out)
 
 
-def _write_when_ready(company_id: str, session_id: str) -> None:
-    waited = 0
-    while waited < _RESEARCH_WAIT_S and not _research_ready(company_id):
-        time.sleep(_RESEARCH_POLL_S)
-        waited += _RESEARCH_POLL_S
+def _write_when_ready(company_id: str, session_id: str, writer: _Writer | None = None) -> None:
     try:
+        waited = 0
+        while waited < _RESEARCH_WAIT_S and not _research_ready(company_id):
+            time.sleep(_RESEARCH_POLL_S)
+            waited += _RESEARCH_POLL_S
+        if _finished(_messages().get_by_session(session_id)):
+            return
+        if writer and not _update_claim(writer, {
+                "growth_plan_writer_expires_at": (_now() + timedelta(seconds=_WRITER_LEASE_S)).isoformat()}):
+            return
         evidence = gather(company_id)
         plan = _clean(_plan(evidence), evidence)
         if not plan.get("weeks"):
@@ -400,10 +574,20 @@ def _write_when_ready(company_id: str, session_id: str) -> None:
         body = render(plan, name)
         suggestions = [{"type": "connect_tool_suggestion", "provider": c["provider"],
                         "reason": c["why"]} for c in plan.get("connect") or []]
+        # A slow former writer must not publish after its lease was reclaimed.
+        if _finished(_messages().get_by_session(session_id)):
+            return
+        if writer and not _update_claim(writer, {
+                "growth_plan_status": "committing",
+                "growth_plan_writer_expires_at": (_now() + timedelta(seconds=_WRITER_LEASE_S)).isoformat()}):
+            return
         _messages().add(session_id, "assistant", body, metadata={
             "proactive": True, "growth_plan": plan,
             "connect_suggestions": suggestions or None,
         })
+        if writer:
+            _update_claim(writer, {"growth_plan_status": "ready", "growth_plan_writer_id": None,
+                                  "growth_plan_writer_expires_at": None})
         try:
             _sessions().touch(session_id)
         except Exception:
@@ -422,9 +606,13 @@ def _write_when_ready(company_id: str, session_id: str) -> None:
     except Exception as e:
         log.warning(f"growth plan failed for {company_id}: {e}")
         try:
-            _messages().add(session_id, "assistant",
-                            "I couldn't finish your plan just now. Say **“make my growth plan”** "
-                            "and I'll write it here.",
-                            metadata={"proactive": True, "growth_plan_failed": True})
+            if writer and not _update_claim(writer, {
+                    "growth_plan_status": "failed", "growth_plan_writer_id": None,
+                    "growth_plan_writer_expires_at": None}):
+                return
+            if not any((m.get("metadata") or {}).get("growth_plan_failed")
+                       for m in _messages().get_by_session(session_id)):
+                _messages().add(session_id, "assistant", _FAILED_TEXT,
+                                metadata={"proactive": True, "growth_plan_failed": True})
         except Exception:
             pass

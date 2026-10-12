@@ -70,7 +70,7 @@ def _ask_owner_needs_owners(decision):
                    reason=(decision.reason or "") + " | ask_owner had no owners to offer")
 
 
-def _extract_json(raw: str, require_key: str = "action") -> dict | None:
+def _extract_json(raw: str, require_key: str | None = "action") -> dict | None:
     """The JSON object out of a model reply, however it chose to wrap it.
 
     Falling back to keyword routing costs Alex every one of her tools for that turn, so
@@ -86,7 +86,7 @@ def _extract_json(raw: str, require_key: str = "action") -> dict | None:
     cleaned = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.MULTILINE).strip()
     try:
         data = json.loads(cleaned)
-        return data if isinstance(data, dict) and require_key in data else None
+        return data if isinstance(data, dict) and (require_key is None or require_key in data) else None
     except ValueError:
         pass
     # Let the JSON decoder handle braces and escaped quotes inside string values.
@@ -95,7 +95,7 @@ def _extract_json(raw: str, require_key: str = "action") -> dict | None:
     while start != -1:
         try:
             data, _ = decoder.raw_decode(cleaned, start)
-            if isinstance(data, dict) and require_key in data:
+            if isinstance(data, dict) and (require_key is None or require_key in data):
                 return data
         except ValueError:
             pass
@@ -111,6 +111,48 @@ def _json_bool(value) -> bool:
 # Valid routing actions.
 ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_owner", "ask_hire_track",
            "coordinate", "provision_agent", "hire", "review_approval", "chat")
+
+
+def _explicit_new_initiative(message: str, *, has_pending_approval: bool = False) -> bool | None:
+    """A direct request to save a new plan: return whether it names a time, or None.
+
+    This narrow command grammar preserves an explicitly requested tool operation when
+    the model instead classifies the work inside the plan as immediate coordination.
+    Discussed, quoted and existing plans still use the normal intent classifier.
+    """
+    text = re.sub(r"```[\s\S]*?```|~~~[\s\S]*?~~~", " ", message or "")
+    text = re.sub(r"(?m)^\s*>.*$", " ", text)
+    text = re.sub(r"<(?P<tag>untrusted_text|quoted_text|quote)\b[^>]*>[\s\S]*?</(?P=tag)>",
+                  " ", text, flags=re.I)
+    text = re.sub(r'"[^"\n]*"|“[^”\n]*”|(?<!\w)\'[^\'\n]*\'(?!\w)|`[^`\n]*`', " ", text)
+    if has_pending_approval and re.search(
+            r"\b(?:approve|reject|accept|decline)\s+(?:this|that|it|the\s+(?:pending\s+)?approval|"
+            r"all\s+(?:pending\s+)?approvals)\b|\bapprovals?\s+(?:approve|reject)\s+kar(?:o|\s+do)\b",
+            text, re.I):
+        return None
+
+    prefix = r"(?:(?:alex|please|bhai|can\s+you|could\s+you)\s*[, ]\s*)*"
+    qualifiers = r"(?:(?:a|an|the|fresh|new|dated|launch|product|automatic)\s+){0,5}"
+    command = re.compile(
+        rf"(?:^|,)\s*{prefix}(?:save|record|create|start|open)\s+{qualifiers}(?:initiative|dated\s+mission)\b"
+        r"|\b(?:fresh|new)\s+(?:initiative|dated\s+mission)\s+(?:save|record|create|start)\s+kar(?:o|\s+do)\b"
+        r"|\b(?:initiative|dated\s+mission)\s+(?:banao|bana\s+do)\b", re.I)
+    requested = False
+    for clause in re.split(r"[.!?;\n]+", text):
+        if re.search(r"\b(?:if|unless|whether|maybe|should|would|example|said|says|quoted|not\s+yet|only\s+(?:after|when|once))\b",
+                     clause, re.I):
+            continue
+        match = command.search(clause)
+        if match and not re.search(r"\b(?:do\s+not|don['’]?t|never|mat|nahi)\b", clause[:match.start()], re.I):
+            requested = True
+            break
+    if not requested:
+        return None
+    return bool(re.search(
+        r"\b\d{4}-\d{2}-\d{2}\b|\b(?:next|this|coming)\s+(?:week|month|quarter|year)\b"
+        r"|\b(?:today|tomorrow|aaj|kal)\b|\b(?:by|due|deadline|target)\s+(?:on\s+)?"
+        r"(?:\d{1,4}|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b",
+        text, re.I))
 
 # A periodic data/performance report (analytics, ads, a dashboard...) is measured OVER a time
 # window, so Alex asks which window before running one. WHICH requests those are is judged by
@@ -848,6 +890,15 @@ class IntentRouter:
         dept_names = [d.get("name", "") for d in (departments or []) if d.get("name")]
         roles_table = _roles_from_agents(agents or [])
         self._connected = [str(c) for c in (connected or []) if c]
+
+        dated_plan = _explicit_new_initiative(message, has_pending_approval=has_pending_approval)
+        if dated_plan is not None:
+            # Before cache/automatic handoffs: an explicit saved initiative belongs in
+            # Alex's tool loop in both sync and streaming chat. Coordination produces
+            # a reply, but does not persist the requested plan or start its due steps.
+            return RouteDecision(action="chat", needs_tools=True, dated_outcome=dated_plan,
+                                 task=message, source="explicit",
+                                 reason="Founder explicitly requested a new saved initiative")
 
         # Long follow-ups also depend on history, and identical team names do not
         # identify a workspace or its current roster. Hash the complete routing
@@ -2655,7 +2706,9 @@ class IntentRouter:
             resp = _llm_call(False, model=GROQ_MODEL, **kwargs)
         except Exception:
             resp = _llm_call(_use_primary_provider(), model=GROQ_MODEL, grok_fast=True, **kwargs)
-        data = _extract_json((resp.choices[0].message.content or "").strip())
+        # Focused questions return their own schema (facts, hiring choices, etc.),
+        # unlike the main routing decision, which must contain an action.
+        data = _extract_json((resp.choices[0].message.content or "").strip(), require_key=None)
         return data if isinstance(data, dict) else {}
 
     def _read_hire_track(self, message: str, history: list[dict]) -> dict:

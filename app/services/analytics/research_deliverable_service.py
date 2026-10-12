@@ -10,6 +10,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,48 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 _STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "research"
+_READ_MAX_CHARS = 24000
+_READ_MAX_SOURCE_CHARS = 1000000
+
+
+class _ReadableHTML(HTMLParser):
+    """Bounded visible text, including complete multiline cells within the budget."""
+    _ignored = frozenset({"head", "script", "style"})
+    _breaks = frozenset({"br", "p", "div", "tr", "td", "th", "li", "section", "table",
+                         "h1", "h2", "h3", "h4", "h5", "h6"})
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.remaining = _READ_MAX_CHARS
+        self.ignored_depth = 0
+        self.truncated = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._ignored:
+            self.ignored_depth += 1
+        elif not self.ignored_depth and tag in self._breaks:
+            self.handle_data("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self._ignored:
+            self.ignored_depth = max(0, self.ignored_depth - 1)
+        elif not self.ignored_depth and tag in self._breaks:
+            self.handle_data("\n")
+
+    def handle_data(self, data):
+        if self.ignored_depth or not data:
+            return
+        if len(data) > self.remaining:
+            self.truncated = True
+        if self.remaining:
+            self.parts.append(data[:self.remaining])
+            self.remaining -= min(len(data), self.remaining)
+
+    def text(self):
+        text = re.sub(r"[ \t]+", " ", "".join(self.parts))
+        text = re.sub(r" *\n *", "\n", text)
+        return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def _slug(text: str, fallback: str = "table") -> str:
@@ -1186,7 +1229,7 @@ class ResearchDeliverableService:
         return out
 
     def read(self, company_id: str, report_id: str) -> dict | None:
-        """Full text of a deliverable's primary readable file, if it has one."""
+        """Readable artifact text within a bounded budget; summaries are a fallback."""
         # report_id reaches here from a model, so it is untrusted input on a filesystem
         # path - anchor it and confirm the resolved directory is still inside this
         # company's own storage before reading anything.
@@ -1198,10 +1241,20 @@ class ResearchDeliverableService:
             m = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
         except Exception:
             return None
-        def _out(content: str) -> dict:
-            return {"report_id": m.get("report_id") or report_id,
-                    "title": m.get("title"),
-                    "content": content}
+        def _out(content: str, *, truncated: bool = False) -> dict:
+            result = {"report_id": m.get("report_id") or report_id,
+                      "title": m.get("title"),
+                      "content": content[:_READ_MAX_CHARS]}
+            if truncated or len(content) > _READ_MAX_CHARS:
+                result["truncated"] = True
+            return result
+
+        def _read_file(name: str, limit: int) -> str:
+            path = (target / name).resolve()
+            if target not in path.parents:
+                raise ValueError("Deliverable file is outside its report directory")
+            with path.open(encoding="utf-8", errors="replace") as source:
+                return source.read(limit + 1)
 
         # Markdown or CSV is the plain case and stays first.
         for f in (m.get("files") or []):
@@ -1209,7 +1262,7 @@ class ResearchDeliverableService:
             if not name.endswith((".md", ".csv")):
                 continue
             try:
-                return _out((target / name).read_text(encoding="utf-8"))
+                return _out(_read_file(name, _READ_MAX_CHARS))
             except Exception:
                 continue
 
@@ -1219,27 +1272,27 @@ class ResearchDeliverableService:
         # specialist produce a brand voice guide, announced the two files by name, and
         # then answered "deliverable not found" when it went to read back the work it had
         # just delivered.
-        points = [str(p) for p in (m.get("summary_points") or []) if str(p).strip()]
-        if points:
-            head = str(m.get("title") or "").strip()
-            body = "\n".join(f"- {p}" for p in points)
-            return _out((head + "\n\n" if head else "") + body)
-
         for f in (m.get("files") or []):
             name = f.get("name") or ""
             if not name.endswith((".html", ".htm")):
                 continue
             try:
-                raw = (target / name).read_text(encoding="utf-8", errors="replace")
+                raw = _read_file(name, _READ_MAX_SOURCE_CHARS)
+                reader = _ReadableHTML()
+                reader.feed(raw[:_READ_MAX_SOURCE_CHARS])
+                txt = reader.text()
             except Exception:
                 continue
-            txt = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.S | re.I)
-            txt = re.sub(r"<[^>]+>", "\n", txt)
-            txt = html_mod.unescape(txt)
-            txt = re.sub(r"[ \t]+", " ", txt)
-            txt = re.sub(r"(\n\s*)+", "\n", txt).strip()
             if txt:
-                return _out(txt)
+                return _out(txt, truncated=reader.truncated or len(raw) > _READ_MAX_SOURCE_CHARS)
+
+        # summary_points are short chat previews. Reading them before the HTML hid
+        # most of a long email cell and made completed work look absent to verification.
+        points = [str(p) for p in (m.get("summary_points") or []) if str(p).strip()]
+        if points:
+            head = str(m.get("title") or "").strip()
+            body = "\n".join(f"- {p}" for p in points)
+            return _out((head + "\n\n" if head else "") + body)
         return None
 
     def _file_entry(self, path: Path, fmt: str, name: str) -> dict:

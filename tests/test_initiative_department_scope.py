@@ -161,3 +161,72 @@ def test_monitoring_switch_still_blocks_scoped_work_and_recovery(runtime):
     result = runtime.runner.run_for_company(COMPANY["id"], company=COMPANY, department="Marketing")
     assert result["skipped"] is True
     assert not runtime.claims and not runtime.recovered
+
+
+def test_plan_scope_does_not_claim_another_plans_due_work(runtime):
+    runtime.steps = [step("unrelated", "Marketing", initiative_id="launch-follow-up"),
+                     step("launch-marketing", "Marketing", initiative_id="launch", position=1),
+                     step("launch-sales", "Sales", initiative_id="launch", position=2)]
+    result = runtime.runner.run_for_company(COMPANY["id"], company=COMPANY,
+                                            initiative_id="launch", limit=2)
+    assert result == {"done": 2, "blocked": 0, "failed": 0}
+    assert runtime.claims == ["launch-marketing", "launch-sales"]
+    assert all(work["all_steps"] == runtime.steps for work in runtime.worked)
+
+
+@pytest.mark.parametrize("dependency_status, expected", [("pending", []), ("done", ["launch"])])
+def test_plan_scope_keeps_cross_plan_dependencies(runtime, dependency_status, expected):
+    runtime.steps = [step("site", "Marketing", initiative_id="website", status=dependency_status),
+                     step("launch", "Sales", initiative_id="launch", depends_on=["site"])]
+    runtime.runner.run_for_company(COMPANY["id"], company=COMPANY, initiative_id="launch")
+    assert runtime.claims == expected
+    if expected:
+        assert runtime.worked[0]["all_steps"] == runtime.steps
+
+
+def test_plan_scope_recovers_only_its_receipts_without_consuming_quota(runtime):
+    runtime.steps = []
+    unrelated = {**receipt("other-report", department="Marketing"), "initiative_id": "other"}
+    target = {**receipt("launch-report", department="Marketing"), "initiative_id": "launch"}
+    legacy = receipt("legacy-launch-report", department="Sales")
+    legacy["payload"]["step"]["initiative_id"] = "launch"
+    inconsistent = {**receipt("other-with-launch-step", department="Sales"), "initiative_id": "other"}
+    inconsistent["payload"]["step"]["initiative_id"] = "launch"
+    runtime.receipts = [unrelated, target, legacy, inconsistent]
+    result = runtime.runner.run_for_company(COMPANY["id"], company=COMPANY,
+                                            initiative_id="launch", limit=2)
+    assert result == {"done": 2, "blocked": 0, "failed": 0}
+    assert runtime.recovered == runtime.attempts == ["launch-report", "legacy-launch-report"]
+
+
+def test_plan_and_department_scopes_both_apply_to_work_and_recovery(runtime):
+    runtime.steps = [step("other-marketing", "Marketing", initiative_id="other"),
+                     step("launch-sales", "Sales", initiative_id="launch"),
+                     step("launch-marketing", "Marketing", initiative_id="launch")]
+    runtime.receipts = [
+        {**receipt("other-marketing-report", department="Marketing"), "initiative_id": "other"},
+        {**receipt("launch-sales-report", department="Sales"), "initiative_id": "launch"},
+        {**receipt("launch-marketing-report", department="Marketing"), "initiative_id": "launch"},
+    ]
+    result = runtime.runner.run_for_company(COMPANY["id"], company=COMPANY, limit=3,
+                                            department="Marketing", initiative_id="launch")
+    assert result == {"done": 2, "blocked": 0, "failed": 0}
+    assert runtime.claims == ["launch-marketing"]
+    assert runtime.recovered == runtime.attempts == ["launch-marketing-report"]
+
+
+@pytest.mark.parametrize("initiative_id", ["", " ", "missing-plan"])
+def test_invalid_plan_scope_never_falls_back_to_all_work(runtime, initiative_id):
+    runtime.steps[0]["initiative_id"] = "launch"
+    runtime.receipts = [{**receipt("launch-report", department="Sales"), "initiative_id": "launch"}]
+    result = runtime.runner.run_for_company(COMPANY["id"], company=COMPANY,
+                                            initiative_id=initiative_id)
+    assert result == {"done": 0, "blocked": 0, "failed": 0}
+    assert not runtime.claims and not runtime.recovered and not runtime.attempts
+
+
+def test_omitted_plan_scope_keeps_normal_background_work_across_plans(runtime):
+    runtime.steps[0]["initiative_id"] = "other"
+    runtime.steps[1]["initiative_id"] = "launch"
+    runtime.runner.run_for_company(COMPANY["id"], company=COMPANY, limit=2)
+    assert runtime.claims == ["sales", "marketing"]

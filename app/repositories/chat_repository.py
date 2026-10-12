@@ -1,4 +1,5 @@
 from datetime import datetime, timezone, timedelta
+import json
 
 from app.core.logger import get_logger
 from app.db.base_repository import BaseRepository
@@ -253,6 +254,24 @@ class ChatMessageRepository(BaseRepository):
             self._db.table(self._table)
             .update({"metadata": merged})
             .eq("id", message_id)
+            .execute()
+        )
+        return result.data[0] if result.data else None
+
+    def compare_and_set_metadata(self, message_id: str, session_id: str,
+                                 expected: dict, patch: dict) -> dict | None:
+        """Claim a pending message only if nobody changed it since it was read.
+
+        The session guard matters because message rows do not carry company_id. Callers
+        must verify that session belongs to their company before using this method.
+        JSONB equality makes the check and replacement one atomic database update.
+        """
+        result = (
+            self._db.table(self._table)
+            .update({"metadata": {**expected, **patch}})
+            .eq("id", message_id)
+            .eq("session_id", session_id)
+            .eq("metadata", json.dumps(expected, ensure_ascii=False))
             .execute()
         )
         return result.data[0] if result.data else None

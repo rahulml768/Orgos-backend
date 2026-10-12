@@ -185,6 +185,8 @@ def get_messages(
     company_id = auth["session"]["active_company_id"]
     _guard_thread(rbac, company_id, session_id)
     messages = container.chat.get_session_messages(session_id, company_id)
+    from app.services.company.growth_plan_service import recover_pending
+    recover_pending(company_id, session_id, messages)
     return success(data=messages)
 
 

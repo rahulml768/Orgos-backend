@@ -101,3 +101,38 @@ def test_pipeline_handback_preserves_counts_closed_identity_and_saved_owner():
     assert text.startswith("Report ready hai") and "Total: 3" in text and "researched: 2" in text
     assert "Agency: disqualified" in text and "Buyer: contact_missing" in text
     assert "next owner: Jordan" in text and "Buyer is disqualified" not in text
+    assert "qualified: 0" in text
+
+
+def test_pipeline_returns_saved_buyer_sources_without_promoting_unconfirmed_records(monkeypatch):
+    from app.agents.sales.sales_analyst import SalesAnalyst
+    from app.repositories.lead_repository import LeadRepository
+    from app.repositories.conversation_repository import ConversationRepository
+    rows = [
+        {"id": "known", "company_name": "Known Buyer", "status": "researched",
+         "qualification": {"buyer_identity": {"confirmed": True,
+             "source_url": "https://buyer.example/", "evidence": "Business software platform", "checked_at": "2026-10-09"}}},
+        {"id": "unknown", "company_name": "Unknown Buyer", "status": "researched", "qualification": {}},
+        {"id": "internal", "source_detail": "sales-direct-self-test:run", "status": "contacted"},
+        {"id": "stopped", "company_name": "Stopped", "status": "researched", "do_not_contact": True},
+    ]
+    monkeypatch.setattr(LeadRepository, "__init__", lambda self: None)
+    monkeypatch.setattr(LeadRepository, "list_for_company", lambda *a, **k: rows)
+    monkeypatch.setattr(ConversationRepository, "__init__", lambda self: None)
+    monkeypatch.setattr(ConversationRepository, "awaiting_human", lambda *a, **k: [])
+    monkeypatch.setattr(ConversationRepository, "needing_reply", lambda *a, **k: [])
+    sam = SalesAnalyst.__new__(SalesAnalyst)
+    sam.company_id = "co"
+    sam._publish_table = Mock()
+    sam._plan = ["pipeline_status"]
+    sam._founder_register = "en"
+    result, _ = sam._pipeline_status({})
+    assert result["at_stage"]["qualified"] == 0
+    assert [r["lead_id"] for r in result["account_evidence"]] == ["known", "unknown"]
+    assert result["account_evidence"][0]["buyer_identity"]["source_url"] == "https://buyer.example/"
+    assert result["account_evidence"][1]["buyer_identity"] == {
+        "confirmed": False, "source_url": "", "evidence": "", "checked_at": None}
+    text = sam._final_synthesis([])
+    assert "qualified: 0" in text and "https://buyer.example/" in text
+    assert "Unknown Buyer [lead unknown]: researched; buyer identity unconfirmed" in text
+    assert "Internal" not in text and "Stopped [lead" not in text

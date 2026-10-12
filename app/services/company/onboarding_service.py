@@ -1,4 +1,5 @@
 import json
+import threading
 from app.repositories.search_config_repository import SearchConfigRepository
 from app.repositories.company_repository import CompanyRepository, CompanyMemberRepository
 from app.repositories.department_repository import DepartmentRepository, DepartmentEmployeeRepository
@@ -6,7 +7,6 @@ from app.repositories.department_template_repository import DepartmentTemplateRe
 from app.repositories.user_repository import UserSessionRepository
 from app.repositories.role_repository import RoleRepository
 from app.core.exceptions import NotFoundException, BadRequestException
-from app.core.groq_client import get_groq
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -97,6 +97,25 @@ def match_core_department(name: str | None) -> str | None:
 
 
 class OnboardingService:
+
+    # Signup and completion can overlap while the site is still being read. Keep one
+    # research pass and one welcome delivery in flight per company in this process.
+    _work_lock = threading.Lock()
+    _profile_locks: dict[str, threading.RLock] = {}
+    _welcome_locks: dict[str, threading.Lock] = {}
+    _research_running: set[str] = set()
+    _welcome_timers: dict[str, threading.Timer] = {}
+    _WELCOME_RETRY_SECONDS = (30, 120)
+
+    @classmethod
+    def _profile_lock(cls, company_id: str):
+        with cls._work_lock:
+            return cls._profile_locks.setdefault(company_id, threading.RLock())
+
+    @classmethod
+    def _welcome_lock(cls, company_id: str):
+        with cls._work_lock:
+            return cls._welcome_locks.setdefault(company_id, threading.Lock())
 
     def __init__(self):
         self._company_repo = CompanyRepository()
@@ -253,8 +272,6 @@ class OnboardingService:
         if not website and not names:
             return
 
-        import threading
-
         def run() -> None:
             try:
                 from app.agents.ceo.agent import CeoAgent
@@ -352,7 +369,53 @@ class OnboardingService:
                 except Exception as e:
                     log.warning(f"Competitor ask failed for {company_id}: {e}")
 
-        threading.Thread(target=run, daemon=True).start()
+        with cls._work_lock:
+            if company_id in cls._research_running:
+                log.info(f"Profile research already running for {company_id} - reuse")
+                return
+            cls._research_running.add(company_id)
+
+        def guarded_run() -> None:
+            try:
+                with cls._profile_lock(company_id):
+                    run()
+                    # Marketing can have been installed while the signup crawl ran.
+                    # Its voice must use the strategy that just landed, rather than race it.
+                    try:
+                        departments = DepartmentRepository().get_by_company(company_id) or []
+                        if any(str(d.get("name") or "").strip().lower() == "marketing"
+                               for d in departments):
+                            cls._ensure_brand_voice(company_id)
+                    except Exception as e:
+                        log.warning(f"Post-research brand voice failed for {company_id}: {e}")
+            finally:
+                with cls._work_lock:
+                    cls._research_running.discard(company_id)
+                # Completion may have held the welcome while the crawl was running.
+                # Re-check the durable completion/sent flags after the evidence lands.
+                cls()._send_welcome_with_retry(company_id)
+
+        try:
+            threading.Thread(target=guarded_run, daemon=True).start()
+        except Exception as e:
+            with cls._work_lock:
+                cls._research_running.discard(company_id)
+            # The company, membership and active workspace have already been saved.
+            # A failed background launch must not turn that success into a failed signup.
+            log.warning(f"Profile research could not be scheduled for {company_id}: {e}")
+
+    @classmethod
+    def _kickoff_brand_voice(cls, company_id: str) -> None:
+        def run() -> None:
+            with cls._profile_lock(company_id):
+                with cls._work_lock:
+                    if company_id in cls._research_running:
+                        return  # The research pass writes it once strategy is ready.
+                cls._ensure_brand_voice(company_id)
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except Exception as e:
+            log.warning(f"Brand voice could not be scheduled for {company_id}: {e}")
 
     @staticmethod
     def _ensure_brand_voice(company_id: str, *, force: bool = False) -> dict:
@@ -578,6 +641,8 @@ class OnboardingService:
                     f"reusing {existing.get('id')}"
                 )
                 installed.append(existing)
+                if template.get("name") == "Marketing":
+                    self._kickoff_brand_voice(company_id)
                 continue
 
             dept = self._dept_repo.create({
@@ -610,10 +675,7 @@ class OnboardingService:
                 #
                 # Backgrounded because "Install & run" is waiting on this call to return
                 # and a guide is an LLM round trip.
-                import threading
-                threading.Thread(
-                    target=self._ensure_brand_voice, args=(company_id,), daemon=True,
-                ).start()
+                self._kickoff_brand_voice(company_id)
 
             if template.get("name") == "Sales":
                 from app.services.sales_graph import wire_sales_hierarchy
@@ -646,7 +708,7 @@ class OnboardingService:
         company_size: str,
         available_departments: list[str],
     ) -> list[str]:
-        """Use Groq to rank department names by relevance for the given company profile.
+        """Use the configured primary to rank departments for the company profile.
         Returns a list of department names ordered most-relevant first.
         Falls back to the original order if AI call fails."""
         try:
@@ -665,8 +727,9 @@ Return ONLY a JSON object with a single key "recommended" whose value is EVERY n
 from Available Departments (exactly as spelled above), ordered most relevant first:
 {{"recommended": [...]}}"""
 
-            response = get_groq().chat.completions.create(
-                model="llama-3.3-70b-versatile",
+            from app.agents.ceo.agent import _llm_call_resilient, GROQ_MODEL
+            response = _llm_call_resilient(
+                model=GROQ_MODEL,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.3,
                 max_tokens=300,
@@ -676,16 +739,20 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
             data = json.loads(content)
             ranked = data.get("recommended", [])
             # Validate - keep only names that exist in available list
-            valid = [n for n in ranked if n in available_departments]
+            valid = list(dict.fromkeys(n for n in ranked if n in available_departments))
             # Append any missing ones at end
             missing = [n for n in available_departments if n not in valid]
             return valid + missing
         except Exception as e:
-            log.warning(f"Groq recommendation failed, using fallback order: {e}")
+            log.warning(f"Department recommendation failed, using fallback order: {e}")
             return available_departments
 
     def complete_onboarding(self, company_id: str) -> dict:
         from uuid import UUID
+        departments = self._dept_repo.get_by_company(company_id) or []
+        if not any(d.get("status", "active") == "active" and not d.get("is_temporary")
+                   for d in departments):
+            raise BadRequestException("Install at least one active department before finishing setup.")
         updated = self._company_repo.update(UUID(company_id), {"onboarding_completed": True})
         log.info(f"Onboarding completed for company {company_id}")
         # Everything below is follow-up work - a research re-kick and the welcome email -
@@ -725,9 +792,42 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
             )
         except Exception as e:
             log.warning(f"Profile research re-kick on complete failed for {company_id}: {e}")
-        self._send_welcome_once(company_id)
+        self._send_welcome_with_retry(company_id)
 
-    def _send_welcome_once(self, company_id: str) -> None:
+    def _send_welcome_with_retry(self, company_id: str, attempt: int = 0) -> None:
+        if self._send_welcome_once(company_id):
+            with self._work_lock:
+                timer = self._welcome_timers.pop(company_id, None)
+            if timer:
+                timer.cancel()
+            return
+        if attempt >= len(self._WELCOME_RETRY_SECONDS):
+            log.warning(f"Welcome still pending for {company_id}; completion can retry it")
+            return
+        with self._work_lock:
+            if company_id in self._welcome_timers:
+                return
+
+            def retry() -> None:
+                with self._work_lock:
+                    self._welcome_timers.pop(company_id, None)
+                self._send_welcome_with_retry(company_id, attempt + 1)
+
+            timer = threading.Timer(self._WELCOME_RETRY_SECONDS[attempt], retry)
+            timer.daemon = True
+            self._welcome_timers[company_id] = timer
+        try:
+            timer.start()
+        except Exception as e:
+            with self._work_lock:
+                self._welcome_timers.pop(company_id, None)
+            log.warning(f"Welcome retry could not be scheduled for {company_id}: {e}")
+
+    def _send_welcome_once(self, company_id: str) -> bool:
+        with self._welcome_lock(company_id):
+            return self._deliver_welcome(company_id)
+
+    def _deliver_welcome(self, company_id: str) -> bool:
         """The first email, with what was actually read off their site in it.
 
         Guarded on a flag rather than on being called once: complete_onboarding re-runs
@@ -740,30 +840,30 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
         try:
             from app.db.client import supabase
             row = (supabase.table("companies")
-                   .select("name,owner_id,welcome_email_sent")
+                   .select("name,owner_id,onboarding_completed,welcome_email_sent")
                    .eq("id", company_id).maybe_single().execute())
             company = (row.data if row else None) or {}
-            if company.get("welcome_email_sent"):
-                return
+            if company.get("welcome_email_sent") or not company.get("onboarding_completed"):
+                return True  # Nothing is due before the owner finishes onboarding.
 
             owner_id = company.get("owner_id")
             if not owner_id:
                 log.info(f"welcome email: company {company_id[:8]} has no owner yet")
-                return
+                return False
             from app.repositories.user_repository import UserRepository
             user = UserRepository().get_by_user_id(owner_id) or {}
             to = (user.get("email") or "").strip()
             if not to:
-                return
+                return False
 
             from app.services.company.onboarding_learned_service import learned
             read = learned(company_id)
             # NOTHING TO SAY YET IS A REASON TO WAIT, NOT TO SEND. Mid-crawl the payload
             # is empty, and the whole point of this email is that it is not empty - it
             # goes out on the next completion, once there is something in it.
-            if read.get("status") == "working":
-                log.info(f"welcome email held for {company_id[:8]} - still reading the site")
-                return
+            if read.get("status") in ("working", "unknown"):
+                log.info(f"welcome email held for {company_id[:8]} - research not ready")
+                return False
 
             import asyncio
             from app.core.email import send_welcome_email
@@ -776,5 +876,7 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
             if sent:
                 supabase.table("companies").update(
                     {"welcome_email_sent": True}).eq("id", company_id).execute()
+            return bool(sent)
         except Exception as e:
             log.warning(f"welcome email skipped for {company_id}: {e}")
+            return False

@@ -163,6 +163,64 @@ class GmailInboxSync:
                      f"for {str(company_id)[:8]}")
         return {"seen": len(messages), "stored": stored}
 
+    def run_for_lead_senders(self, state: dict, *, senders, recipients) -> dict:
+        """Read only known business senders addressed to this saved Sales mailbox.
+
+        Uses the ordinary mailbox converter and durable inbound uniqueness. This
+        subset does not mark a whole inbox or sent-folder backfill completed.
+        """
+        company_id = str(state.get("company_id") or "")
+        if not company_id or not state.get("id") or state.get("enabled") is not True:
+            return {"seen": 0, "stored": 0, "skipped": 1, "reason": "Mailbox reading is not enabled"}
+        allowed_senders = self._exact_addresses(senders)
+        allowed_recipients = self._exact_addresses(recipients)
+        if not allowed_senders or not allowed_recipients:
+            return {"seen": 0, "stored": 0, "skipped": 1, "reason": "No scoped business senders or mailbox recipients"}
+        if len(allowed_senders) > 5000:
+            raise ValueError("A scoped Sales mailbox pass accepts at most 5000 saved senders")
+        days = int(state.get("backfill_days") or DEFAULT_BACKFILL_DAYS)
+        if days < 1:
+            raise ValueError("Mailbox backfill window must be positive")
+        label = str(state.get("scope_label") or "").strip().replace("\\", "\\\\").replace('"', '\\"')
+        base = f"in:inbox newer_than:{days}d" + (f' label:"{label}"' if label else "")
+        to_scope = "{" + " ".join(f'to:"{address}"' for address in sorted(allowed_recipients)) + "}"
+        addresses = sorted(allowed_senders)
+        seen_ids = set()
+        out = {"seen": 0, "matching": 0, "stored": 0, "ignored": 0, "queries": 0,
+               "scope": "Saved business lead senders only", "global_backfill_advanced": False}
+        # Each provider query contains at most 25 exact sender addresses and reads
+        # one normal bounded page. No personal inbox or Sent query is issued.
+        for offset in range(0, len(addresses), 25):
+            from_scope = "{" + " ".join(f'from:"{address}"' for address in addresses[offset:offset + 25]) + "}"
+            batch, _ = self._one_page(company_id, state, f"{base} {from_scope} {to_scope}", "", strict=True)
+            out["queries"] += 1
+            for message in batch:
+                out["seen"] += 1
+                sender = first_address(message.get("sender") or "")
+                to_addresses = {address.lower() for address in _ADDR.findall(str(message.get("to") or ""))}
+                message_id = str(message.get("messageId") or message.get("id") or "").strip()
+                if (sender not in allowed_senders or not (to_addresses & allowed_recipients)
+                        or not message_id or message_id in seen_ids):
+                    out["ignored"] += 1
+                    continue
+                seen_ids.add(message_id)
+                out["matching"] += 1
+                if self._store_one(company_id, state, message, "inbox"):
+                    out["stored"] += 1
+        return out
+
+    @staticmethod
+    def _exact_addresses(values) -> set[str]:
+        if not isinstance(values, (list, tuple, set, frozenset)):
+            raise ValueError("Mailbox scope must be a collection of exact email addresses")
+        out = set()
+        for value in values:
+            address = str(value).strip().lower()
+            if not _ADDR.fullmatch(address):
+                raise ValueError("Mailbox scope contains an invalid plain email address")
+            out.add(address)
+        return out
+
     # ── Reading ────────────────────────────────────────────────────────────────
 
     def _fetch(self, company_id: str, state: dict) -> list[dict]:
@@ -222,7 +280,7 @@ class GmailInboxSync:
         return bool(state.get("sent_enabled") or state.get("commitments_enabled"))
 
     def _one_page(self, company_id: str, state: dict, query: str,
-                  page_token: str) -> tuple[list[dict], str]:
+                  page_token: str, *, strict: bool = False) -> tuple[list[dict], str]:
         """One page of results, and the token for the next - empty when there is none."""
         args: dict = {"query": query, "max_results": PAGE_LIMIT}
         if page_token:
@@ -237,13 +295,22 @@ class GmailInboxSync:
             default=None, label="mailbox fetch")
         if result is None:
             self._record_error(state, "could not reach the mailbox")
+            if strict:
+                raise RuntimeError("Scoped Sales mailbox could not be reached")
             return [], ""
         if not result.get("success"):
             log.info(f"gmail sync: mailbox unavailable - {result.get('error')}")
             self._record_error(state, str(result.get("error"))[:300])
+            if strict:
+                raise RuntimeError("Scoped Sales mailbox read was not confirmed")
             return [], ""
 
         data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        if strict and (not isinstance(result.get("data"), dict)
+                       or (not isinstance(data.get("messages"), list)
+                           and not (data.get("messages") is None and data.get("resultSizeEstimate") == 0))):
+            self._record_error(state, "mailbox response did not contain a confirmed message list")
+            raise RuntimeError("Scoped Sales mailbox response was incomplete")
         messages = [m for m in (data.get("messages") or []) if isinstance(m, dict)]
         return messages, str(data.get("nextPageToken") or "")
 
@@ -443,7 +510,7 @@ class GmailInboxSync:
     def _save_state(state: dict, fields: dict) -> None:
         try:
             supabase.table("gmail_sync_state").update(fields).eq(
-                "id", state.get("id")).execute()
+                "id", state.get("id")).eq("company_id", state.get("company_id")).execute()
         except Exception as e:
             log.warning(f"gmail sync: could not save state: {e}")
 

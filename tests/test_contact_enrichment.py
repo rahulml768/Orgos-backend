@@ -7,6 +7,11 @@ never fed: send_outreach_email had nobody to send to.
 """
 
 import inspect
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
 
 from app.agents.sales.sdr import SalesDevelopmentRep
 from app.services.outreach.prospect_enrichment_service import ProspectEnrichmentService
@@ -36,17 +41,120 @@ def test_nobody_checked_is_not_the_same_as_undeliverable():
     assert "not checked" in send
 
 
-def test_an_unverified_address_is_disclosed_not_blocked():
-    """Plenty of real addresses were never checked, so refusing them all would be wrong -
-    the approver is told which of the three states it is in before they click."""
+@pytest.fixture
+def outreach(monkeypatch):
+    """Actual Casey tool and claim parsing; no live repositories or provider writes."""
     from app.agents.sales.outreach_specialist import OutreachSpecialist
+    from app.repositories.lead_repository import LeadRepository
+    from app.services.outreach.sales_delivery_service import SalesDeliveryService
+    from app.services.workflow.approval_service import ApprovalService
 
-    send = inspect.getsource(OutreachSpecialist._send_outreach_email)
-    assert '"deliverability": deliverability' in send      # the approver sees it
-    assert "blacklisted" in send
-    # ...and it is not a refusal
-    gate = send[send.index("deliverability ="):send.index("ApprovalService")]
-    assert "return self._err" not in gate
+    lead = {"id": "lead", "email": "buyer@example.com", "status": "researched", "email_verified": None}
+    state = {"lead": lead, "claims": [], "unavailable": False}
+    agent = OutreachSpecialist.__new__(OutreachSpecialist)
+    agent.company_id = "company"
+    agent.node = {"name": "Casey", "department_id": "sales"}
+    agent._lead_for = lambda *args: state["lead"]
+    agent._agents = SimpleNamespace(get_company=lambda cid: {
+        "description": "Zavorik coordinates Marketing and Sales AI employees."})
+    agent._grounded_context = lambda *args, **kwargs: "Zavorik coordinates Marketing and Sales AI employees."
+    agent._read_this_run = lambda: ""
+    agent._record_outbound = MagicMock(return_value={"id": "draft-not-sent"})
+
+    def model(*args, **kwargs):
+        if state["unavailable"]:
+            raise RuntimeError("Fact checker unavailable")
+        raw = json.dumps({"claims": [{"sentence": sentence, "asserts": "unsupported integration",
+            "scope": "sender_product", "treats_it_as": "states"} for sentence in state["claims"]]})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=raw))])
+    monkeypatch.setattr("app.agents.base.llm", model)
+
+    # The real execution-time lead guard reads this saved row. In direct-delivery
+    # tests it must refuse undeliverable addresses before any provider is invoked.
+    query = MagicMock()
+    query.select.return_value = query
+    query.eq.return_value = query
+    query.limit.return_value = query
+    query.execute.side_effect = lambda: SimpleNamespace(data=[state["lead"]])
+    database = SimpleNamespace(table=lambda name: query)
+    monkeypatch.setattr(LeadRepository, "__init__", lambda self: setattr(self, "_db", database))
+
+    service = SalesDeliveryService.__new__(SalesDeliveryService)
+    service.company_id, service.db = "company", MagicMock()
+    service.policy = {"enabled": False}
+    service.send = MagicMock(wraps=service.send)
+    state["delivery"] = service
+    monkeypatch.setattr("app.services.outreach.sales_delivery_service.SalesDeliveryService", lambda cid: service)
+    provider = MagicMock(return_value={"status": "sent"})
+    monkeypatch.setattr(ApprovalService, "_execute_outreach_email", lambda self, payload: provider(payload))
+    state["provider"] = provider
+    approval = MagicMock(return_value={"id": "approval", "title": "Saved email draft"})
+    monkeypatch.setattr(ApprovalService, "request_approval", approval)
+    state["approval"] = approval
+    return agent, state
+
+
+def send(outreach, body="Would a product demo be relevant? Reply no thanks and I will stop."):
+    agent, _ = outreach
+    return agent._send_outreach_email({"lead_id": "lead", "to": "buyer@example.com",
+        "subject": "A product demo?", "body": body})
+
+
+def test_an_unchecked_address_is_disclosed_in_approval_without_delivery(outreach):
+    result, action = send(outreach)
+    agent, state = outreach
+    assert result["status"] == "pending_approval"
+    assert result["deliverability"] == "not checked"
+    assert state["approval"].call_args.kwargs["payload"]["deliverability"] == "not checked"
+    assert action["type"] == "approval_requested"
+    agent._record_outbound.assert_called_once()
+    assert agent._record_outbound.call_args.kwargs["sent"] is False
+    state["delivery"].send.assert_not_called()
+    state["provider"].assert_not_called()
+
+
+@pytest.mark.parametrize("cause", ["failed_verification", "opt_out"])
+def test_failed_verification_and_optout_prevent_actual_provider_delivery(outreach, cause):
+    _, state = outreach
+    state["delivery"].policy["enabled"] = True
+    if cause == "failed_verification":
+        state["lead"]["email_verified"] = False
+    else:
+        state["lead"]["do_not_contact"] = True
+    result, _ = send(outreach)
+    if cause == "failed_verification":
+        assert result["status"] == "not_sent"
+        assert "undeliverable" in result["message"]
+        state["delivery"].send.assert_called_once()
+    else:
+        assert "asked not to be contacted" in result["error"]
+        state["delivery"].send.assert_not_called()
+    state["provider"].assert_not_called()
+    state["approval"].assert_not_called()
+
+
+def test_flagged_product_claim_prevents_direct_delivery(outreach):
+    _, state = outreach
+    state["delivery"].policy["enabled"] = True
+    claim = "Zavorik integrates with HubSpot."
+    state["claims"] = [claim]
+    result, _ = send(outreach, body=claim)
+    assert result["error"].startswith("Rewrite these unsupported product claims")
+    assert claim in result["error"]
+    state["delivery"].send.assert_not_called()
+    state["provider"].assert_not_called()
+    state["approval"].assert_not_called()
+
+
+def test_unavailable_fact_check_prevents_direct_delivery(outreach):
+    _, state = outreach
+    state["delivery"].policy["enabled"] = True
+    state["unavailable"] = True
+    result, _ = send(outreach)
+    assert result["error"] == "Product fact check unavailable; email was not sent."
+    state["delivery"].send.assert_not_called()
+    state["provider"].assert_not_called()
+    state["approval"].assert_not_called()
 
 
 def test_enrichment_runs_on_qualified_leads_only():

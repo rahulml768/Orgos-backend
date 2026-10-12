@@ -10,6 +10,7 @@ message pre-processing is needed here. 1M-token context.
 from __future__ import annotations
 
 import json
+import time
 import httpx
 
 from app.core.config import XAI_API_KEY
@@ -30,6 +31,57 @@ GROK_CHAT_MODEL = "grok-4.20-0309-non-reasoning"
 
 _sync_instance = None
 _async_instance = None
+
+# A shared account that refused billing cannot answer the next prose rewrite either.
+# Keep the refusal local to this process and retry after fifteen minutes, as Gemini does.
+_QUIET_UNTIL = 0.0
+_REST_BILLING = 900
+
+
+def grok_is_resting() -> bool:
+    return time.monotonic() < _QUIET_UNTIL
+
+
+def _stand_aside(status: int, body: str) -> bool:
+    """Rest only for an explicit exhausted-credit/spending refusal, not generic 403s."""
+    global _QUIET_UNTIL
+    if status not in (402, 403):
+        return False
+    text = " ".join((body or "").lower().replace("_", " ").replace("-", " ").split())
+    depleted = any(marker in text for marker in (
+        "used all available credits", "credits are depleted", "credits depleted",
+        "credits exhausted", "exhausted credits", "credit balance exhausted",
+        "insufficient credits", "insufficient credit balance", "insufficient balance",
+        "out of credits", "no credits remaining", "budget exhausted", "billing hard limit reached",
+    ))
+    spent = any(marker in text for marker in ("spending limit", "spend limit", "monthly budget")) and any(
+        marker in text for marker in ("reached", "exceeded", "exhausted", "depleted"))
+    if not (depleted or spent):
+        return False
+    if not grok_is_resting():
+        log.warning("Grok billing refusal - standing aside for 900s; other providers can answer.")
+    _QUIET_UNTIL = time.monotonic() + _REST_BILLING
+    return True
+
+
+def _refuse_if_quiet() -> None:
+    if grok_is_resting():
+        request = httpx.Request("POST", _GROK_URL)
+        raise httpx.HTTPStatusError(
+            "Grok billing error: standing aside after exhausted credits or spending limit.",
+            request=request, response=httpx.Response(402, request=request))
+
+
+def _raise_http(response: httpx.Response) -> None:
+    billing = _stand_aside(response.status_code, response.text)
+    # Error bodies can carry account identifiers or echoed credentials. Status is enough
+    # for logs; the caller still receives an HTTP error with its original response.
+    log.error(f"Grok HTTP error {response.status_code}")
+    if billing:
+        raise httpx.HTTPStatusError(
+            f"Grok billing error {response.status_code}: credits or spending limit exhausted.",
+            request=response.request, response=response)
+    response.raise_for_status()
 
 
 def _build(model, messages, temperature, max_tokens, tools, tool_choice,
@@ -80,13 +132,13 @@ class _CompletionsSync:
         reasoning_effort=None,
         **_,
     ) -> _Completion:
+        _refuse_if_quiet()
         payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice,
                          response_format, reasoning_effort)
         with httpx.Client(timeout=120) as c:
             res = c.post(_GROK_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
-            log.error(f"Grok error {res.status_code}: {res.text[:300]}")
-            res.raise_for_status()
+            _raise_http(res)
         data = res.json()
         choices = data.get("choices", [])
         if choices:
@@ -123,28 +175,28 @@ class _CompletionsAsync:
         stream=False,
         **_,
     ):
+        _refuse_if_quiet()
         if stream:
             return self._stream(model, messages or [], temperature, max_tokens, tools, tool_choice)
         payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
         async with httpx.AsyncClient(timeout=120) as c:
             res = await c.post(_GROK_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
-            log.error(f"Grok error {res.status_code}: {res.text[:300]}")
-            res.raise_for_status()
+            _raise_http(res)
         log.info(f"Grok async call OK (model={model})")
         return _Completion(res.json())
 
     def _stream(self, model, messages, temperature, max_tokens, tools, tool_choice):
         """Async generator yielding _StreamChunk objects (matches Groq's stream)."""
         async def _gen():
+            _refuse_if_quiet()
             payload = _build(model, messages, temperature, max_tokens, tools, tool_choice)
             payload["stream"] = True
             async with httpx.AsyncClient(timeout=120) as client:
                 async with client.stream("POST", _GROK_URL, headers=_headers(), json=payload) as resp:
                     if resp.status_code >= 400:
-                        body = await resp.aread()
-                        log.error(f"Grok stream error {resp.status_code}: {body[:300]}")
-                        resp.raise_for_status()
+                        await resp.aread()
+                        _raise_http(resp)
                     async for line in resp.aiter_lines():
                         if not line.startswith("data: "):
                             continue

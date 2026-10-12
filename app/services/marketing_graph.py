@@ -70,6 +70,7 @@ def wire_marketing_hierarchy(department_id: str) -> None:
         return
 
     did = director["id"]
+    wired = {did}
     repo.set_graph_meta(
         did, node_type="director", field=_FIELDS[_DIRECTOR],
         parent_id=None, tools=_TOOLS.get(_DIRECTOR),
@@ -77,6 +78,7 @@ def wire_marketing_hierarchy(department_id: str) -> None:
 
     campaign = by_role.get(_CAMPAIGN)
     if campaign:
+        wired.add(campaign["id"])
         repo.set_graph_meta(
             campaign["id"],
             node_type="manager",
@@ -87,6 +89,7 @@ def wire_marketing_hierarchy(department_id: str) -> None:
         for role in _PAID:
             node = by_role.get(role)
             if node:
+                wired.add(node["id"])
                 repo.set_graph_meta(
                     node["id"],
                     node_type="specialist",
@@ -98,6 +101,7 @@ def wire_marketing_hierarchy(department_id: str) -> None:
     for role in _DIRECT_REPORTS:
         node = by_role.get(role)
         if node:
+            wired.add(node["id"])
             repo.set_graph_meta(
                 node["id"],
                 node_type="specialist",
@@ -105,5 +109,18 @@ def wire_marketing_hierarchy(department_id: str) -> None:
                 parent_id=did,
                 tools=_TOOLS.get(role),
             )
+
+    # The catalog can add specialists without extending the original role map.
+    # Give unlinked AI staff their department director while preserving configured
+    # reporting lines and human/director nodes.
+    for node in nodes:
+        if (node["id"] in wired or node.get("parent_id") or node.get("is_human")
+                or node.get("node_type") in ("human", "director")):
+            continue
+        role = str(node.get("role") or "").lower()
+        repo.set_graph_meta(node["id"],
+            node_type=node.get("node_type") or "specialist",
+            field=node.get("field") or _FIELDS.get(role) or role.replace("_", " ").title(),
+            parent_id=did, tools=_TOOLS.get(role))
 
     log.info(f"Marketing agent graph wired for department {department_id}")

@@ -2981,6 +2981,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # send a bare list of names anyway, and rejecting that would lose the whole
         # initiative over a shape the repository can read perfectly well.
         steps = [s for s in (args.get("steps") or []) if isinstance(s, (str, dict))]
+        steps = self._initiative_step_owners(steps)
         row = repo.create(self.company_id, name=name,
                           outcome=args.get("outcome"),
                           target_date=_iso_date(args.get("target_date")),
@@ -3002,7 +3003,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 if runs["team_steps"]:
                     runs_itself = True
                     if runs["today"]:
-                        InitiativeRunner().start_now(self.company_id)
+                        InitiativeRunner().start_now(self.company_id, initiative_id=row["id"])
             except Exception as e:
                 log.warning(f"initiative kickoff not started: {e}")
         return (
@@ -3023,6 +3024,44 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
              "name": name, "target_date": row.get("target_date"), "steps": len(steps),
              "runs_itself": runs_itself},
         )
+
+    def _initiative_step_owners(self, steps: list) -> list:
+        """Resolve exact installed director names to the team the runner can execute."""
+        from app.repositories.agent_repository import AgentRepository
+        from app.services.departments.charters import charter_for
+
+        try:
+            departments = {str(dept["id"]): dept for dept in
+                           DepartmentRepository().get_by_company(self.company_id) or []
+                           if dept.get("status", "active") == "active" and not dept.get("is_temporary")
+                           and str(dept.get("company_id") or self.company_id) == str(self.company_id)
+                           and dept.get("id") and str(dept.get("name") or "").strip()}
+            nodes = [node for node in AgentRepository().get_all_by_company(self.company_id) or []
+                     if node.get("is_active", True) and str(node.get("department_id")) in departments]
+        except Exception as exc:
+            log.warning(f"initiative owner lookup unavailable; original owners retained: {exc}")
+            return steps
+
+        resolved = []
+        team_names = {str(dept["name"]).strip().casefold() for dept in departments.values()}
+        for step in steps:
+            owner = str(step.get("owner") or "").strip().casefold() if isinstance(step, dict) else ""
+            if not owner or owner in team_names or owner in {"founder", "human", "owner", "alex"}:
+                resolved.append(step)
+                continue
+            matches = [node for node in nodes if str(node.get("name") or "").strip().casefold() == owner]
+            if len(matches) == 1:
+                node = matches[0]
+                department = departments[str(node["department_id"])]
+                charter = charter_for(department["name"])
+                role = str(node.get("role") or "").strip().casefold()
+                director = node.get("node_type") != "human" and (
+                    node.get("node_type") == "director" or bool(charter and role == charter.director_role))
+                if director:
+                    resolved.append({**step, "owner": department["name"]})
+                    continue
+            resolved.append(step)
+        return resolved
 
     def _plan_card(self, initiative_id: str | None) -> str:
         """The recorded plan as text, or "" when it cannot be read - never a guess at it."""

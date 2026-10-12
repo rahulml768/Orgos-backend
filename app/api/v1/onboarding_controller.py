@@ -77,7 +77,8 @@ def onboarding_learned(auth: dict = Depends(get_current_user_with_session)):
 
 
 @router.patch("/complete")
-def complete_onboarding(auth: dict = Depends(get_current_user_with_session)):
+def complete_onboarding(auth: dict = Depends(get_current_user_with_session),
+                        _rbac: dict = Depends(require_full_access_ctx)):
     company_id = auth["session"]["active_company_id"]
     result = container.onboarding.complete_onboarding(company_id=company_id)
     return success(data=result, message="Onboarding completed")

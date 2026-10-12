@@ -47,7 +47,7 @@ class SalesAnalyst(ContentBaseAgent):
             lines = [chrome["one"], "", "Sales pipeline (saved business records)",
                      f"Total: {snapshot['total']}. Reply queue: {snapshot.get('needs_a_reply', 0)}. "
                      f"Waiting on a person: {snapshot.get('waiting_on_a_human', 0)}."]
-            lines += [f"- {stage}: {count}" for stage, count in snapshot.get("at_stage", {}).items() if count]
+            lines += [f"- {stage}: {count}" for stage, count in snapshot.get("at_stage", {}).items()]
             lines += [f"- {row['company']}: {row['status']}. "
                       f"Recorded reason: {row.get('evidence') or 'unknown'}"
                       for row in snapshot.get("closed_records", [])]
@@ -57,6 +57,18 @@ class SalesAnalyst(ContentBaseAgent):
                 lines.append(f"- {work['company']}: {work.get('state') or 'pending'}; next owner: {owner}. "
                              f"{work.get('reason') or ''}"
                              + (f" Next review: {work['next_review_at']}." if work.get('next_review_at') else ""))
+            if snapshot.get("account_evidence"):
+                lines += ["", "Saved buyer evidence (identity is not buying intent):"]
+                for account in snapshot["account_evidence"]:
+                    evidence = account["buyer_identity"]
+                    lines.append(f"- {account['company']} [lead {account['lead_id']}]: "
+                                 f"{account['status']}; buyer identity "
+                                 f"{'confirmed' if evidence['confirmed'] else 'unconfirmed'}. "
+                                 f"Source: {evidence.get('source_url') or 'not recorded'}. "
+                                 f"Evidence: {evidence.get('evidence') or 'not recorded'}. "
+                                 f"Checked: {evidence.get('checked_at') or 'not recorded'}.")
+                if snapshot.get("account_evidence_truncated"):
+                    lines.append("Buyer evidence is limited to 30 active records; the funnel counts cover all business leads.")
             return "\n".join(lines)
         return super()._final_synthesis(messages, delegations)
 
@@ -259,12 +271,29 @@ class SalesAnalyst(ContentBaseAgent):
                                if isinstance(step, dict) and step.get("stage") == lead.get("status")
                                and step.get("note")), "")}
             for lead in leads if lead.get("status") in self.ENDED]
+        active = [lead for lead in leads if lead.get("status") not in self.ENDED and not lead.get("do_not_contact")]
+        result["account_evidence"] = []
+        for lead in active[:30]:
+            qualification = lead.get("qualification") if isinstance(lead.get("qualification"), dict) else {}
+            identity = qualification.get("buyer_identity") if isinstance(qualification.get("buyer_identity"), dict) else {}
+            result["account_evidence"].append({
+                "lead_id": str(lead["id"]), "company": lead.get("company_name") or "",
+                "status": lead.get("status") or "new",
+                "buyer_identity": {"confirmed": identity.get("confirmed") is True,
+                    "source_url": str(identity.get("source_url") or "")[:1000],
+                    "evidence": str(identity.get("evidence") or "")[:500],
+                    "checked_at": identity.get("checked_at")},
+            })
+        result["account_evidence_truncated"] = len(active) > 30
         result["instruction"] += (
             " Report next actions and owners from saved_work. A future review is scheduled "
             "work, not an empty queue. Use the saved owner role and installed employee names; "
             "do not invent a Sales Operations team or say nothing is pending when saved_work "
             "has entries. Closed-record reasons come only from closed_records evidence; "
-            "if missing, say unknown. Reporting this data changes no assignment or setting."
+            "if missing, say unknown. Cite account_evidence for a selected account's buyer "
+            "identity; do not invent evidence or treat confirmed identity as buying intent "
+            "or qualification. Unconfirmed accounts remain unconfirmed. Reporting this "
+            "data changes no assignment or setting."
         )
         if waiting:
             result["instruction"] += (

@@ -1,18 +1,4 @@
--- A department notices something on its own, decides what to do about it, and remembers
--- that it decided.
---
--- The watchers (app/services/departments/watchers.py) are plain queries: no model runs
--- unless one of them finds something. When one does, the department's director is woken
--- with the facts, decides - ignore, fold into work already running, start something new,
--- or take it to Alex - and that decision is one row here.
---
--- The row is the memory that keeps this from becoming a noise machine. A watcher that runs
--- every half hour sees the same twelve quiet leads every half hour; without a record that
--- the director already looked at those twelve and chose, it would wake them every half
--- hour and start a new initiative each time. A signal is looked at again only when
--- something changed (a lead the last decision never saw) or the director's own recheck
--- date has come. The caps on how often a director may wake, and how much it may start in
--- a week, are counted from these rows too.
+
 
 create table if not exists department_signals (
     id             uuid primary key default gen_random_uuid(),

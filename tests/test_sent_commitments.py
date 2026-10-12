@@ -1,6 +1,6 @@
 """Promises the founder made in sent mail -> ledger -> prepared work, under its own consent."""
 import copy
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -23,6 +23,15 @@ SENT = {
 
 @pytest.fixture
 def env(monkeypatch):
+    # The sent fixture is intentionally fresh on this date. Freeze only this
+    # reader's clock so its real lookback query remains stable as time passes.
+    class FixtureDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = datetime(2026, 9, 25, 10, tzinfo=timezone.utc)
+            return current.astimezone(tz) if tz is not None else current.replace(tzinfo=None)
+
+    monkeypatch.setattr(promises, "datetime", FixtureDatetime)
     db = DB()
     db.tables["gmail_sync_state"] = [{"id": "s1", "company_id": "co-a", "enabled": True,
                                       "commitments_enabled": True}]
@@ -98,6 +107,23 @@ def test_failed_model_call_leaves_the_message_for_the_next_pass(env, monkeypatch
     answer(monkeypatch, None)
     assert reader.run("co-a")["failed"] == 1
     assert db.tables["inbound_emails"][0]["commitments_read_at"] is None
+    assert db.tables["commitments"] == []
+
+
+def test_sent_mail_outside_the_lookback_is_not_read(env, monkeypatch):
+    reader, db = env
+    row = db.tables["inbound_emails"][0]
+    row["received_at"] = (
+        promises.datetime.now(timezone.utc)
+        - timedelta(days=promises.LOOKBACK_DAYS, seconds=1)
+    ).isoformat()
+    monkeypatch.setattr(
+        SentCommitmentReader, "_ask",
+        staticmethod(lambda *_: pytest.fail("Expired sent mail must not reach the model")),
+    )
+
+    assert reader.run("co-a") == {"read": 0, "promises": 0, "settled": 0, "failed": 0}
+    assert row["commitments_read_at"] is None
     assert db.tables["commitments"] == []
 
 

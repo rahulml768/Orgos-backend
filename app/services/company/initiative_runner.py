@@ -203,7 +203,8 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
 
 
 def due_steps(steps: list[dict], team_names: list[str], today: date,
-              *, stale_before: datetime | None = None) -> list[dict]:
+              *, stale_before: datetime | None = None,
+              department: str | None = None) -> list[dict]:
     """The steps to work on now, in the order to do them. Pure: no clock, no database.
 
     A step is due when it is a team's (its owner names an installed team), it has not been
@@ -211,12 +212,17 @@ def due_steps(steps: list[dict], team_names: list[str], today: date,
     day has come - a step with no date of its own is due as soon as it is unblocked.
     """
     teams = {t.strip().lower(): t for t in team_names if (t or "").strip()}
+    scope = department.strip().lower() if isinstance(department, str) else None
+    if department is not None and (scope is None or scope not in teams):
+        return []
     done = {s["id"] for s in steps if s.get("status") == "done"}
     known = {s["id"] for s in steps}
     out = []
     for step in steps:
         team = owning_team(step.get("owner"), teams)
         if not team:
+            continue
+        if scope is not None and scoped_owning_team(step.get("owner"), teams) != teams[scope]:
             continue
         status = step.get("status")
         if status == "in_progress":
@@ -248,6 +254,17 @@ def owning_team(owner: str | None, teams: dict[str, str]) -> str | None:
         if text.startswith(key + " ") or text.endswith(" " + key) or f" {key} " in f" {text} ":
             return name
     return None
+
+
+def scoped_owning_team(owner: str | None, teams: dict[str, str]) -> str | None:
+    """Resolve one installed team; shared or unknown owners cannot enter a scoped run."""
+    text = str(owner or "").strip().lower()
+    if text in teams:
+        return teams[text]
+    matches = [name for key, name in teams.items()
+               if text.startswith(key + " ") or text.endswith(" " + key)
+               or f" {key} " in f" {text} "]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _day(value) -> date | None:
@@ -302,8 +319,9 @@ class InitiativeRunner:
         return counts
 
     def run_for_company(self, company_id: str, *, company: dict | None = None,
-                        limit: int = 1, department: str | None = None) -> dict:
-        """Run due work and recover reports, optionally for one named department."""
+                        limit: int = 1, department: str | None = None,
+                        initiative_id: str | None = None) -> dict:
+        """Run due work and recover reports, optionally for one department or plan."""
         from app.repositories.company_repository import CompanyRepository
         from app.repositories.department_repository import DepartmentRepository
         from app.repositories.initiative_repository import InitiativeRepository
@@ -320,18 +338,45 @@ class InitiativeRunner:
         if not company:
             return {**counts, "skipped": True}
 
+        initiative_scope = str(initiative_id).strip() if initiative_id is not None else None
+        if initiative_scope == "":
+            return counts
+        scope = department.strip().lower() if isinstance(department, str) else None
+        if department is not None and not scope:
+            return counts
+        teams = None
+        if scope is not None:
+            # Ownership is checked before a recovery attempt can change a receipt.
+            # A paused, temporary, shared, or different team is outside this worker.
+            teams = [d.get("name") or "" for d in DepartmentRepository().get_by_company(company_id) or []
+                     if d.get("status", "active") == "active" and not d.get("is_temporary")]
+            installed = {name.strip().lower(): name for name in teams if name.strip()}
+            if scope not in installed:
+                return counts
+
         # Recover returned work and reports before spending another team run. A receipt
         # survives both a failed status write and a crash between that write and delivery.
         from app.services.company import initiative_step_receipts as receipts
         waiting = receipts.pending(company_id)
-        scope = department.strip().lower() if department is not None else None
+        if initiative_scope is not None:
+            # A new plan's kickoff must not resume unrelated work or notifications.
+            # Older receipts can identify their plan only in the saved step.
+            waiting = [receipt for receipt in waiting if str(
+                receipt.get("initiative_id") or
+                ((receipt.get("payload") or {}).get("step") or {}).get("initiative_id") or ""
+            ) == initiative_scope]
         if scope is not None:
             # A department worker must not recover another team's reports or consume
             # its recovery quota. Older receipts identify the team only in the step.
-            waiting = [receipt for receipt in waiting if scope and str(
-                receipt.get("department") or
-                ((receipt.get("payload") or {}).get("step") or {}).get("owner") or ""
-            ).strip().lower() == scope]
+            def belongs_to_scope(receipt):
+                saved_step = ((receipt.get("payload") or {}).get("step") or {})
+                explicit = str(receipt.get("department") or "").strip().lower()
+                owner = saved_step.get("owner")
+                if explicit:
+                    return (explicit == scope and
+                            (not owner or scoped_owning_team(owner, installed) == installed[scope]))
+                return scoped_owning_team(owner, installed) == installed[scope]
+            waiting = [receipt for receipt in waiting if belongs_to_scope(receipt)]
         for receipt in waiting[:max(1, limit)]:
             try:
                 receipt = receipts.note_attempt(receipt, company_id)
@@ -347,11 +392,16 @@ class InitiativeRunner:
         if not steps:
             return counts
 
-        teams = [d.get("name") or "" for d in DepartmentRepository().get_by_company(company_id) or []
-                 if d.get("status", "active") == "active" and not d.get("is_temporary")]
+        if teams is None:
+            teams = [d.get("name") or "" for d in DepartmentRepository().get_by_company(company_id) or []
+                     if d.get("status", "active") == "active" and not d.get("is_temporary")]
         stale = datetime.now(timezone.utc) - timedelta(minutes=STALE_AFTER_MINUTES)
         todo = due_steps(steps, teams, local_now(company_id, company=company).date(),
-                         stale_before=stale)
+                         stale_before=stale, department=department)
+        if initiative_scope is not None:
+            # Filter after resolving dependencies against every active step: a plan
+            # can still wait on work filed under another initiative.
+            todo = [step for step in todo if str(step.get("initiative_id") or "") == initiative_scope]
         if scope is not None:
             # Resolve against every installed team before filtering, so a distinct
             # department called "Marketing Operations" is not mistaken for Marketing.
@@ -372,7 +422,7 @@ class InitiativeRunner:
             counts[outcome] = counts.get(outcome, 0) + 1
         return counts
 
-    def start_now(self, company_id: str) -> None:
+    def start_now(self, company_id: str, *, initiative_id: str | None = None) -> None:
         """Do today's steps without waiting for the next tick, off the caller's thread.
 
         Called when a plan is made: the founder has just been told the first step starts
@@ -382,7 +432,8 @@ class InitiativeRunner:
         """
         def _go():
             try:
-                self.run_for_company(company_id, limit=MAX_STEPS_AT_KICKOFF)
+                self.run_for_company(company_id, limit=MAX_STEPS_AT_KICKOFF,
+                                     initiative_id=initiative_id)
             except Exception as e:
                 log.warning(f"initiative kickoff run failed for {company_id}: {e}")
 
