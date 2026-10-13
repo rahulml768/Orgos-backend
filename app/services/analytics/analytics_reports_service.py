@@ -81,6 +81,7 @@ class AnalyticsReportsService:
     async def ga4_report(
         self, company_id: str, *, days: int = 28,
         metrics: list[str] | None = None, dimensions: list[str] | None = None,
+        offset_days: int = 0, complete_days: bool = False, site_hint: str | None = None,
     ) -> dict:
         import httpx
         provider = "google_analytics"
@@ -108,10 +109,29 @@ class AnalyticsReportsService:
             if st == 403:
                 return self._scope_failure(provider, body)
             prop, prop_name = self._first_property(body)
+            if site_hint:
+                from urllib.parse import urlparse
+                host = (urlparse(site_hint if '://' in site_hint else 'https://' + site_hint).hostname or '').lower().removeprefix('www.')
+                prop, prop_name = None, None
+                candidates = [p for a in body.get('accountSummaries') or [] for p in a.get('propertySummaries') or []]
+                for candidate in candidates[:10]:
+                    pid = candidate.get('property')
+                    if not pid:
+                        continue
+                    status, streams = await self._proxy(c, token, account_id, eu, 'GET',
+                        f'https://analyticsadmin.googleapis.com/v1beta/{pid}/dataStreams')
+                    if status >= 400:
+                        continue
+                    domains = [(urlparse(s.get('webStreamData', {}).get('defaultUri') or '').hostname or '').lower().removeprefix('www.')
+                               for s in streams.get('dataStreams') or []]
+                    if host and host in domains:
+                        prop, prop_name = pid, candidate.get('displayName')
+                        break
             if not prop:
                 return {"connected": True, "provider": provider, "resolved": True,
                         "failure": "no_property",
-                        "error": ("The connected Google account has no GA4 property, so there's "
+                        "error": ("No readable GA4 web stream matched the company website; no GA4 metrics were used."
+                                  if site_hint else "The connected Google account has no GA4 property, so there's "
                                   "nothing to report on yet. Connect a Google account that owns a "
                                   "GA4 property, or create one at analytics.google.com and add this "
                                   "site to it.")}
@@ -119,7 +139,8 @@ class AnalyticsReportsService:
             # 2. Run the report directly against the GA4 Data API.
             pid = prop.split("/")[-1]
             payload = {
-                "dateRanges": [{"startDate": f"{days}daysAgo", "endDate": "today"}],
+                "dateRanges": [{"startDate": f"{days + offset_days}daysAgo",
+                                "endDate": f"{offset_days + 1}daysAgo" if complete_days else (f"{offset_days}daysAgo" if offset_days else 'today')}],
                 "dimensions": [{"name": d} for d in dim_names],
                 "metrics": [{"name": m} for m in metric_names],
                 "limit": 100,
@@ -132,7 +153,7 @@ class AnalyticsReportsService:
                         "failure": "error", "reconnect_helps": st in (401, 403),
                         "error": self._api_error(rep, "GA4")}
             return {"connected": True, "provider": provider, "resolved": True,
-                    "window_days": days, "property": prop_name or prop,
+                    "window_days": days, "property": prop_name or prop, "property_id": prop,
                     "data": self._format_ga4(rep)}
 
     async def ga4_funnel(self, company_id: str, *, days: int = 30,
@@ -224,6 +245,7 @@ class AnalyticsReportsService:
         self, company_id: str, *, days: int = 28,
         dimensions: list[str] | None = None, row_limit: int = 10,
         site_hint: str | None = None, offset_days: int = 0,
+        complete_days: bool = False,
     ) -> dict:
         import httpx
         from datetime import datetime, timezone, timedelta
@@ -239,6 +261,8 @@ class AnalyticsReportsService:
         # period-over-period comparison (winning / declining keywords).
         end = datetime.now(timezone.utc).date() - timedelta(days=offset_days)
         start = end - timedelta(days=days)
+        if complete_days:
+            end -= timedelta(days=1)
 
         async with httpx.AsyncClient(timeout=45) as c:
             try:

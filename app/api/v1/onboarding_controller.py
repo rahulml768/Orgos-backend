@@ -65,6 +65,14 @@ def install_departments(body: InstallDepartmentsRequest, auth: dict = Depends(ge
         company_id=company_id,
         template_ids=body.template_ids,
     )
+    if any(dept.get('name') == 'Marketing' for dept in installed):
+        # Keep the array response used by onboarding; attach navigation metadata
+        # only to Marketing. A chat outage must not turn a successful install into an error.
+        from app.services.company.growth_plan_service import open_plan_thread
+        session_id = open_plan_thread(company_id)
+        if session_id:
+            installed = [dict(dept, setup_session_id=session_id) if dept.get('name') == 'Marketing'
+                         else dept for dept in installed]
     return success(data=installed, message=f"{len(installed)} department(s) installed")
 
 

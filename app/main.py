@@ -207,6 +207,7 @@ async def _heartbeat_loop():
                                  "InitiativeRunner")
     departments = _service("department loop", "app.services.departments.loop",
                            "DepartmentLoop")
+    marketing_setup = _service("marketing setup", "app.services.departments.marketing_setup", "MarketingSetup")
     lead_replies = _service("lead replies", "app.services.departments.lead_replies",
                             "LeadReplies")
     promise_reminders = _service("promise reminders",
@@ -293,6 +294,7 @@ async def _heartbeat_loop():
             # comment it has already handled, so a quiet tick reads and stops.
             comm = await _step("community pass", community, "run_for_all_companies") or {}
             await _step("sales events", sales_events, "run_once")
+            await _step("marketing setup", marketing_setup, "run_for_all_companies")
             await _step("sales automation", sales_automation, "run_once")
 
             # Posts the founder approved FOR a time, now that the time has come. Its own

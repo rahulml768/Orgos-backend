@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 from app.api.v1.auth_controller import router as auth_router
 from app.api.v1.company_controller import router as company_router
+from app.api.v1.marketing_foundation_controller import router as marketing_foundation_router
 from app.api.v1.onboarding_controller import router as onboarding_router
 from app.api.v1.integration_controller import router as integration_router
 from app.api.v1.dashboard_controller import router as dashboard_router
@@ -36,6 +37,8 @@ from app.api.v1.google_lead_form_controller import router as google_lead_form_ro
 from app.api.v1.blog_controller import router as blog_router, lp_router as landing_page_router
 
 api_router = APIRouter(prefix="/api/v1")
+
+api_router.include_router(marketing_foundation_router)
 
 api_router.include_router(auth_router)
 api_router.include_router(onboarding_router)

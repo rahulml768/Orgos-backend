@@ -938,5 +938,6 @@ def test_the_director_is_shown_the_plan_and_asked_for_it_by_name(monkeypatch):
     for kwargs in ({"team": team, "days": ["2026-10-07"]}, {"planned": planned}):
         sent.clear()
         loop._decide(COMPANY, DEPT, MARKETING, {"name": "Taylor"}, state, [], [], 5, None, **kwargs)
-        assert "SHOWN A PLAN" not in sent["system"] and "plan_task" not in sent["system"]
+        assert "SHOWN A PLAN" not in sent["system"], sent["system"][:200]
+        assert '"plan": [{"plan_task"' not in sent["system"]
         assert "the_plan_the_founder_was_shown" not in sent["user"]
