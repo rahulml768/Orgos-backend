@@ -474,6 +474,14 @@ class MarketingLoop:
             attempt = MAX_WEEKLY_ATTEMPTS
         before = self._close_last_week(company_id, last_weekly) if weekly and not this_week else []
         planning = weekly and not taken             # the week's mission is taken once
+        from app.services.departments import marketing_performance
+        try:
+            performance = marketing_performance.collect(company_id, company.get('website') or '') if planning else {}
+        except Exception as exc:
+            log.warning('Marketing performance read unavailable: %s', type(exc).__name__)
+            performance = {'observations': [], 'limitations': ['Performance reports unavailable; no measured priority changes.']} if planning else {}
+        if performance:
+            state = {**state, 'weekly_performance': performance}
         raw = self._decide(company, dept, charter, director, state, found, earlier + before,
                            posts_left, answer, team=team if planning else None, days=days,
                            max_items=int(caps["max_work_items_per_week"]),
@@ -491,10 +499,16 @@ class MarketingLoop:
             })
             return "failed"
         plan = validated_plan(raw, found, posts_left)
+        priority_changes = marketing_performance.changes(raw, performance, planned) if planning else []
+        review = {'evidence': performance, 'changes': priority_changes} if planning else carried.get('performance_review') or {}
+        plan['performance_review'] = review
         week = ({"mission": carried["mission"], "work": carried["work"], "held": []}
                 if taken else validated_week(raw, team, days, int(caps["max_work_items_per_week"]),
                                can_publish=bool(state["connected"]), planned=planned)
                 if weekly else {"mission": "", "work": [], "held": []})
+        ranks = {c['plan_task']: c['priority'] for c in priority_changes}
+        if ranks:
+            week['work'] = sorted(week['work'], key=lambda w: ranks.get(w.get('plan_task'), 100))
         # Which week of the founder's plan this was and what became of its tasks - what next
         # Monday counts from. A second look in the same week keeps the first one's.
         took = (founder_plan.progress(planned, week) if planning
@@ -505,6 +519,7 @@ class MarketingLoop:
                  "posts": plan["posts"], "woke_because": why,
                  "director": director.get("name"), "mission": week["mission"],
                  "work": week["work"], "attempt": attempt,
+                 "performance_review": review,
                  **({"plan": took} if took else {})}
         row = store.record({
             "company_id": company_id, "department": dept["name"],
@@ -683,9 +698,18 @@ class MarketingLoop:
         name = director.get("name") or "the director"
         role = (director.get("role") or charter.director_role).replace("_", " ")
         the_plan = founder_plan.context(planned) if team is not None else None
+        from app.services.departments.marketing_foundation import context as foundation_context
+        foundation = foundation_context(company.get('id') or '')
         system = (
             f"You are {name}, {role} at {company.get('name') or 'the company'}.\n\n"
+            f"{foundation}\n\n"
             f"{charter.text()}\n\n"
+            "When weekly_performance has observations, use those measured changes to prioritise this week's "
+            "remaining plan tasks. Return performance_changes with existing plan_task IDs, integer priority "
+            "(1 is highest), rationale and exact evidence_ids from the observations. Do not invent a task ID, "
+            "cancel completed work, change budgets or claim a causal explanation from a correlation. Missing "
+            "reports, zero baselines or mismatched sites provide no growth conclusion. If no valid evidence "
+            "supports a change, return an empty performance_changes list and keep the plan priorities.\n"
             "Nobody asked you to look at this. Below are your department's own numbers "
             "(counted from the rows - they are facts) and what a check of them found. Decide, "
             "for EACH finding, what Marketing does about it:\n"
@@ -751,6 +775,7 @@ class MarketingLoop:
             '"act|wait|ask_alex", "why": "..."}], "posts": [{"channel": "...", "about": '
             '"..."}], '
             + (mission.week_fields(WAITS_ON, planned=bool(the_plan)) if team is not None else "")
+            + '"performance_changes": [{"plan_task":"existing id", "priority":1, "rationale":"", "evidence_ids":[]}], '
             + '"question_for_alex": "", "recheck_in_days": 3}'
         )
         context = {"your_numbers": state, "findings": found,
@@ -895,6 +920,8 @@ class MarketingLoop:
         if plan["read"]:
             lines += ["", f"*{who}'s read:* {plan['read']}"]
         lines += mission.week_lines(week, opened, who, weekly)
+        from app.services.departments.marketing_performance import lines as performance_lines
+        lines += performance_lines(plan.get('performance_review') or {})
         if work:
             if work["approvals"]:
                 lines += ["", "*This week's posts, waiting for your yes* - one approval, "

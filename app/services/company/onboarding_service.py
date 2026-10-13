@@ -356,6 +356,11 @@ class OnboardingService:
                 except Exception as e:
                     log.warning(f"Competitor ask failed for {company_id}: {e}")
 
+            # Research may finish after the department-install hook. Queue the same
+            # durable setup job so the five documents inherit the completed evidence.
+            from app.services.departments.marketing_setup import enqueue
+            enqueue(company_id)
+
         def run() -> None:
             try:
                 research()
@@ -644,6 +649,9 @@ class OnboardingService:
             installed.append(dept)
 
         if installed:
+            if any(d.get('name') == 'Marketing' for d in installed):
+                from app.services.departments.marketing_setup import enqueue
+                enqueue(company_id)
             # Bust Alex's cached company snapshot so newly-installed teams show up
             # immediately (his 120s TTL only self-busts on his own mutations).
             try:

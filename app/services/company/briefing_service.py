@@ -200,6 +200,7 @@ class BriefingService:
             overdue or commitments or pending_approvals or stale or open_tasks > 0
             or meetings or team.get("done") or team.get("asks"),
         )
+        has_content = has_content or bool(team.get('marketing_work_present'))
         return {
             "overdue": overdue,
             "stale": stale,
@@ -247,7 +248,7 @@ class BriefingService:
                 back = step.get("returned") or {}
                 if str(back.get("when") or "").startswith(recent):
                     done.append(f"Mission '{mission.get('name')}': {step.get('owner')} handed back "
-                                f"'{str(step.get('title'))[:70]}' ({back.get('when')})")
+                                f"'{str(step.get('title'))[:70]}' ({back.get('when')}); step status: {step.get('status')}")
         waiting = record.get("waiting_on_founder") or {}
         asks = [f"{q.get('department')} asks: {q.get('asks')} (since {q.get('since')})"
                 for q in waiting.get("department_questions") or []]
@@ -256,7 +257,10 @@ class BriefingService:
         if outreach.get("emailed"):
             from app.services.departments.learning import outreach_lines
             results = outreach_lines(outreach)
+        from app.services.departments.marketing_evidence import summary as marketing_summary, has_work
         return {"done": done[:15], "asks": asks, "outreach": results,
+                "marketing_evidence": marketing_summary(record),
+                "marketing_work_present": has_work(record),
                 "heartbeat": record.get("heartbeat") or {}}
 
     def _todays_meetings(self, company_id: str, company: dict | None) -> list[dict]:
@@ -372,7 +376,9 @@ class BriefingService:
         prior = self._prior_briefing_excerpt(company_id)
         llm_text = (self._llm_briefing(structured, prior=prior)
                     if data["has_content"] else None)
-        return llm_text or self._template_briefing(data)
+        body = llm_text or self._template_briefing(data)
+        evidence = (data.get('team') or {}).get('marketing_evidence')
+        return body + ('\n\n' + evidence if evidence else '')
 
     def _prior_briefing_excerpt(self, company_id: str) -> str:
         """Most recent morning briefing already sent - novelty ground truth."""
@@ -689,7 +695,8 @@ class BriefingService:
             )
 
         if len(lines) == 1:
-            lines.append("Nothing urgent, nothing overdue - a good day to work on the goals rather than the inbox.")
+            lines.append("Marketing work and blockers are listed below." if (data.get('team') or {}).get('marketing_evidence')
+                         else "Nothing urgent, nothing overdue - a good day to work on the goals rather than the inbox.")
         elif data["overdue"]:
             lines.append("I'd clear the overdue items first, then the approvals.")
         elif data["pending_approvals"]:

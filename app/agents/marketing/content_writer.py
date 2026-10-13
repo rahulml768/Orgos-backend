@@ -692,6 +692,10 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
                 + (f"\n\nINSTRUCTIONS FOR THIS ATTEMPT (they win where they conflict with "
                    f"the defaults above):\n{extra}" if extra else "")
                 + f"\n\nWrite the finished article now, about {target} words."}]
+        if not self._task_targets_foreign_site():
+            foundation = self._marketing_foundation_block()
+            if foundation:
+                messages[0]['content'] += '\n\n' + foundation
         out = self._unfence(prose_complete(messages, temperature=self._DRAFT_TEMPERATURE,
                                            max_tokens=16000, thinking=False,
                                            providers=ARTICLE_PROVIDERS))

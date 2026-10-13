@@ -1438,6 +1438,7 @@ class EmployeeAgent:
         field = self.node.get("field") or role
         dept = self._agents.get_department(self.node.get("department_id")) or {}
         dept_name = dept.get("name", "the team")
+        foundation = self._marketing_foundation_block(dept_name)
 
         team_block = ""
         if self._children:
@@ -1491,6 +1492,7 @@ class EmployeeAgent:
             f"{persona}\n\n"
             f"You are {name}, the {role} in the {dept_name} department. Your field: {field}.\n"
             f"{self._company_profile_line()}\n"
+            f"{foundation}\n"
             "Use the company profile above when choosing tool arguments, target segments "
             "and offers. Past examples in memory are not this company's product or ICP. "
             "If company facts are unavailable, read them or report the gap before inventing "
@@ -2956,6 +2958,17 @@ class EmployeeAgent:
         # so matching raw task text is no longer a reason to omit this block.
         rendered = job.render(viewer=self.node.get("name") or "")
         return f"\n\n{rendered}" if rendered else ""
+
+    def _marketing_foundation_block(self, department_name: str = "") -> str:
+        if not department_name:
+            department_id = self.node.get('department_id')
+            if not department_id:
+                return ''
+            department_name = (self._agents.get_department(department_id) or {}).get('name', '')
+        if department_name.lower() != 'marketing':
+            return ''
+        from app.services.departments.marketing_foundation import context
+        return context(self.company_id)
 
     def _refresh_job_context(self, messages: list[dict]) -> None:
         # The shared object changes during tool calls. Replace the previous snapshot

@@ -199,6 +199,8 @@ def build_system_prompt(
     if knowledge:
         profile_lines.append(f"Company notes: {knowledge[:500]}{'…' if len(knowledge) > 500 else ''}")
     profile_str = "\n".join(f"  {line}" for line in profile_lines) if profile_lines else "  (Add more in Settings → company profile)"
+    from app.services.departments.marketing_foundation import context as marketing_foundation_context
+    foundation = marketing_foundation_context(company.get('id') or '') if 'Marketing' in dept_names else ''
 
     # Build per-department employee list
     employees = all_employees or []
@@ -560,6 +562,7 @@ def build_system_prompt(
 Company: {company_name} | Industry: {company.get('industry', 'N/A')} | Now: {current_dt}{_founder_line(company)}
 Profile:
 {profile_str}
+{foundation}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
 Connected tools: {integrations_str}{email_note}{broken_str}
 Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{questions_str}{holds_str}{playbooks_str}{initiatives_str}{suggestions_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}

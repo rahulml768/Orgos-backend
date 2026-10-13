@@ -113,6 +113,7 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
     if inits:
         for s in (db.table("initiative_steps").select("*")
                   .in_("initiative_id", [i["id"] for i in inits])
+                  .eq("company_id", company_id)
                   .order("position").execute().data or []):
             steps_by[s["initiative_id"]].append(s)
 
@@ -126,6 +127,8 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
     returned: dict[str, dict] = {}
     for sig in signals:
         if sig.get("kind") != "INITIATIVE_STEP_RESULT" or sig.get("outcome") in _QUIET:
+            continue
+        if (sig.get('payload') or {}).get('live_test'):
             continue
         for sid in sig.get("subject_ids") or []:
             returned.setdefault(str(sid), sig)
@@ -142,11 +145,13 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
                    "owner": s.get("owner"),
                    "status": s.get("status"), "due": str(s.get("due_date") or "")[:10] or None}
             if s.get("blocked_reason"):
-                row["stuck_because"] = _short(s["blocked_reason"], 260)
+                row["stuck_because"] = str(s["blocked_reason"])
             sig = returned.get(str(s["id"]))
             if sig:
                 result = (sig.get("payload") or {}).get("result") or {}
                 team = result.get("team") or {}
+                from app.services.departments.marketing_evidence import file_links
+                from app.core.config import FRONTEND_URL
                 row["returned"] = {
                     "when": _spoken(sig.get("created_at"), tz, today),
                     "summary": _short(result.get("summary"), 220),
@@ -154,6 +159,8 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
                                                 for f in team.get("files") or []))[:3],
                     "made_by": team.get("makers") or None,
                     "needs_founder": _short(result.get("needs_founder"), 200),
+                    "file_links": file_links(company_id, team.get('files') or [], FRONTEND_URL),
+                    "approval_ids": [a['id'] for a in (sig.get('payload') or {}).get('approvals') or [] if a.get('id')],
                 }
             steps.append(row)
         if wanted and not steps:
@@ -334,10 +341,16 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
         today_lines.append(f"{moment.astimezone(tz).strftime('%H:%M')} {line}")
 
     # ── what is waiting on the founder ──────────────────────────────────────────────
-    approvals = (db.table("approvals").select("type,title,created_at")
+    approvals = (db.table("approvals").select("id,type,title,created_at")
                  .eq("company_id", company_id).eq("status", "pending")
                  .order("created_at").limit(200).execute().data or [])
     by_type = defaultdict(int)
+    pending_by_id = {a['id']: a.get('title') for a in approvals if a.get('id')}
+    for mission in missions:
+        for step in mission['steps']:
+            back = step.get('returned')
+            if back:
+                back['approvals'] = [pending_by_id[i] for i in back.pop('approval_ids', []) if pending_by_id.get(i)]
     for a in approvals:
         by_type[a.get("type") or "other"] += 1
     try:

@@ -367,6 +367,9 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
             profile = self._company_profile_line()
             if profile:
                 ctx_parts.append(profile)
+            foundation = self._marketing_foundation_block()
+            if foundation:
+                ctx_parts.append(foundation)
             # WHO IS ON THE OTHER SIDE OF THE POST. The facts say what we sell and the
             # strategy where we stand; neither said who buys it, why they cannot do this
             # themselves, or what they fear - so copy explained the mechanism and pictures

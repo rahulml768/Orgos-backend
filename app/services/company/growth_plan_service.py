@@ -44,6 +44,9 @@ _CONNECTABLE = {
 #: never arrives is worse.
 _RESEARCH_WAIT_S = 360
 _RESEARCH_POLL_S = 20
+_writer_lock_guard = threading.Lock()
+_writer_locks: dict[str, threading.Lock] = {}
+_thread_locks: dict[str, threading.Lock] = {}
 
 _PENDING_TEXT = (
     "Welcome in. I'm reading your company now - your site, your competitors and the goals "
@@ -64,6 +67,14 @@ def _messages():
 
 
 def open_plan_thread(company_id: str) -> str | None:
+    # Installation API and background setup may open this thread simultaneously.
+    with _writer_lock_guard:
+        lock = _thread_locks.setdefault(company_id, threading.Lock())
+    with lock:
+        return _open_plan_thread_once(company_id)
+
+
+def _open_plan_thread_once(company_id: str) -> str | None:
     """Create (or find) the plan thread and put the 'writing it now' note in it.
 
     Returns the session id so onboarding can send the founder straight to it. Never raises:
@@ -173,6 +184,13 @@ def gather(company_id: str) -> dict:
             for r in mem.get_by_type(company_id, "competitor_intel", limit=4)]
     except Exception:
         out["competitor_research"] = []
+    try:
+        discovered = mem.get_by_type(company_id, 'competitor_discovery', limit=1)
+        raw = (discovered[0].get('content') or '') if discovered else ''
+        start_at = raw.find('[')
+        out['discovered_competitors'] = json.loads(raw[start_at:]) if start_at >= 0 else []
+    except Exception:
+        out['discovered_competitors'] = []
     try:
         team = DepartmentEmployeeRepository().get_all_active_by_company(company_id)
         out["team"] = [
@@ -387,6 +405,17 @@ def render(plan: dict, company_name: str) -> str:
 
 
 def _write_when_ready(company_id: str, session_id: str) -> None:
+    # Signup and Marketing installation can request the same first plan together.
+    with _writer_lock_guard:
+        lock = _writer_locks.setdefault(company_id, threading.Lock())
+    with lock:
+        rows = _messages().get_by_session(session_id)
+        if any((m.get('metadata') or {}).get('growth_plan') for m in rows):
+            return
+        _write_when_ready_once(company_id, session_id)
+
+
+def _write_when_ready_once(company_id: str, session_id: str) -> None:
     waited = 0
     while waited < _RESEARCH_WAIT_S and not _research_ready(company_id):
         time.sleep(_RESEARCH_POLL_S)
