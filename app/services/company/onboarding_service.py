@@ -618,12 +618,71 @@ class OnboardingService:
         ]
         # Name each template specialist's portrait so the install card can preview the
         # team's faces, not initials.
+        from app.services.departments.modules import describe
         for t in templates:
             for e in t.get("department_template_employees", []) or []:
                 e["avatar"] = avatar_slug(e.get("role"), e.get("name"))
+            # A department that comes in parts says what the parts are, so the owner can
+            # pick them (Marketing; the others install whole).
+            parts = describe(t.get("name"), t.get("department_template_employees") or [])
+            if parts:
+                t["modules"] = parts
         return templates
 
-    def install_departments(self, company_id: str, template_ids: list) -> list:
+    def marketing_modules(self, company_id: str) -> dict:
+        """Marketing's modules for this company: which are installed, which can be added."""
+        from app.repositories.agent_repository import AgentRepository
+        from app.services.departments.modules import describe
+        dept = self._marketing_department(company_id)
+        template = next((t for t in self.get_department_templates() if t.get("name") == "Marketing"), None)
+        if not dept or not template:
+            return {"installed": False, "modules": []}
+        roles = {(n.get("role") or "").lower() for n in AgentRepository().get_by_department(dept["id"]) or []}
+        return {"installed": True, "department_id": dept["id"],
+                "modules": describe("Marketing", template.get("department_template_employees") or [], roles)}
+
+    def add_marketing_modules(self, company_id: str, modules: list) -> dict:
+        """Add modules to the Marketing team already installed. Nobody there is touched:
+        only people the team does not have yet are added, then the reporting lines are
+        drawn again (a lead takes its team the moment both are there)."""
+        from app.repositories.agent_repository import AgentRepository
+        from app.services.departments.modules import MODULES, wanted_roles
+        dept = self._marketing_department(company_id)
+        template = next((t for t in self.get_department_templates() if t.get("name") == "Marketing"), None)
+        if not dept or not template:
+            raise BadRequestException("Install Marketing first.")
+        asked = [m for m in modules or [] if m in {x["key"] for x in MODULES["Marketing"]}]
+        if not asked:
+            raise BadRequestException("Pick at least one module to add.")
+        roles = wanted_roles("Marketing", asked) or set()
+        have = {(n.get("role") or "").lower() for n in AgentRepository().get_by_department(dept["id"]) or []}
+        added = []
+        for emp in template.get("department_template_employees") or []:
+            if emp["role"] in roles and emp["role"].lower() not in have:
+                self._dept_employee_repo.create({
+                    "department_id": dept["id"], "name": emp["name"], "role": emp["role"],
+                    "system_prompt": emp["system_prompt"], "is_active": True})
+                added.append(emp["role"])
+        if added:
+            from app.services.marketing_graph import wire_marketing_hierarchy
+            wire_marketing_hierarchy(dept["id"])
+            try:
+                from app.agents.ceo.agent import _invalidate_snapshot
+                _invalidate_snapshot(company_id)
+            except Exception:
+                pass
+        log.info(f"Marketing modules {asked} added for {company_id}: {len(added)} people")
+        return {**self.marketing_modules(company_id), "added": added}
+
+    def _marketing_department(self, company_id: str) -> dict | None:
+        return next((d for d in (self._dept_repo.get_by_company(company_id) or [])
+                     if (d.get("name") or "").strip().lower() == "marketing"
+                     and not d.get("is_temporary")), None)
+
+    def install_departments(self, company_id: str, template_ids: list,
+                            modules: list | None = None) -> list:
+        """`modules` picks the parts of a department that comes in parts (Marketing) and is
+        None when no choice was made, which installs everything as it always did."""
         installed = []
 
         for template_id in template_ids:
@@ -665,7 +724,8 @@ class OnboardingService:
                 "status": "active",
             })
 
-            for emp in template.get("department_template_employees", []):
+            from app.services.departments.modules import keep
+            for emp in keep(template["name"], template.get("department_template_employees", []), modules):
                 self._dept_employee_repo.create({
                     "department_id": dept["id"],
                     "name": emp["name"],

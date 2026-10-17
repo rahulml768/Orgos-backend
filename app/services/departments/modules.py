@@ -1,0 +1,101 @@
+"""Marketing in modules: install the parts a company needs, add the rest when it wants them.
+
+Marketing is twenty-seven people, and a new company that has never posted anywhere does not
+need a Reddit specialist. The department is installed as a core team plus the modules the
+owner picks, and the rest can be added later without touching what is there.
+
+The map is code, not data: a role belongs to a module, and the module is what an owner is
+asked about. A role this map does not know belongs to core, so a person added to the catalog
+later is installed rather than silently left out. The leads need nothing special: the graph
+wires a team under its lead when the lead is there and under the director when it is not
+(services/marketing_graph.py), and the director plans whoever is installed.
+"""
+
+from __future__ import annotations
+
+#: department name -> its modules. Only Marketing is split today; any other department
+#: installs whole.
+MODULES: dict[str, list[dict]] = {
+    "Marketing": [
+        {"key": "core", "label": "Core", "always": True,
+         "about": "The director, brand strategy, research and analytics - what every team starts from.",
+         "roles": ["marketing_director", "brand_strategist", "research_analyst", "marketing_analyst"]},
+        {"key": "content", "label": "Content",
+         "about": "Articles, blog posts, ad and email copy, design, slide decks and the brand voice.",
+         "roles": ["content_lead", "content_writer", "longform_writer", "copywriter",
+                   "creative_designer", "presentation_specialist", "brand_voice_specialist"]},
+        {"key": "seo", "label": "SEO",
+         "about": "Technical SEO, keyword research and the briefs articles are written from.",
+         "roles": ["seo_lead", "seo_specialist", "technical_seo_specialist",
+                   "keyword_seo_specialist"]},
+        {"key": "social", "label": "Social media",
+         "about": "LinkedIn, X, Instagram and Reddit - posts, replies and the calendar.",
+         "roles": ["social_lead", "social_media_manager", "linkedin_specialist",
+                   "twitter_specialist", "instagram_specialist", "reddit_specialist"]},
+        {"key": "paid", "label": "Paid and campaigns",
+         "about": "Meta and Google ads, landing pages, email programmes and key accounts.",
+         "roles": ["campaign_manager", "meta_ads_manager", "google_ads_manager",
+                   "demand_gen_specialist", "email_marketing_manager", "account_manager"]},
+    ],
+}
+
+
+def modules_of(department: str) -> list[dict] | None:
+    return MODULES.get(department)
+
+
+def module_of(department: str, role: str) -> str:
+    """The module a role belongs to; core for a role the map does not know."""
+    for module in MODULES.get(department) or []:
+        if role in module["roles"]:
+            return module["key"]
+    return "core"
+
+
+def chosen(department: str, selected: list[str] | None) -> list[str] | None:
+    """The module keys to install: core always, plus those asked for that exist.
+
+    None means "no choice was made" and installs everything (an older client, or a path that
+    does not ask), so nothing that worked before stops working.
+    """
+    mods = MODULES.get(department)
+    if mods is None or selected is None:
+        return None
+    known = {m["key"] for m in mods}
+    return [m["key"] for m in mods if m.get("always") or (m["key"] in selected and m["key"] in known)]
+
+
+def wanted_roles(department: str, selected: list[str] | None) -> set[str] | None:
+    """The roles to install for a choice of modules, or None for everyone."""
+    keys = chosen(department, selected)
+    if keys is None:
+        return None
+    return {r for m in MODULES[department] if m["key"] in keys for r in m["roles"]}
+
+
+def keep(department: str, employees: list[dict], selected: list[str] | None) -> list[dict]:
+    """The template employees a choice of modules installs (all of them if none was made)."""
+    roles = wanted_roles(department, selected)
+    if roles is None:
+        return list(employees)
+    known = {r for m in MODULES[department] for r in m["roles"]}
+    return [e for e in employees if e.get("role") in roles or e.get("role") not in known]
+
+
+def describe(department: str, template_employees: list[dict],
+             installed_roles: set[str] | None = None) -> list[dict] | None:
+    """The modules as an owner is shown them: who is in each, and whether it is installed."""
+    mods = MODULES.get(department)
+    if mods is None:
+        return None
+    by_role = {e.get("role"): e for e in template_employees or []}
+    out = []
+    for m in mods:
+        people = [{"name": by_role[r].get("name"), "role": r, "avatar": by_role[r].get("avatar")}
+                  for r in m["roles"] if r in by_role]
+        entry = {"key": m["key"], "label": m["label"], "about": m["about"],
+                 "always": bool(m.get("always")), "people": people}
+        if installed_roles is not None:
+            entry["installed"] = bool(m.get("always")) or any(r in installed_roles for r in m["roles"])
+        out.append(entry)
+    return out

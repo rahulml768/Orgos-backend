@@ -123,6 +123,13 @@ class CompanyGuardrailsRequest(BaseModel):
 
 class InstallDepartmentsRequest(BaseModel):
     template_ids: List[str]
+    #: Which parts of a department that comes in parts to install (Marketing's modules);
+    #: left out, everything is installed.
+    modules: Optional[List[str]] = None
+
+
+class AddModulesRequest(BaseModel):
+    modules: List[str]
 
 
 class GapAnswer(BaseModel):

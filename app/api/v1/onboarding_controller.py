@@ -2,7 +2,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Upload
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from app.schemas.company_schema import (
-    AnswerGapsRequest, BrandReviewRequest, CreateCompanyRequest, InstallDepartmentsRequest,
+    AddModulesRequest, AnswerGapsRequest, BrandReviewRequest, CreateCompanyRequest,
+    InstallDepartmentsRequest,
 )
 from app.core.container import container
 from app.core.dependencies import (
@@ -64,6 +65,7 @@ def install_departments(body: InstallDepartmentsRequest, auth: dict = Depends(ge
     installed = container.onboarding.install_departments(
         company_id=company_id,
         template_ids=body.template_ids,
+        modules=body.modules,
     )
     if any(dept.get('name') == 'Marketing' for dept in installed):
         # Keep the array response used by onboarding; attach navigation metadata
@@ -74,6 +76,21 @@ def install_departments(body: InstallDepartmentsRequest, auth: dict = Depends(ge
             installed = [dict(dept, setup_session_id=session_id) if dept.get('name') == 'Marketing'
                          else dept for dept in installed]
     return success(data=installed, message=f"{len(installed)} department(s) installed")
+
+
+@router.get("/departments/marketing/modules")
+def marketing_modules(auth: dict = Depends(get_current_user_with_session)):
+    """Marketing's modules for this company: which are installed and which can still be added."""
+    return success(data=container.onboarding.marketing_modules(auth["session"]["active_company_id"]))
+
+
+@router.post("/departments/marketing/modules")
+def add_marketing_modules(body: AddModulesRequest, auth: dict = Depends(get_current_user_with_session),
+                          _rbac: dict = Depends(require_full_access_ctx)):
+    """Add modules to the Marketing team that is already installed. Nobody there is touched."""
+    data = container.onboarding.add_marketing_modules(
+        auth["session"]["active_company_id"], body.modules)
+    return success(data=data, message=f"{len(data.get('added') or [])} people added")
 
 
 @router.get("/learned")
