@@ -1,4 +1,9 @@
 """Tenant-scoped documents with compare-and-swap edits; no silent write failures."""
+# Required, not style: this class defines a method called `list`, so on Python before 3.14 a
+# later annotation `list[dict]` reads that METHOD, raises at import, and the whole server
+# fails to start (it did, on Render). Lazy annotations make every version agree.
+from __future__ import annotations
+
 from datetime import datetime, timezone
 from app.db.base_repository import BaseRepository
 from app.core.exceptions import AppException
