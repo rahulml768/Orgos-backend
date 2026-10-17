@@ -349,6 +349,18 @@ class DelegationMixin:
                 {"type": "needs_clarification", "question": q, "role": role},
             )
 
+        # One person was picked for what is a team's job: give it to the team's lead, who
+        # splits it (see agents/marketing/leads.py). After the checks above, which are about
+        # the role as it was asked for.
+        if not _spec_ephemeral:
+            from app.agents.marketing.leads import lead_for
+            lead = lead_for(specialist, emps, task)
+            if lead:
+                log.info(f"Alex→specialist: {specialist.get('name')} ({role}) → team lead "
+                         f"{lead.get('name')}")
+                specialist = lead
+                role = str(lead.get("role") or "").lower()
+
         log.info(f"Alex→specialist: {specialist.get('name')} ({role}): {task[:80]}")
         alex_id = "alex-live"
         node_id = str(uuid.uuid4())

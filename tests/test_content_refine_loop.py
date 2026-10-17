@@ -166,3 +166,46 @@ def test_every_content_agent_has_the_loop():
     """Fifteen agents inherit this base; a loop on one of them would improve a fraction."""
     assert callable(getattr(ContentBaseAgent, "refine", None))
     assert ContentBaseAgent.REFINE_ROUNDS >= 1
+
+
+# ── Claims the sources do not contain come OUT - and that needs no evidence ──
+
+class _Inventing(_Agent):
+    """Critic says the post states unsupported facts; there is nothing to search for."""
+
+    def __init__(self, cleaned, **kw):
+        super().__init__([4.0, 7.0], evidence="", **kw)
+        self._cleaned = cleaned
+        self.removed: list[list[str]] = []
+
+    def critique(self, copy, *, sources="", channel=""):
+        self.critiqued.append(copy)
+        bad = "never takes a vacation" in copy
+        return {"score": 4.0 if bad else 7.0, "scorable": True, "publishable": not bad,
+                "findings": ["states as fact what our sources do not contain"] if bad else [],
+                "fix": "Remove every invented claim" if bad else "",
+                "removes": ["never takes a vacation"] if bad else []}
+
+    def _rewrite_without(self, copy, spans, *, sources, channel):
+        self.removed.append(list(spans))
+        return self._cleaned
+
+
+INVENTED = "Meet a team that never takes a vacation and scales instantly. We staff your company."
+
+
+def test_an_invented_claim_is_taken_out_even_when_there_is_nothing_to_search_for():
+    """The case that shipped: the post was made up from nothing, so the search for evidence
+    came back empty, the loop stopped, and the draft the critic had called unpublishable went
+    on to the founder unchanged."""
+    agent = _Inventing("We staff your company with AI specialists you direct through Alex.")
+    out = agent.refine(INVENTED, sources="Zavorik staffs a company with AI specialists.")
+    assert agent.searched == []                      # nothing was looked up: nothing was needed
+    assert agent.removed == [["never takes a vacation"]]
+    assert out["copy"].startswith("We staff your company") and out["improved"] is True
+
+
+def test_a_rewrite_that_kept_the_claim_is_not_shipped():
+    agent = _Inventing("")                           # _rewrite_without refuses a copy that kept it
+    out = agent.refine(INVENTED, sources="x")
+    assert out["copy"] == INVENTED and out["improved"] is False

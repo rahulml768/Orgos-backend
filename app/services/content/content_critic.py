@@ -119,16 +119,21 @@ _BASE_SCORE = 1.0
 class Critique:
     """A score with its reasons, the spans they came from, and the per-dimension credit."""
 
-    __slots__ = ("score", "scorable", "signals", "findings", "fix", "dimensions")
+    __slots__ = ("score", "scorable", "signals", "findings", "fix", "dimensions", "removes")
 
     def __init__(self, score: float, *, scorable: bool = True,
                  signals: dict | None = None, findings: list[str] | None = None,
-                 fix: str = "", dimensions: dict | None = None) -> None:
+                 fix: str = "", dimensions: dict | None = None,
+                 removes: list[str] | None = None) -> None:
         self.score = round(float(score), 1)
         self.scorable = scorable
         self.signals = signals or {}
         self.findings = findings or []
         self.fix = fix
+        #: The spans of the copy that state as fact what our sources do not contain - each
+        #: one checked to be in the text. The only fix for these is taking them out, which
+        #: needs no new information, so the rewrite loop must not wait for any.
+        self.removes = removes or []
         #: {dimension: (awarded, max)}. Without this an overlap between populations tells you
         #: only THAT the critic cannot separate them, never WHICH signal is weak - and the
         #: temptation is then to move the floor instead of fixing the signal.
@@ -143,7 +148,7 @@ class Critique:
                 "publishable": self.publishable, "signals": self.signals,
                 "dimensions": {k: {"got": g, "max": m}
                                for k, (g, m) in self.dimensions.items()},
-                "findings": self.findings, "fix": self.fix}
+                "findings": self.findings, "fix": self.fix, "removes": self.removes}
 
     def __repr__(self) -> str:
         return (f"<Critique {self.score}/10 "
@@ -465,7 +470,7 @@ class ContentCritic:
                    + "). Keep the point, told as the reader's own situation or from what "
                    "the sources actually say.")
         return Critique(min(score, 10.0), signals=signals, findings=findings,
-                        dimensions=dims, fix=fix)
+                        dimensions=dims, fix=fix, removes=invented)
 
 
 def _loads(raw: str) -> dict | None:

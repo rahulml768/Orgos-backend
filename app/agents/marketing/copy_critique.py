@@ -168,13 +168,24 @@ class CopyCritiqueMixin:
                 trail.append({"round": n, "stopped": "critic named no specific gap"})
                 break
 
-            evidence = self._evidence_for(gap, topic=topic)
-            if not evidence:
-                trail.append({"round": n, "stopped": "no evidence found for the gap",
-                              "gap": gap})
-                break
-
-            rewritten = self._rewrite_with(best, gap=gap, evidence=evidence, channel=channel)
+            removes = [str(r) for r in (verdict.get("removes") or []) if str(r).strip()]
+            if removes:
+                # Claims the sources do not contain come OUT, and taking a claim out needs
+                # no new information. This used to go looking for evidence first and stop
+                # when there was none - which is exactly the case where the post was
+                # invented from nothing - so the draft the critic had just called
+                # unpublishable went on to the founder unchanged.
+                evidence = sources
+                rewritten = self._rewrite_without(best, removes, sources=sources,
+                                                  channel=channel)
+            else:
+                evidence = self._evidence_for(gap, topic=topic)
+                if not evidence:
+                    trail.append({"round": n, "stopped": "no evidence found for the gap",
+                                  "gap": gap})
+                    break
+                rewritten = self._rewrite_with(best, gap=gap, evidence=evidence,
+                                               channel=channel)
             if not rewritten:
                 trail.append({"round": n, "stopped": "rewrite returned nothing"})
                 break
@@ -258,6 +269,44 @@ class CopyCritiqueMixin:
             except Exception as e:
                 log.debug(f"refine search skipped: {e}")
         return "\n".join(parts).strip()
+
+    def _rewrite_without(self, copy: str, spans: list[str], *, sources: str,
+                         channel: str) -> str:
+        """Take out what the sources do not support, and say nothing in its place.
+
+        Returns "" unless every span is really gone - a rewrite that kept the claim, or
+        reworded it into the same claim, has fixed nothing, and the loop treats "" as
+        'nothing to ship'.
+        """
+        try:
+            data = self._llm_json_ctx(
+                "This post states as fact things our sources do not contain. Rewrite it "
+                "WITHOUT them.\n\n"
+                "TAKE OUT (and do not say the same thing in other words):\n"
+                + "\n".join(f'- "{s}"' for s in spans[:6]) + "\n\n"
+                f"WHAT OUR SOURCES SAY (the only facts you may use):\n"
+                f"{(sources or '')[:3000]}\n\n"
+                f"THE POST:\n{copy[:4000]}\n\n"
+                "RULES:\n"
+                "- Keep the post's point and everything the sources support, in its own "
+                "voice.\n"
+                "- Close the gap by saying what the sources do say, plainly, or by being "
+                "shorter. Do not put another claim where the removed one was.\n"
+                "- A closing ask must be something the reader can do from the post itself - "
+                "a link that is in the sources, or a question they can answer here. If there "
+                "is none, end without an ask.\n"
+                f"- Same channel ({channel or 'social'}); not longer than the original.\n"
+                'Return JSON: {"copy": str}',
+                max_tokens=1200, recall_query="what the company does",
+                critique_copy=False)
+            out = str((data or {}).get("copy") or "").strip()
+        except Exception as e:
+            log.warning(f"refine removal failed: {e}")
+            return ""
+        low = " ".join(out.lower().split())
+        if any(" ".join(s.lower().split())[:60] in low for s in spans):
+            return ""
+        return out
 
     def _rewrite_with(self, copy: str, *, gap: str, evidence: str, channel: str) -> str:
         """Rewrite to ADD the missing information - explicitly not to polish.

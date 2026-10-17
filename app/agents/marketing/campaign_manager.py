@@ -57,6 +57,20 @@ class CampaignManager(EmployeeAgent):
 
     # ── Role framing ──────────────────────────────────────────────────────────
 
+    def _delegated_task_suffix(self) -> str:
+        # Only when she is running a part of the week's plan as the paid and campaign lead
+        # (set by the step runner). Asked by the director in chat she plans, budgets and
+        # launches through her own tools as before.
+        if getattr(self, "_leading", False) and self._children:
+            return (
+                "\n\nThis is your team's part of a plan. Give each part of it to whoever "
+                "owns it with delegate_to - a landing page to Sage, an email to Elliot, ad "
+                "structure to Kai or Logan - one delegation per part: a task with two parts "
+                "is two delegations. Hand back what they made in full. Nothing is launched "
+                "and no budget is set from here; you prepare, and a launch goes to the "
+                "founder for approval.")
+        return super()._delegated_task_suffix()
+
     def _role_brief(self) -> str:
         return (
             "AS CAMPAIGN MANAGER you OWN execution AND GROWTH - you turn a goal into a running, "

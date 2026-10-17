@@ -88,6 +88,16 @@ something only the founder knows. Say exactly what is missing in "summary".
 DELIVERED = ("the_work", "part", "only_a_claim", "stopped_short", "could_not")
 
 
+def owner_depth(role: str) -> int:
+    """How deep in the delegation tree a mission part's owner runs.
+
+    A leaf, so one task cannot grow into a department-wide plan - except a team lead, who
+    runs one level above the leaves so it can delegate to its own people and no further."""
+    from app.agents.base import MAX_DELEGATION_DEPTH
+    from app.services.departments.mission import LEAD_ROLES
+    return MAX_DELEGATION_DEPTH - 1 if role in LEAD_ROLES else MAX_DELEGATION_DEPTH
+
+
 def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
     """Can the founder open the work this step asked for? {"delivered", "missing"}.
 
@@ -700,6 +710,7 @@ class InitiativeRunner:
         from app.repositories.initiative_repository import InitiativeRepository
         from app.services.company.guardrail_service import GuardrailService
         from app.services.company.promise_work import team_work
+        from app.services.departments.mission import LEAD_ROLES
 
         company_id = company["id"]
         if not GuardrailService().get_guardrails(company_id).get("monitoring_enabled", True):
@@ -725,9 +736,12 @@ class InitiativeRunner:
 
         # Maximum depth makes this a leaf, even if the stored graph has children.
         # The specialist cannot turn this one task into a new department-wide plan.
+        # A team lead is the one exception, one level short of it: its whole job is to hand
+        # the piece on to the people it leads, who are the leaves.
         specialist = agent_for(company_id, {**members[0], "role": normalized_role},
-                               depth=MAX_DELEGATION_DEPTH)
+                               depth=owner_depth(normalized_role))
         specialist._restricted = True
+        specialist._leading = normalized_role in LEAD_ROLES
         specialist._drafts_allowed = True
         specialist._hold_sends = True
         context = {
@@ -753,9 +767,16 @@ class InitiativeRunner:
         output = str(result.get("output") or "").strip()
         connections = _harvest_connect_suggestions(result)
         outcome = _delegation_outcome(result, connections, files, _harvest_assets(result))
+        # A team lead's own answer is a summary of what its people made, and often a short
+        # one: measured on the SEO lead, which handed back one line about an audit and said
+        # nothing of the keyword brief its other specialist had written. What its
+        # specialists wrote is passed on beside it, so the founder reads their work and not
+        # the lead's account of it. (Everyone else is a leaf and has none.)
+        delegations = result.get("delegations") if normalized_role in LEAD_ROLES else []
         team = team_work([{"type": "department_delegated", "department": department["name"],
                           "agent": members[0].get("name"), "role": normalized_role,
-                          "deliverable": output, "files": files, "delegations": []}])
+                          "deliverable": output, "files": files,
+                          "delegations": delegations or []}])
         if files:
             try:
                 from app.core.container import container

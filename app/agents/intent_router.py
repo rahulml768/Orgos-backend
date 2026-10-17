@@ -486,6 +486,13 @@ ROLE_CATALOG: dict[str, str] = {
     "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
     "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence",
     "social_media_manager": "organic social END TO END - WRITING the post itself (first draft included, from the brand profile and what is on file), GETTING ITS IMAGE (she asks the designer directly, so a post that wants a picture is still one job and never a reason to hand the request to the department), platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); evergreen recycle of copy already on file; and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
+    "seo_lead": "the SEO team as a whole - a technical check of a site AND keyword research / a keyword brief / which article to write next for organic search, rankings and links. Splits the work between technical SEO and keyword SEO and hands back each one's findings",
+    "social_lead": "organic social across more than one channel - posts for LinkedIn, X, Instagram or Reddit, a social calendar, replies. Splits the work by channel and hands back each channel's draft",
+    "content_lead": "the content team as a whole - an article or blog post together with ad or email copy, or a piece that needs writing AND a picture. Splits the work between the writers, the designer and the deck-maker",
+    "linkedin_specialist": "organic LinkedIn only - the company's LinkedIn posts, replies and calendar",
+    "twitter_specialist": "organic X (Twitter) only - posts, threads and replies on X",
+    "instagram_specialist": "organic Instagram only - captions, carousels and the Instagram calendar",
+    "reddit_specialist": "Reddit - finding threads where the company can honestly help, and drafting the reply for the founder to post",
     "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, bids, the keywords "
                           "the company BUYS, ad copy, spend and results. Money leaving on search is "
                           "always this: cost, wasted spend, CPA, ROAS, what a click cost, why "

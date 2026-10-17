@@ -3108,6 +3108,17 @@ class EmployeeAgent:
         owner = self._owner_on_second_look(child, subtask)
         if owner:
             child, target = owner, owner.get("role") or target
+        # A team's general member was picked for what is the team's job: hand it to the
+        # team's lead (agents/marketing/leads.py) - from the director's level only, and never
+        # for one of my own reports (a lead delegating inside its own team).
+        if self.depth <= 1 and child.get("parent_id") != self.node.get("id"):
+            from app.agents.marketing.leads import lead_for
+            lead = lead_for(child, self._agents.get_by_department(self.node.get("department_id")),
+                            subtask)
+            if lead:
+                log.info(f"[{self.node.get('role')}] {child.get('role')} → team lead "
+                         f"{lead.get('role')}")
+                child, target = lead, lead.get("role") or target
 
         # The same-turn merge above only covers delegate_to calls issued together. A
         # director that delegates, sees the result, then re-plans (e.g. decompose_task

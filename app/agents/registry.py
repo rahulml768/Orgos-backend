@@ -22,6 +22,17 @@ from app.agents.marketing.brand_strategist import BrandStrategist
 from app.agents.marketing.email_marketing_manager import EmailMarketingManager
 from app.agents.marketing.account_manager import AccountManager
 from app.agents.marketing.social_media_manager import SocialMediaManager
+from app.agents.marketing.social.instagram import InstagramSpecialist
+from app.agents.marketing.social.linkedin import LinkedInSpecialist
+from app.agents.marketing.social.twitter import TwitterSpecialist
+from app.agents.marketing.social.reddit import RedditSpecialist
+from app.agents.marketing.social.lead import SocialLead
+from app.agents.marketing.seo.lead import SeoLead
+from app.agents.marketing.content.lead import ContentLead
+from app.agents.marketing.content.longform import LongformWriter
+from app.agents.marketing.content.copywriter import Copywriter
+from app.agents.marketing.seo.technical import TechnicalSeoSpecialist
+from app.agents.marketing.seo.keyword import KeywordSeoSpecialist
 from app.agents.marketing.creative_designer import CreativeDesigner
 from app.agents.marketing.presentation_specialist import PresentationSpecialist
 from app.agents.sales.director import SalesDirector
@@ -63,6 +74,17 @@ _REGISTRY: dict[str, type[EmployeeAgent]] = {
     "email_marketing_manager": EmailMarketingManager,
     "account_manager": AccountManager,
     "social_media_manager": SocialMediaManager,
+    "social_lead": SocialLead,
+    "seo_lead": SeoLead,
+    "content_lead": ContentLead,
+    "longform_writer": LongformWriter,
+    "copywriter": Copywriter,
+    "technical_seo_specialist": TechnicalSeoSpecialist,
+    "keyword_seo_specialist": KeywordSeoSpecialist,
+    "linkedin_specialist": LinkedInSpecialist,
+    "twitter_specialist": TwitterSpecialist,
+    "instagram_specialist": InstagramSpecialist,
+    "reddit_specialist": RedditSpecialist,
     "creative_designer": CreativeDesigner,
     "presentation_specialist": PresentationSpecialist,
     "sales_director": SalesDirector,

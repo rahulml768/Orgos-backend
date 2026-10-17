@@ -522,6 +522,17 @@ class MarketingDirector(EmployeeAgent):
                                  "manages the posting queue and calendar, listens (mentions, "
                                  "comments, complaints) and decides hashtags, cadence, trends and "
                                  "influencers from the accounts and posting history."),
+        "content_lead": "Leads the content team (writers, brand voice, designer, decks) and splits content work across them.",
+        "longform_writer": "Owns articles, blog posts and series, case studies and publishing them.",
+        "copywriter": "Owns copy written to make someone act: ads and email sequences.",
+        "seo_lead": "Leads the SEO team (technical SEO, keyword and content SEO, Reese) and splits organic-search work across them.",
+        "technical_seo_specialist": "Owns whether the site can be crawled, read and trusted: audits, indexing, structure, structured data.",
+        "keyword_seo_specialist": "Owns what people search for and what the site says about it: keywords, SERPs, content gaps, briefs for Blake.",
+        "social_lead": "Leads the social team (LinkedIn, X, Instagram, Reddit, Quinn) and splits social work across them.",
+        "linkedin_specialist": "Owns the company's organic LinkedIn: posts, replies, calendar.",
+        "twitter_specialist": "Owns the company's organic X: posts, threads, replies.",
+        "instagram_specialist": "Owns the company's organic Instagram: captions, carousels, calendar.",
+        "reddit_specialist": "Owns Reddit: finds threads the company can honestly help in and drafts replies for the founder to post.",
         "brand_strategist": "Defines company positioning, category, and messaging pillars - the strategic foundation other writers build on.",
         "brand_voice_specialist": "Owns tone/voice consistency - the style guide, and reviewing copy against it.",
         "campaign_manager": "Plans and coordinates a full campaign's budget/channels - the orchestrator across ad channels, not a single asset.",

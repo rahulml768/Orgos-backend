@@ -69,6 +69,23 @@ def _remit(prompt: str, role: str) -> str:
     return out[:240] or role.replace("_", " ")
 
 
+#: Roles that lead a team of their own. The director plans the lead's work as one piece and
+#: the lead splits it, so the people under a lead are not on the director's list: asked to
+#: plan a department of twenty a person at a time she plans worse, and two channels' worth of
+#: the same work were handed out as two separate jobs.
+LEAD_ROLES = frozenset({"social_lead", "seo_lead", "content_lead", "campaign_manager"})
+
+
+def _team_remit(lead: dict, reports: list[dict]) -> str:
+    """What a lead owns, said as the people under them - so it follows who is installed."""
+    people = ", ".join(
+        f"{r.get('name') or str(r.get('role') or '').replace('_', ' ')} "
+        f"({str(r.get('field') or str(r.get('role') or '').replace('_', ' ')).split(' - ')[-1]})"
+        for r in reports)
+    return (f"{_remit(lead.get('system_prompt'), str(lead.get('role') or ''))} Leads {people}. "
+            "Give the lead this team's work as ONE item and it splits it across them.")[:420]
+
+
 def team_of(nodes: list[dict], director_role: str, company_id: str | None = None) -> list[dict]:
     """Who is on the team and what each of them owns - from what is installed.
 
@@ -81,13 +98,22 @@ def team_of(nodes: list[dict], director_role: str, company_id: str | None = None
     accounts with no address publish a way in. 3 runs of 3 each way.
     (`company_id` is accepted and unused, so callers need not change.)
     """
+    nodes = list(nodes or [])
+    leads = {n["id"]: n for n in nodes
+             if n.get("id") and str(n.get("role") or "").lower() in LEAD_ROLES}
     out = []
-    for n in nodes or []:
+    for n in nodes:
         role = str(n.get("role") or "").lower()
         if not role or role == director_role or "director" in role:
             continue
+        if n.get("parent_id") in leads:
+            continue                      # their lead is given the work, and splits it
+        owns = _remit(n.get("system_prompt"), role)
+        reports = [r for r in nodes if n.get("id") and r.get("parent_id") == n["id"]]
+        if role in LEAD_ROLES and reports:
+            owns = _team_remit(n, reports)
         out.append({"name": n.get("name") or role.replace("_", " ").title(), "role": role,
-                    "owns": _remit(n.get("system_prompt"), role)})
+                    "owns": owns})
     return out
 
 
