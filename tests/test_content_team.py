@@ -145,3 +145,28 @@ def test_each_new_person_reads_as_one_clear_remit(name, role):
     owns = team_of([{"name": name, "role": role, "system_prompt": prompt.replace("''", "'")}],
                    "marketing_director")[0]["owns"]
     assert owns.startswith("You ") and "I am an AI" not in owns
+
+
+def test_a_person_under_a_lead_resolves_to_the_lead_so_the_founders_plan_still_starts():
+    """The plan the founder was shown names Blake and Jordan. Under Cora they are not on the
+    director's list, and their tasks were reported as "nobody on the team was named for it"."""
+    from app.services.departments.mission import member_named
+    nodes = [
+        {"id": "d", "name": "Taylor", "role": "marketing_director"},
+        {"id": "cl", "name": "Cora", "role": "content_lead", "parent_id": "d",
+         "system_prompt": "You are Cora, the Content Lead. You lead the content team."},
+        {"id": "b", "name": "Blake", "role": "content_writer", "parent_id": "cl", "field": "Content"},
+        {"id": "j", "name": "Jordan", "role": "creative_designer", "parent_id": "cl", "field": "Design"},
+        {"id": "m", "name": "Morgan", "role": "presentation_specialist", "parent_id": "cl", "field": "Decks"},
+        {"id": "r", "name": "Morgan", "role": "research_analyst", "parent_id": "d",
+         "system_prompt": "You are Morgan. You research."}]
+    team = team_of(nodes, "marketing_director")
+    cora = next(t for t in team if t["role"] == "content_lead")
+    assert {c["name"] for c in cora["covers"]} == {"Blake", "Jordan", "Morgan"}
+    assert all("covers" not in t for t in team if t["role"] != "content_lead")   # only leads carry it
+    assert member_named("Blake (Content & copywriting)", team) is cora
+    assert member_named("Jordan, creative_designer", team) is cora
+    assert member_named("Morgan (presentation specialist)", team) is cora
+    # a person on the list is still found directly - two Morgans are not one person
+    assert member_named("Morgan (research_analyst)", team)["role"] == "research_analyst"
+    assert member_named("Nobody Here", team) is None

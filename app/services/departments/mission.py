@@ -110,10 +110,16 @@ def team_of(nodes: list[dict], director_role: str, company_id: str | None = None
             continue                      # their lead is given the work, and splits it
         owns = _remit(n.get("system_prompt"), role)
         reports = [r for r in nodes if n.get("id") and r.get("parent_id") == n["id"]]
+        entry = {"name": n.get("name") or role.replace("_", " ").title(), "role": role,
+                 "owns": owns}
         if role in LEAD_ROLES and reports:
-            owns = _team_remit(n, reports)
-        out.append({"name": n.get("name") or role.replace("_", " ").title(), "role": role,
-                    "owns": owns})
+            entry["owns"] = _team_remit(n, reports)
+            # Who the lead covers, by name and role: the founder's plan and last week's
+            # work name people, and a person under a lead is not on this list.
+            entry["covers"] = [
+                {"name": r.get("name") or str(r.get("role") or "").replace("_", " ").title(),
+                 "role": str(r.get("role") or "").lower()} for r in reports]
+        out.append(entry)
     return out
 
 
@@ -129,12 +135,16 @@ def member_named(who: str, team: list[dict]) -> dict | None:
     if not text:
         return None
     words = f" {text} "
-    by_role = [t for t in team if f" {t['role'].replace('_', ' ')} " in words]
+    # Everyone who can be named, and who the work goes to if they are: a person on the list
+    # is their own target; a person a lead covers (the founder's plan names "Blake" and
+    # "Jordan", who are no longer on this list) goes to the lead, who gives it to them.
+    people = [(t, t) for t in team] + [(c, lead) for lead in team for c in lead.get("covers") or []]
+    by_role = [e for e in people if f" {e[0]['role'].replace('_', ' ')} " in words]
     if len(by_role) == 1:
-        return by_role[0]
-    by_name = [t for t in team if f" {str(t['name']).lower()} " in words]
-    pool = [t for t in by_role if t in by_name] or (by_name if not by_role else [])
-    return pool[0] if len(pool) == 1 else None
+        return by_role[0][1]
+    by_name = [e for e in people if f" {str(e[0]['name']).lower()} " in words]
+    pool = [e for e in by_role if e in by_name] or (by_name if not by_role else [])
+    return pool[0][1] if len(pool) == 1 else None
 
 
 def week_days(today, through_sunday: bool = True) -> list[str]:
