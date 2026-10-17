@@ -52,15 +52,23 @@ def module_of(department: str, role: str) -> str:
     return "core"
 
 
+#: What a department that comes in parts installs when nobody chose: core and content. A path
+#: that does not ask (an older client) used to install everyone - twenty-seven people for a
+#: company that has never posted anywhere - and the rest is one click away on the Departments page.
+DEFAULT = ["content"]
+
+
 def chosen(department: str, selected: list[str] | None) -> list[str] | None:
     """The module keys to install: core always, plus those asked for that exist.
 
-    None means "no choice was made" and installs everything (an older client, or a path that
-    does not ask), so nothing that worked before stops working.
+    None means "no choice was made": the default modules. A department that does not come in
+    parts has no modules, and installs whole.
     """
     mods = MODULES.get(department)
-    if mods is None or selected is None:
+    if mods is None:
         return None
+    if selected is None:
+        selected = DEFAULT
     known = {m["key"] for m in mods}
     return [m["key"] for m in mods if m.get("always") or (m["key"] in selected and m["key"] in known)]
 
@@ -74,7 +82,8 @@ def wanted_roles(department: str, selected: list[str] | None) -> set[str] | None
 
 
 def keep(department: str, employees: list[dict], selected: list[str] | None) -> list[dict]:
-    """The template employees a choice of modules installs (all of them if none was made)."""
+    """The template employees a choice of modules installs (all of them for a department that
+    does not come in parts)."""
     roles = wanted_roles(department, selected)
     if roles is None:
         return list(employees)

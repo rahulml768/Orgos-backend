@@ -35,7 +35,7 @@ def test_core_is_always_installed_and_a_choice_adds_only_what_was_picked():
     assert mods.chosen("Marketing", []) == ["core"]
     assert mods.chosen("Marketing", ["seo", "social"]) == ["core", "seo", "social"]
     assert mods.chosen("Marketing", ["seo", "no_such_module"]) == ["core", "seo"]
-    assert mods.chosen("Marketing", None) is None            # no choice made: everything, as before
+    assert mods.chosen("Marketing", None) == ["core", "content"]    # no choice made: the default
     assert mods.chosen("Sales", ["seo"]) is None             # a department that does not come in parts
 
 
@@ -44,7 +44,8 @@ def test_a_choice_keeps_core_plus_the_picked_modules_and_anyone_the_map_does_not
     kept = {e["role"] for e in mods.keep("Marketing", TEMPLATE + [extra], ["seo"])}
     assert {"marketing_director", "seo_lead", "technical_seo_specialist", "brand_new_role"} <= kept
     assert not kept & {"social_lead", "content_lead", "campaign_manager", "reddit_specialist"}
-    assert len(mods.keep("Marketing", TEMPLATE, None)) == len(TEMPLATE)
+    kept_default = {e["role"] for e in mods.keep("Marketing", TEMPLATE, None)}
+    assert kept_default == set(mods.wanted_roles("Marketing", ["content"]))      # not everyone
     assert len(mods.keep("Sales", TEMPLATE, ["seo"])) == len(TEMPLATE)
     assert mods.module_of("Marketing", "reddit_specialist") == "social"
     assert mods.module_of("Marketing", "brand_new_role") == "core"
@@ -97,10 +98,11 @@ def test_installing_marketing_with_a_choice_installs_core_plus_what_was_picked(q
     assert quiet == ["d1"]
 
 
-def test_installing_without_a_choice_still_installs_everyone(quiet):
+def test_installing_without_a_choice_installs_core_and_content_not_everyone(quiet):
     created = []
     _service(created).install_departments("co", ["t1"])
-    assert sorted(created) == sorted(EVERYONE)
+    assert sorted(created) == sorted(mods.wanted_roles("Marketing", ["content"]))
+    assert len(created) == 4 + 7 and "social_lead" not in created
 
 
 def test_adding_a_module_later_adds_only_the_people_the_team_does_not_have(quiet, monkeypatch):
