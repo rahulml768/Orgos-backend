@@ -364,6 +364,12 @@ def deliver(
                 # because nobody goes looking.
                 ok = asyncio.run(send_digest_email(
                     email, subject, body, eyebrow=_EYEBROWS.get(kind, "From Alex")))
+                if not ok:
+                    # SMTP is not a way out of every host (Render blocks its ports), and
+                    # the founder then gets nothing by mail while the briefing is written
+                    # every day. The company's own connected Gmail goes out over HTTPS.
+                    ok = _send_through_connected_gmail(
+                        company_id, email, subject, body, _EYEBROWS.get(kind, "From Alex"))
                 sent["email"] = bool(ok)
             except Exception as e:
                 log.warning(f"digest owner email failed: {e}")
@@ -371,6 +377,40 @@ def deliver(
         _to_whatsapp(owner, body, sent, kind)
 
     return sent
+
+
+def _send_through_connected_gmail(company_id: str, to: str, subject: str, body: str,
+                                  eyebrow: str) -> bool:
+    """The digest, to the founder's own address, from the company's connected Gmail.
+
+    Only ever to the founder: `to` is their profile address, nothing here takes a recipient
+    from content. Returns whether Gmail took it - the same truth `send_digest_email` owes -
+    and never raises, so a failure here costs the digest nothing it did not already lose.
+    """
+    try:
+        import asyncio
+
+        from app.core.email import render_digest_html
+        from app.repositories.integration_repository import IntegrationRepository
+        from app.services.integrations.integration_action_service import IntegrationActionService
+
+        account = IntegrationRepository().get_by_company_and_provider(company_id, "gmail")
+        if not account or account.get("status") != "connected":
+            log.info(f"digest[{company_id[:8]}]: no connected Gmail to send through")
+            return False
+        subject_line, html = render_digest_html(subject, body, eyebrow=eyebrow)
+        result = asyncio.run(IntegrationActionService().execute(
+            company_id, "gmail", "gmail-send-email",
+            {"to": to, "subject": subject_line, "body": html, "bodyType": "html"},
+            **({"account_ref": account["account_ref"]} if account.get("account_ref") else {})))
+        ok = bool(result and result.get("success"))
+        if not ok:
+            log.warning(f"digest[{company_id[:8]}]: connected Gmail refused the digest: "
+                        f"{(result or {}).get('error')}")
+        return ok
+    except Exception as e:
+        log.warning(f"digest[{company_id[:8]}]: send through connected Gmail failed: {e}")
+        return False
 
 
 def _to_whatsapp(owner_id: str, body: str, sent: dict, kind: str) -> None:

@@ -358,6 +358,40 @@ async def send_report_email(to: str, subject: str, *,
             log.info(f"temporary report file not cleaned up: {e}")
 
 
+def _digest_parts(subject: str, body: str, eyebrow: str, chat_url: str | None) -> tuple[str, dict]:
+    """(the subject line the inbox shows, what the digest template is filled with)."""
+    from app.services.social import digest_format
+
+    clean = (body or "").replace(":sunrise:", "").replace(":calendar_spiral:", "").strip()
+    # The reply link is appended to the body for the plain channels; in HTML it belongs on
+    # a button, so lift it out rather than leaving a bare URL mid-paragraph.
+    clean, found_url = _split_chat_link(clean)
+    sections = digest_format.parse(clean)
+    return digest_format.subject_for(subject, sections), {
+        "subject": subject,
+        "eyebrow": eyebrow,
+        "headline": subject,
+        "sections": digest_format.to_blocks(sections),
+        "action_count": digest_format.action_count(sections),
+        "chat_url": chat_url or found_url,
+    }
+
+
+def render_digest_html(subject: str, body: str, *, eyebrow: str = "From Alex",
+                       chat_url: str | None = None) -> tuple[str, str]:
+    """(subject line, finished HTML) for a digest, without the SMTP mailer.
+
+    The same template and the same fields `send_digest_email` fills, for a delivery path that
+    does not go through SMTP - see digest_delivery._send_through_connected_gmail.
+    """
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    subject_line, fields = _digest_parts(subject, body, eyebrow, chat_url)
+    env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)),
+                      autoescape=select_autoescape(["html"]))
+    return subject_line, env.get_template("digest.html").render(**fields)
+
+
 async def send_digest_email(
     to: str, subject: str, body: str, *,
     eyebrow: str = "Proactive check-in", chat_url: str | None = None,
@@ -381,25 +415,11 @@ async def send_digest_email(
         return False
     from fastapi_mail import MessageSchema, MessageType
 
-    from app.services.social import digest_format
-
-    clean = (body or "").replace(":sunrise:", "").replace(":calendar_spiral:", "").strip()
-    # The reply link is appended to the body for the plain channels; in HTML it belongs on
-    # a button, so lift it out rather than leaving a bare URL mid-paragraph.
-    clean, found_url = _split_chat_link(clean)
-    sections = digest_format.parse(clean)
-
+    subject_line, template_body = _digest_parts(subject, body, eyebrow, chat_url)
     message = MessageSchema(
-        subject=digest_format.subject_for(subject, sections),
+        subject=subject_line,
         recipients=[to],
-        template_body={
-            "subject": subject,
-            "eyebrow": eyebrow,
-            "headline": subject,
-            "sections": digest_format.to_blocks(sections),
-            "action_count": digest_format.action_count(sections),
-            "chat_url": chat_url or found_url,
-        },
+        template_body=template_body,
         subtype=MessageType.html,
     )
     try:

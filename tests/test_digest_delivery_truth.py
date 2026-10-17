@@ -97,3 +97,59 @@ def test_an_email_failure_is_logged_loudly():
 
     src = inspect.getsource(dd.deliver)
     assert "log.warning(f\"digest owner email failed" in src
+
+
+# ── When SMTP is not a way out, the founder's connected Gmail is ───────────────
+
+@pytest.fixture
+def gmail(monkeypatch):
+    """The connected Gmail, recorded: what was sent, to whom, and whether it was taken."""
+    state = {"account": {"status": "connected", "account_ref": "acct-1"}, "ok": True, "calls": []}
+
+    class Repo:
+        def get_by_company_and_provider(self, company_id, provider):
+            assert provider == "gmail"
+            return state["account"]
+
+    class Actions:
+        async def execute(self, company_id, provider, action, props, **kw):
+            state["calls"].append((provider, action, props, kw))
+            return {"success": state["ok"], "error": None if state["ok"] else "quota"}
+
+    monkeypatch.setattr("app.repositories.integration_repository.IntegrationRepository", Repo)
+    monkeypatch.setattr("app.services.integrations.integration_action_service.IntegrationActionService", Actions)
+    return state
+
+
+def test_a_digest_smtp_cannot_send_goes_out_through_the_connected_gmail_to_the_founder(wired, gmail):
+    wired["email_ok"] = False                        # Render blocks the SMTP ports
+    out = dd.deliver("co-1", {"id": "co-1", "owner_id": "u-1"},
+                     "Nothing needs you.\n\n*Done*\n- Sent the weekly report", header="h",
+                     subject="Zavorik - morning briefing", kind="daily", save_in_app=False)
+    assert out["email"] is True
+    (provider, action, props, kw), = gmail["calls"]
+    assert (provider, action) == ("gmail", "gmail-send-email") and kw == {"account_ref": "acct-1"}
+    assert props["to"] == "founder@example.com" and props["bodyType"] == "html"
+    assert "<html" in props["body"].lower() and "weekly report" in props["body"]
+
+
+def test_a_digest_smtp_sent_never_touches_gmail(wired, gmail):
+    run()
+    assert gmail["calls"] == []
+
+
+def test_without_a_connected_gmail_or_when_gmail_refuses_it_is_not_reported_as_delivered(wired, gmail):
+    wired["email_ok"] = False
+    gmail["account"] = None
+    assert run()["email"] is False and gmail["calls"] == []
+    gmail["account"] = {"status": "disconnected"}
+    assert run()["email"] is False and gmail["calls"] == []
+    gmail["account"], gmail["ok"] = {"status": "connected"}, False
+    assert run()["email"] is False and len(gmail["calls"]) == 1
+
+
+def test_the_digest_html_is_the_same_template_smtp_fills():
+    from app.core.email import render_digest_html
+    subject, html = render_digest_html("Acme - morning briefing", "Nothing needs you.\n\n*Done*\n- Did a thing",
+                                       eyebrow="Morning briefing")
+    assert subject and "Did a thing" in html and "Morning briefing" in html
