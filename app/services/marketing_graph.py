@@ -13,7 +13,7 @@ Taylor (director)
 │   ├── Wren (longform_writer), Cody (copywriter), Blake (content_writer)
 │   └── Skylar (brand voice), Jordan (designer), Morgan (presentation)
 ├── Sienna (seo_lead)
-│   ├── Tess (technical_seo_specialist), Kit (keyword_seo_specialist)
+│   ├── Tess (technical_seo_specialist), Kit (keyword_seo_specialist), Gia (geo_specialist)
 │   └── Reese (seo_specialist) - rankings reports, links, local
 ├── Elliot (email_marketing_manager)
 ├── Avery (account_manager)
@@ -46,7 +46,8 @@ _SOCIAL = (
     "reddit_specialist",
 )
 _SEO_LEAD = "seo_lead"
-_SEO = ("seo_specialist", "technical_seo_specialist", "keyword_seo_specialist")
+_SEO = ("seo_specialist", "technical_seo_specialist", "keyword_seo_specialist",
+        "geo_specialist")
 _CONTENT_LEAD = "content_lead"
 _CONTENT = ("content_writer", "longform_writer", "copywriter", "brand_voice_specialist",
             "creative_designer", "presentation_specialist")
@@ -75,6 +76,7 @@ _FIELDS = {
     "copywriter": "Conversion copy",
     "technical_seo_specialist": "Technical SEO",
     "keyword_seo_specialist": "Keyword & content SEO",
+    "geo_specialist": "GEO - AI search citations",
     "linkedin_specialist": "Organic social - LinkedIn",
     "twitter_specialist": "Organic social - X",
     "instagram_specialist": "Organic social - Instagram",
@@ -98,6 +100,7 @@ _TOOLS = {
     "copywriter": ["gmail", "mailchimp"],
     "technical_seo_specialist": ["google_search_console"],
     "keyword_seo_specialist": ["google_search_console", "semrush"],
+    "geo_specialist": [],
     "linkedin_specialist": ["linkedin", "canva"],
     "twitter_specialist": ["twitter", "canva"],
     "instagram_specialist": ["instagram", "canva"],

@@ -33,6 +33,7 @@ from app.agents.marketing.content.longform import LongformWriter
 from app.agents.marketing.content.copywriter import Copywriter
 from app.agents.marketing.seo.technical import TechnicalSeoSpecialist
 from app.agents.marketing.seo.keyword import KeywordSeoSpecialist
+from app.agents.marketing.seo.geo import GeoSpecialist
 from app.agents.marketing.creative_designer import CreativeDesigner
 from app.agents.marketing.presentation_specialist import PresentationSpecialist
 from app.agents.sales.director import SalesDirector
@@ -81,6 +82,7 @@ _REGISTRY: dict[str, type[EmployeeAgent]] = {
     "copywriter": Copywriter,
     "technical_seo_specialist": TechnicalSeoSpecialist,
     "keyword_seo_specialist": KeywordSeoSpecialist,
+    "geo_specialist": GeoSpecialist,
     "linkedin_specialist": LinkedInSpecialist,
     "twitter_specialist": TwitterSpecialist,
     "instagram_specialist": InstagramSpecialist,

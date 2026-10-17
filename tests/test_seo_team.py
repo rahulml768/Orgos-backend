@@ -10,6 +10,7 @@ import re
 import pytest
 
 from app.agents import registry
+from app.agents.marketing.seo.geo import GeoSpecialist
 from app.agents.marketing.seo.keyword import KeywordSeoSpecialist
 from app.agents.marketing.seo.lead import SeoLead
 from app.agents.marketing.seo.technical import TechnicalSeoSpecialist
@@ -18,7 +19,8 @@ from app.services import marketing_graph
 from app.services.departments.mission import LEAD_ROLES, team_of
 
 ROLES = {"seo_lead": SeoLead, "technical_seo_specialist": TechnicalSeoSpecialist,
-         "keyword_seo_specialist": KeywordSeoSpecialist}
+         "keyword_seo_specialist": KeywordSeoSpecialist, "geo_specialist": GeoSpecialist}
+SQL_GEO = pathlib.Path("migrations/132_geo_specialist.sql").read_text(encoding="utf-8")
 SQL = pathlib.Path("migrations/129_seo_team.sql").read_text(encoding="utf-8")
 
 
@@ -35,15 +37,16 @@ def test_each_role_resolves_to_its_class_and_is_in_the_graph(role, cls):
     assert role in LEAD_ROLES or role in marketing_graph._SEO
 
 
-def test_the_two_halves_share_no_tool_and_use_only_tools_reese_has():
+def test_the_slices_share_no_tool_and_use_only_tools_reese_has():
     reese = {t["function"]["name"] for t in bare(SeoSpecialist)._extra_tools()}
-    tech, keyword = TechnicalSeoSpecialist.TOOLS, KeywordSeoSpecialist.TOOLS
-    assert not tech & keyword
-    assert tech <= reese and keyword <= reese        # a name that is not hers would be silently dropped
+    tech, keyword, geo = TechnicalSeoSpecialist.TOOLS, KeywordSeoSpecialist.TOOLS, GeoSpecialist.TOOLS
+    assert not (tech & keyword) and not (tech & geo) and not (keyword & geo)
+    assert tech <= reese and keyword <= reese and geo <= reese   # a name that is not hers would be dropped
+    assert geo == {"ai_search_audit", "eeat_audit", "entity_analysis"}
 
 
 def test_a_specialist_is_offered_its_own_tools_and_families_only():
-    for cls in (TechnicalSeoSpecialist, KeywordSeoSpecialist):
+    for cls in (TechnicalSeoSpecialist, KeywordSeoSpecialist, GeoSpecialist):
         agent = bare(cls)
         offered = {t["function"]["name"] for t in agent._extra_tools()}
         assert offered == set(cls.TOOLS)
@@ -94,7 +97,7 @@ def _wire(monkeypatch, roles):
     return repo.meta
 
 
-SEO = ["seo_specialist", "technical_seo_specialist", "keyword_seo_specialist"]
+SEO = ["seo_specialist", "technical_seo_specialist", "keyword_seo_specialist", "geo_specialist"]
 
 
 def test_the_seo_team_hangs_from_its_lead_and_the_lead_from_the_director(monkeypatch):
@@ -133,7 +136,7 @@ def test_the_director_plans_two_leads_not_the_people_under_them():
 
 
 def test_the_migration_adds_the_three_people_under_a_lead_and_corrects_reese():
-    for role in ROLES:
+    for role in set(ROLES) - {"geo_specialist"}:     # Gia is migration 132
         assert f"'{role}'" in SQL
     assert "set parent_id = lead.id" in SQL and SQL.count("not exists") >= 2
     was = re.search(r"was constant text := '((?:[^']|'')*)';", SQL).group(1)
@@ -162,3 +165,71 @@ def test_a_leads_report_carries_what_its_specialists_wrote_not_only_its_own_summ
         "delegations": [{"to": "keyword_seo_specialist", "name": "Kit", "output": brief}]}])
     assert "## From Sienna (seo lead), Marketing" in work["sections"]
     assert "### Kit (keyword seo specialist) wrote" in work["sections"] and "target 'ai chief" in work["sections"]
+
+
+def test_the_geo_migration_adds_gia_under_the_seo_lead_only_where_there_is_one():
+    assert "'geo_specialist'" in SQL_GEO and "role = 'seo_lead'" in SQL_GEO
+    assert "if lead is not null" in SQL_GEO and SQL_GEO.count("not exists") >= 2     # idempotent, both tables
+    said = re.search(r"said constant text := '((?:[^']|'')*)';", SQL_GEO).group(1).replace("''", "'")
+    owns = team_of([{"name": "Gia", "role": "geo_specialist", "system_prompt": said}], "marketing_director")[0]["owns"]
+    assert owns.startswith("You own whether AI answer engines") and "I am an AI" not in owns
+
+
+def test_the_lead_names_geo_among_its_people():
+    assert "GEO" in bare(SeoLead)._specialty_brief()
+
+
+# ── A lead decides who its request needs before it delegates ─────────────────
+
+def test_a_lead_names_who_the_request_needs_and_puts_it_in_front_of_the_delegation(monkeypatch):
+    from app.agents.intent_router import IntentRouter
+    from app.agents.marketing.leads import ChoosesWhoItNeeds
+
+    seen = {}
+
+    class Base:
+        def run(self, task, context=""):
+            seen["task"] = task
+            return {"output": "ok"}
+
+    class Lead(ChoosesWhoItNeeds, Base):
+        _children = [{"role": "technical_seo_specialist", "name": "Tess", "field": "Technical SEO"},
+                     {"role": "geo_specialist", "name": "Gia", "field": "GEO - AI search citations"},
+                     {"role": "keyword_seo_specialist", "name": "Kit", "field": "Keyword & content SEO"}]
+
+    prompts = []
+    monkeypatch.setattr(IntentRouter, "_llm_json", staticmethod(
+        lambda prompt, max_tokens=0: prompts.append(prompt) or {"roles": ["GEO_SPECIALIST", "nobody", "geo_specialist"]}))
+    Lead().run("Is our site ready to be cited by ChatGPT?")
+    assert "Gia (geo_specialist)" in seen["task"] and "delegate to no one else" in seen["task"]
+    assert "Tess (" not in seen["task"] and seen["task"].count("Gia") == 1      # unknown and repeated names dropped
+    assert "- geo_specialist: Gia - GEO - AI search citations" in prompts[0]      # decided from what each owns
+
+
+def test_when_the_choice_cannot_be_made_the_task_goes_through_unchanged(monkeypatch):
+    from app.agents.intent_router import IntentRouter
+    from app.agents.marketing.leads import ChoosesWhoItNeeds
+
+    class Base:
+        def run(self, task, context=""):
+            return task
+
+    class Lead(ChoosesWhoItNeeds, Base):
+        _children = [{"role": "geo_specialist", "name": "Gia", "field": "GEO"}]
+
+    monkeypatch.setattr(IntentRouter, "_llm_json", staticmethod(lambda prompt, max_tokens=0: 1 / 0))
+    assert Lead().run("x") == "x"
+    monkeypatch.setattr(IntentRouter, "_llm_json", staticmethod(lambda prompt, max_tokens=0: {"roles": []}))
+    assert Lead().run("x") == "x"
+    Lead._children = []
+    assert Lead().run("x") == "x"
+
+
+def test_a_lead_never_sees_another_lead_of_its_own_kind_as_a_peer():
+    from app.agents.marketing.seo.lead import SeoLead as L
+    class Repo:
+        def get_by_department(self, _id):
+            return [{"id": "real", "role": "seo_lead"}, {"id": "sl", "role": "social_lead", "name": "Sasha"}]
+    lead = object.__new__(L)
+    lead._agents, lead.node, lead._children = Repo(), {"id": "other-copy", "role": "seo_lead", "department_id": "d"}, []
+    assert [p["name"] for p in lead._peer_leads()] == ["Sasha"]

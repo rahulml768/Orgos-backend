@@ -11,7 +11,7 @@ class KeywordSeoSpecialist(ScopedSeoSpecialist):
              "Blake writes an article from.")
     TOOLS = frozenset({
         "keyword_research", "keyword_map", "serp_analysis", "competitor_seo_analysis",
-        "content_gap_analysis", "entity_analysis", "topical_authority_map",
+        "content_gap_analysis", "topical_authority_map",
         "content_brief_seo", "on_page_optimize", "optimize_content", "diagnose_content",
         "content_refresh_scan", "content_quality_report", "content_strategy_plan",
         "content_performance_report",

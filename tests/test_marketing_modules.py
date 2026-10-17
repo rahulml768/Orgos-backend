@@ -19,6 +19,7 @@ EVERYONE = [
     "content_lead", "content_writer", "longform_writer", "copywriter", "creative_designer",
     "presentation_specialist", "brand_voice_specialist",
     "seo_lead", "seo_specialist", "technical_seo_specialist", "keyword_seo_specialist",
+    "geo_specialist",
     "social_lead", "social_media_manager", "linkedin_specialist", "twitter_specialist",
     "instagram_specialist", "reddit_specialist",
     "campaign_manager", "meta_ads_manager", "google_ads_manager", "demand_gen_specialist",
@@ -94,7 +95,7 @@ def test_installing_marketing_with_a_choice_installs_core_plus_what_was_picked(q
     _service(created).install_departments("co", ["t1"], modules=["seo"])
     assert "marketing_director" in created and "seo_lead" in created
     assert not set(created) & {"social_lead", "content_lead", "campaign_manager"}
-    assert len(created) == 4 + 4                                  # core + seo
+    assert len(created) == 4 + 5                                  # core + seo
     assert quiet == ["d1"]
 
 

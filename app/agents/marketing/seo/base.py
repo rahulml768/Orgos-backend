@@ -5,8 +5,8 @@ from __future__ import annotations
 from app.agents.marketing.scoped import ScopedTools
 from app.agents.marketing.seo_specialist import SeoSpecialist
 
-_OTHERS = ("What belongs to the other half of SEO, or to Reese (rankings reports, links and "
-           "local presence), is theirs.")
+_OTHERS = ("What belongs to the rest of the SEO team - technical SEO, keyword and content SEO, "
+           "GEO - or to Reese (rankings reports, links and local presence), is theirs.")
 
 
 class ScopedSeoSpecialist(ScopedTools, SeoSpecialist):

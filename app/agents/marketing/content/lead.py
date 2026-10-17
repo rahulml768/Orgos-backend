@@ -5,10 +5,10 @@ across the writers, the brand voice, the designer and the deck-maker. Writes not
 from __future__ import annotations
 
 from app.agents.marketing.content_base import ContentBaseAgent
-from app.agents.marketing.leads import SeesPeerLeads
+from app.agents.marketing.leads import ChoosesWhoItNeeds, SeesPeerLeads
 
 
-class ContentLead(SeesPeerLeads, ContentBaseAgent):
+class ContentLead(ChoosesWhoItNeeds, SeesPeerLeads, ContentBaseAgent):
 
     ROLE = "content_lead"
 

@@ -526,6 +526,7 @@ class MarketingDirector(EmployeeAgent):
         "longform_writer": "Owns articles, blog posts and series, case studies and publishing them.",
         "copywriter": "Owns copy written to make someone act: ads and email sequences.",
         "seo_lead": "Leads the SEO team (technical SEO, keyword and content SEO, Reese) and splits organic-search work across them.",
+        "geo_specialist": "Owns whether AI answer engines (ChatGPT, Google AI Overviews, Perplexity) can find, trust and cite the company.",
         "technical_seo_specialist": "Owns whether the site can be crawled, read and trusted: audits, indexing, structure, structured data.",
         "keyword_seo_specialist": "Owns what people search for and what the site says about it: keywords, SERPs, content gaps, briefs for Blake.",
         "social_lead": "Leads the social team (LinkedIn, X, Instagram, Reddit, Quinn) and splits social work across them.",

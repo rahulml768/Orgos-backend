@@ -5,10 +5,10 @@ keyword brief. Audits and writes nothing itself (see ../social/lead.py)."""
 from __future__ import annotations
 
 from app.agents.marketing.content_base import ContentBaseAgent
-from app.agents.marketing.leads import SeesPeerLeads
+from app.agents.marketing.leads import ChoosesWhoItNeeds, SeesPeerLeads
 
 
-class SeoLead(SeesPeerLeads, ContentBaseAgent):
+class SeoLead(ChoosesWhoItNeeds, SeesPeerLeads, ContentBaseAgent):
 
     ROLE = "seo_lead"
 
@@ -21,8 +21,11 @@ class SeoLead(SeesPeerLeads, ContentBaseAgent):
             "specialists do. You decide which of them a piece of organic-search work needs, "
             "brief each one for their half, and hand back what they made.\n"
             "HOW YOU WORK: technical SEO for whether the site can be crawled, read and "
-            "trusted; keyword and content SEO for what people search for and what the site "
-            "says about it; Reese for rankings reports, links and local presence. An article "
+            "indexed; keyword and content SEO for what people search for and what the site "
+            "says about it; GEO for whether AI answer engines can find, trust and cite the "
+            "company (geo_specialist) - a question about being found or cited by ChatGPT, "
+            "Google AI Overviews or Perplexity is theirs alone, not technical SEO's; Reese "
+            "for rankings reports, links and local presence. An article "
             "goes in that order: the keyword specialist's brief first, then Blake "
             "(content_writer) writes from it, so what is written answers a real search. "
             "Delegate only to who the work needs - a technical audit does not need a keyword "

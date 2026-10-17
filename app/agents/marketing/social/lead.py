@@ -16,13 +16,13 @@ draft stays drafting all the way down.
 from __future__ import annotations
 
 from app.agents.marketing.content_base import ContentBaseAgent
-from app.agents.marketing.leads import SeesPeerLeads
+from app.agents.marketing.leads import ChoosesWhoItNeeds, SeesPeerLeads
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
 
-class SocialLead(SeesPeerLeads, ContentBaseAgent):
+class SocialLead(ChoosesWhoItNeeds, SeesPeerLeads, ContentBaseAgent):
 
     ROLE = "social_lead"
 

@@ -41,7 +41,7 @@ def team_of_request(task: str) -> str:
             "- social: posts, replies or a calendar for the company's own LinkedIn, X, "
             "Instagram or Reddit.\n"
             "- seo: organic search - how a site is crawled and read, keywords, which article "
-            "to write for search, rankings, links.\n"
+            "to write for search, rankings, links, being cited by AI answer engines.\n"
             "- content: writing that is not a social post - articles, blog posts, case "
             "studies, ad copy, email sequences.\n"
             "- other: anything else (research on rivals or markets, analytics, paid campaigns, "
@@ -102,4 +102,47 @@ class SeesPeerLeads:
         return [n for n in everyone
                 if str(n.get("role") or "").lower() in LEAD_ROLES
                 and n.get("id") != self.node.get("id") and n.get("id") not in mine
+                and str(n.get("role") or "").lower() != str(self.node.get("role") or "").lower()
                 and n.get("is_active", True)]
+
+
+class ChoosesWhoItNeeds:
+    """A lead decides who its request needs as a question of its own, before it delegates.
+
+    Left to delegate in the same breath as reading the request, the SEO lead gave "is our site
+    ready to be cited by ChatGPT and Google AI Overviews?" to technical SEO and keyword SEO,
+    three times in a row, with the GEO specialist - whose whole job that is - on its list and
+    named for exactly that in its brief. Asked only "which of these does the request need,
+    going by what each owns?", the same model answers it; the answer is then put in front of
+    the delegation so it is followed, not rediscovered.
+    """
+
+    def run(self, task: str, context: str = ""):
+        needed = self._who_this_needs(task)
+        if needed:
+            task = (f"{task}\n\nWHO THIS NEEDS - decided from what each person owns: "
+                    f"{', '.join(needed)}. Give each of them their part with delegate_to, one "
+                    "delegation each, and delegate to no one else.")
+        return super().run(task, context)
+
+    def _who_this_needs(self, task: str) -> list[str]:
+        people = [c for c in getattr(self, "_children", None) or [] if c.get("role")]
+        if not people or not (task or "").strip():
+            return []
+        try:
+            from app.agents.intent_router import IntentRouter
+            listed = "\n".join(
+                f"- {c['role']}: {c.get('name') or ''} - {c.get('field') or str(c['role']).replace('_', ' ')}"
+                for c in people)
+            data = IntentRouter._llm_json(
+                "Which of these people does this request need? Judge only by what each one "
+                f"owns.\n{listed}\n\nChoose the ones whose remit the request falls in - "
+                f"usually one or two, and only those.\n\nREQUEST:\n{task[:1500]}\n\n"
+                'Return JSON: {"roles": ["role", ...]}', max_tokens=80)
+            picked = (data or {}).get("roles")
+        except Exception:
+            return []
+        known = {str(c["role"]).lower(): c for c in people}
+        roles = [str(r).strip().lower() for r in picked] if isinstance(picked, list) else []
+        roles = [r for i, r in enumerate(roles) if r in known and r not in roles[:i]]
+        return [f"{known[r].get('name') or r} ({r})" for r in roles]
