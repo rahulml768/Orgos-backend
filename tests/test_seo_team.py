@@ -193,6 +193,7 @@ def test_a_lead_names_who_the_request_needs_and_puts_it_in_front_of_the_delegati
             return {"output": "ok"}
 
     class Lead(ChoosesWhoItNeeds, Base):
+        node = {"role": "seo_lead"}
         _children = [{"role": "technical_seo_specialist", "name": "Tess", "field": "Technical SEO"},
                      {"role": "geo_specialist", "name": "Gia", "field": "GEO - AI search citations"},
                      {"role": "keyword_seo_specialist", "name": "Kit", "field": "Keyword & content SEO"}]
@@ -215,6 +216,7 @@ def test_when_the_choice_cannot_be_made_the_task_goes_through_unchanged(monkeypa
             return task
 
     class Lead(ChoosesWhoItNeeds, Base):
+        node = {"role": "seo_lead"}
         _children = [{"role": "geo_specialist", "name": "Gia", "field": "GEO"}]
 
     monkeypatch.setattr(IntentRouter, "_llm_json", staticmethod(lambda prompt, max_tokens=0: 1 / 0))
@@ -233,3 +235,80 @@ def test_a_lead_never_sees_another_lead_of_its_own_kind_as_a_peer():
     lead = object.__new__(L)
     lead._agents, lead.node, lead._children = Repo(), {"id": "other-copy", "role": "seo_lead", "department_id": "d"}, []
     assert [p["name"] for p in lead._peer_leads()] == ["Sasha"]
+
+
+def test_a_lead_refuses_to_delegate_to_someone_the_request_does_not_need():
+    """Told in writing to give the GEO question to GEO, the SEO lead gave it to technical SEO and
+    the rankings specialist anyway. The choice is enforced where the delegation happens."""
+    from app.agents.marketing.leads import ChoosesWhoItNeeds
+
+    class Repo:
+        def find_in_department(self, _dept, target):
+            return {"gia": {"role": "geo_specialist", "parent_id": "lead"},
+                    "tess": {"role": "technical_seo_specialist", "parent_id": "lead"},
+                    "blake": {"role": "content_writer", "parent_id": "cora"},
+                    "geo_specialist": {"role": "geo_specialist", "parent_id": "lead"}}.get(target.lower())
+
+    reached = []
+
+    class Base:
+        def _delegate(self, args, delegations):
+            reached.append(args["target"])
+            return {"ok": True}, {"type": "delegated"}
+
+    class Lead(ChoosesWhoItNeeds, Base):
+        _agents, node = Repo(), {"id": "lead", "department_id": "d"}
+
+    lead = Lead()
+    lead._needed_roles = ["geo_specialist"]
+    assert lead._delegate({"target": "Gia"}, [])[0] == {"ok": True}
+    refused, action = lead._delegate({"target": "Tess"}, [])
+    assert "technical_seo_specialist is not needed" in refused["error"] and "geo_specialist" in refused["error"]
+    assert action["type"] == "error" and reached == ["Gia"]
+    assert lead._delegate({"target": "Blake"}, [])[0] == {"ok": True}      # outside my team: not the choice's to refuse
+    lead._needed_roles = []                                   # no choice made: nothing is gated
+    assert lead._delegate({"target": "Tess"}, [])[0] == {"ok": True}
+    assert lead._delegate({"target": "nobody-by-that-name"}, [])[0] == {"ok": True}   # an unknown name is Base's to refuse
+
+
+def test_a_leads_answer_is_what_its_people_made_not_its_own_account_of_it(monkeypatch):
+    """The lead delegated to GEO and technical SEO, then wrote "Yes, our website is ready" on
+    its own authority. Alex passed that to the founder as the answer."""
+    from app.agents.intent_router import IntentRouter
+    from app.agents.marketing.leads import ChoosesWhoItNeeds
+
+    class Base:
+        def run(self, task, context=""):
+            return {"output": "Yes, our website is ready!",
+                    "delegations": [{"to": "geo_specialist", "name": "Gia", "output": "Gia found 3 gaps: ..."},
+                                    {"to": "technical_seo_specialist", "name": "", "output": "Crawl is clean."},
+                                    {"to": "keyword_seo_specialist", "name": "Kit", "output": "  "}]}
+
+    class Lead(ChoosesWhoItNeeds, Base):
+        node = {"role": "seo_lead"}
+        _children = []
+
+    out = Lead().run("anything")
+    assert out["output"] == "## From Gia\n\nGia found 3 gaps: ...\n\n## From technical seo specialist\n\nCrawl is clean."
+    assert "Yes, our website is ready" not in out["output"] and len(out["delegations"]) == 3
+    # nothing delegated: the lead's own answer stands
+    class Alone(ChoosesWhoItNeeds):
+        node = {"role": "seo_lead"}
+        _children = []
+    Alone.run = lambda self, task, context="": ChoosesWhoItNeeds._hand_back_their_work({"output": "ok", "delegations": []})
+    assert Alone().run("x") == {"output": "ok", "delegations": []}
+
+
+def test_a_leads_run_counts_the_tools_its_people_used_not_only_its_own():
+    """The SEO lead only delegates, so its own list was [delegate_to]; a true answer made of its
+    specialists' audit findings was then stamped "nothing was actually changed"."""
+    from app.agents.ceo.delegation import _all_tools_used
+    result = {"tools_used": ["delegate_to - Hand work on", "check_signals"],
+              "delegations": [
+                  {"to": "geo_specialist", "tools_used": ["ai_search_audit - Check a page is citable"]},
+                  {"to": "technical_seo_specialist", "tools_used": ["site_audit - Audit a site"],
+                   "delegations": [{"tools_used": ["fetch_page", "site_audit - Audit a site"]}]}]}
+    assert _all_tools_used(result) == [
+        "delegate_to - Hand work on", "check_signals", "ai_search_audit - Check a page is citable",
+        "site_audit - Audit a site", "fetch_page"]
+    assert _all_tools_used({}) == [] and _all_tools_used({"tools_used": ["a"]}) == ["a"]

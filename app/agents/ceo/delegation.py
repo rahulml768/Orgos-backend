@@ -96,6 +96,26 @@ _SPECIALIST_BOOKKEEPING = {
 }
 
 
+def _all_tools_used(result: dict) -> list:
+    """Every tool a delegated run used, its own and its people's, to any depth.
+
+    A team lead's own result lists only what the lead itself ran - delegating - so a reply
+    full of its specialists' audit findings looked like a claim no tool could account for,
+    and a "Correction: nothing was actually changed" was stamped under an answer that was
+    entirely real.
+    """
+    seen = dict.fromkeys(result.get("tools_used") or [])
+
+    def walk(delegations):
+        for d in delegations or []:
+            for tool in (d or {}).get("tools_used") or []:
+                seen.setdefault(tool)
+            walk((d or {}).get("delegations"))
+
+    walk(result.get("delegations"))
+    return list(seen)
+
+
 def _tools_run(result: dict) -> int:
     """How many things the specialist actually DID - not what it said afterwards.
 
@@ -583,7 +603,7 @@ class DelegationMixin:
                 "outcome": spec_result["outcome"],
                 "tools_run": _tools_run(result),
                 "changed_something": bool(result.get("changed_something")),
-                "tools_used": list(result.get("tools_used") or []),
+                "tools_used": _all_tools_used(result),
                 "connect_providers": list({
                     cs.get("provider") for cs in connect_suggestions if cs.get("provider")
                 }),
@@ -1058,7 +1078,7 @@ class DelegationMixin:
                 "outcome": tool_result["outcome"],
                 "tools_run": _tools_run(result),
                 "changed_something": bool(result.get("changed_something")),
-                "tools_used": list(result.get("tools_used") or []),
+                "tools_used": _all_tools_used(result),
                 "connect_providers": list({
                     cs.get("provider") for cs in connect_suggestions if cs.get("provider")
                 }),

@@ -13,6 +13,10 @@ did the lead's job.
 
 from __future__ import annotations
 
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
 #: The roles that stand for "someone on that team", picked by default when the request is
 #: about the whole discipline rather than one channel or craft. The research analyst is here
 #: because "a keyword brief" is picked for research as often as for SEO.
@@ -89,7 +93,8 @@ class SeesPeerLeads:
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if getattr(self, "_children", None):
-            self._children = list(self._children) + self._peer_leads()
+            self._peers = self._peer_leads()
+            self._children = list(self._children) + self._peers
 
     def _peer_leads(self) -> list[dict]:
         """The other active leads in this department that are not already on my list."""
@@ -119,11 +124,63 @@ class ChoosesWhoItNeeds:
 
     def run(self, task: str, context: str = ""):
         needed = self._who_this_needs(task)
+        # Roles, remembered for the gate in _delegate below: telling the model "delegate to
+        # no one else" did not hold (it gave the GEO question to technical SEO and to the
+        # rankings specialist after being told, in writing, to give it to GEO), so the
+        # choice is enforced where the delegation happens.
+        self._needed_roles = [r for r in (n.rsplit("(", 1)[-1].rstrip(")") for n in needed) if r]
         if needed:
+            log.info(f"[{self.node.get('role')}] this request needs: {', '.join(needed)}")
             task = (f"{task}\n\nWHO THIS NEEDS - decided from what each person owns: "
                     f"{', '.join(needed)}. Give each of them their part with delegate_to, one "
                     "delegation each, and delegate to no one else.")
-        return super().run(task, context)
+        result = super().run(task, context)
+        return self._hand_back_their_work(result)
+
+    @staticmethod
+    def _hand_back_their_work(result):
+        """The lead's answer IS what its people made, under their names - not the lead's account.
+
+        Asked whether the site was ready to be cited by ChatGPT, the SEO lead delegated to the
+        GEO and technical specialists and then wrote its own summary instead of theirs:
+        "Yes, our website is ready... because the early-access launch signal shows..." - a
+        verdict nobody had reached, which Alex then passed to the founder as the answer. The
+        brief said to hand back their work in full; a model's summary of work is the thing it
+        embellishes, so the work itself is put in its place.
+        """
+        if not isinstance(result, dict):
+            return result
+        parts = []
+        for d in result.get("delegations") or []:
+            text = str((d or {}).get("output") or "").strip()
+            if text:
+                who = (d.get("name") or str(d.get("to") or "").replace("_", " ")).strip()
+                parts.append(f"## From {who}\n\n{text}")
+        if parts:
+            result = {**result, "output": "\n\n".join(parts)}
+        return result
+
+    def _delegate(self, args: dict, delegations: list):
+        wanted = getattr(self, "_needed_roles", None)
+        if wanted:
+            child = self._agents.find_in_department(self.node.get("department_id"),
+                                                    args.get("target") or "")
+            role = str((child or {}).get("role") or "").lower()
+            # Only my own people are held to the choice: work for someone outside my team (the
+            # writer an SEO brief goes to) is not the choice's to refuse.
+            if role and role not in wanted and (child or {}).get("parent_id") == self.node.get("id"):
+                return ({"error": (f"{role} is not needed for this request. Delegate to: "
+                                   f"{', '.join(wanted)}.")},
+                        {"type": "error", "tool": "delegate_to", "message": "not needed"})
+        return super()._delegate(args, delegations)
+
+    def _own_people(self) -> list[dict]:
+        """My own reports: the people on my list that are not another team's lead."""
+        peers = {p.get("id") for p in self._peer_leads_cached()}
+        return [c for c in getattr(self, "_children", None) or [] if c.get("id") not in peers]
+
+    def _peer_leads_cached(self) -> list[dict]:
+        return getattr(self, "_peers", None) or []
 
     def _who_this_needs(self, task: str) -> list[str]:
         people = [c for c in getattr(self, "_children", None) or [] if c.get("role")]
@@ -131,13 +188,25 @@ class ChoosesWhoItNeeds:
             return []
         try:
             from app.agents.intent_router import IntentRouter
+            from app.services.departments.mission import _remit
+            mine = {n.get("id") for n in self._own_people()}
+            # What each one owns, in their own words: a field alone ("GEO - AI search
+            # citations") was not enough for the model to connect "cited by ChatGPT" to the
+            # person whose whole job it is - it chose rankings and technical SEO five times
+            # in six. The people of other teams are marked, so they are chosen only for work
+            # that is theirs.
             listed = "\n".join(
-                f"- {c['role']}: {c.get('name') or ''} - {c.get('field') or str(c['role']).replace('_', ' ')}"
+                f"- {c['role']}: {c.get('name') or ''} - "
+                f"{c.get('field') + '. ' if c.get('field') else ''}"
+                f"{_remit(c.get('system_prompt'), str(c['role']))}"
+                f"{'' if c.get('id') in mine else ' (another team)'}"
                 for c in people)
             data = IntentRouter._llm_json(
                 "Which of these people does this request need? Judge only by what each one "
                 f"owns.\n{listed}\n\nChoose the ones whose remit the request falls in - "
-                f"usually one or two, and only those.\n\nREQUEST:\n{task[:1500]}\n\n"
+                "usually one or two, and only those. Someone from another team only if the "
+                "request needs work that is theirs.\n\n"
+                f"REQUEST:\n{task[:1500]}\n\n"
                 'Return JSON: {"roles": ["role", ...]}', max_tokens=80)
             picked = (data or {}).get("roles")
         except Exception:

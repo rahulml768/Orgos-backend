@@ -3209,6 +3209,7 @@ class EmployeeAgent:
                 log.warning(f"job file deliver failed: {e}")
         delegations.append({"to": child.get("role"), "name": child.get("name"),
                             "subtask": subtask, "output": child_output,
+                            "tools_used": out.get("tools_used") or [],
                             "actions": out.get("actions") or [],
                             "delegations": out.get("delegations") or [],
                             "assets": out.get("assets") or [],
