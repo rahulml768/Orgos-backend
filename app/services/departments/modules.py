@@ -99,3 +99,32 @@ def describe(department: str, template_employees: list[dict],
             entry["installed"] = bool(m.get("always")) or any(r in installed_roles for r in m["roles"])
         out.append(entry)
     return out
+
+
+def suggest(department: str, task: str) -> list[str]:
+    """The optional modules a request needs, as keys - what the install offer ticks to begin with.
+
+    A named choice made by the model from the modules' own descriptions, not a keyword list:
+    asked to install Marketing for "a keyword brief" the offer should already have SEO ticked,
+    and for "LinkedIn posts" social. The owner can change it before anything installs. Content
+    when the model cannot say, so an offer is never empty-handed.
+    """
+    optional = [m for m in MODULES.get(department) or [] if not m.get("always")]
+    default = [m["key"] for m in optional if m["key"] == "content"]
+    if not optional or not (task or "").strip():
+        return default
+    try:
+        from app.agents.intent_router import IntentRouter
+        listed = "\n".join(f"- {m['key']}: {m['about']}" for m in optional)
+        data = IntentRouter._llm_json(
+            f"Which parts of the {department} team does this request need?\n{listed}\n"
+            "Choose only the parts the request actually needs - usually one.\n\n"
+            f"REQUEST:\n{task[:1200]}\n\n"
+            'Return JSON: {"modules": ["key", ...]}', max_tokens=60)
+        picked = (data or {}).get("modules")
+    except Exception:
+        return default
+    known = {m["key"] for m in optional}
+    keys = [str(k).strip().lower() for k in picked] if isinstance(picked, list) else []
+    keys = [k for i, k in enumerate(keys) if k in known and k not in keys[:i]]
+    return keys or default

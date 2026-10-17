@@ -135,3 +135,42 @@ def test_the_template_list_carries_marketings_modules_for_the_install_screen():
         got = {t["name"]: t for t in s.get_department_templates()}
     assert [m["key"] for m in got["Marketing"]["modules"]] == ["core", "content", "seo", "social", "paid"]
     assert "modules" not in got["Sales"]
+
+
+# ── The chat's "Install & run" offer ─────────────────────────────────────────
+
+def _llm(monkeypatch, answer):
+    from app.agents.intent_router import IntentRouter
+    monkeypatch.setattr(IntentRouter, "_llm_json",
+                        staticmethod(lambda prompt, max_tokens=0: answer(prompt) if callable(answer) else answer))
+
+
+def test_the_offer_ticks_the_modules_the_request_needs(monkeypatch):
+    seen = []
+    _llm(monkeypatch, lambda prompt: seen.append(prompt) or {"modules": ["SEO", "social", "social", "nope", "core"]})
+    assert mods.suggest("Marketing", "a keyword brief and LinkedIn posts") == ["seo", "social"]
+    # the model is shown the modules' own descriptions, not a list written for one request
+    assert "- seo: " in seen[0] and "- paid: " in seen[0] and "- core: " not in seen[0]
+
+
+def test_when_the_model_cannot_say_the_offer_still_has_something_ticked(monkeypatch):
+    _llm(monkeypatch, {"modules": []})
+    assert mods.suggest("Marketing", "do something") == ["content"]
+    _llm(monkeypatch, {"modules": "seo"})                     # not a list
+    assert mods.suggest("Marketing", "x") == ["content"]
+    from app.agents.intent_router import IntentRouter
+    monkeypatch.setattr(IntentRouter, "_llm_json", staticmethod(lambda prompt, max_tokens=0: 1 / 0))
+    assert mods.suggest("Marketing", "x") == ["content"]
+    assert mods.suggest("Marketing", "  ") == ["content"]
+    assert mods.suggest("Sales", "anything") == []             # a department that does not come in parts
+
+
+def test_the_chat_proposal_for_marketing_carries_its_modules_and_the_suggestion(monkeypatch):
+    from app.agents.ceo.delegation import DelegationMixin as D
+    _llm(monkeypatch, {"modules": ["social"]})
+    template = {"name": "Marketing", "modules": mods.describe("Marketing", TEMPLATE)}
+    offer = D._module_offer("Marketing", template, "write a LinkedIn post")
+    assert offer["suggested_modules"] == ["social"]
+    assert [m["key"] for m in offer["modules"]] == ["core", "content", "seo", "social", "paid"]
+    assert "core team plus the parts this needs" in offer["summary"]
+    assert D._module_offer("Sales", {"name": "Sales"}, "x") == {}          # installs whole, as before

@@ -1085,6 +1085,19 @@ class DelegationMixin:
 
         return tool_result, action
 
+    @staticmethod
+    def _module_offer(catalog: str, template: dict | None, task: str) -> dict:
+        """For a team that comes in parts (Marketing): its parts, and the ones this request
+        needs ticked. The card installs only what the owner leaves ticked - the full team of
+        twenty-seven is not what a request for one LinkedIn post needs."""
+        parts = (template or {}).get("modules")
+        if not parts:
+            return {}
+        from app.services.departments.modules import suggest
+        return {"modules": parts, "suggested_modules": suggest(catalog, task),
+                "summary": (f"The {catalog} core team plus the parts this needs, ticked below - "
+                            "installs permanently, then runs your request")}
+
     def _agent_creation_proposal(self, dept_name: str, task: str) -> tuple[dict, dict]:
         """Return a PROPOSAL to create a new agent / install a catalog team - no work yet.
 
@@ -1156,6 +1169,7 @@ class DelegationMixin:
                         ),
                         "task": task,
                         "install_and_run": True,
+                        **self._module_offer(catalog, tmpl, task),
                     },
                 )
 
