@@ -170,6 +170,12 @@ def _reddit_search_via_web(query: str, subreddit: str = "") -> dict:
     sub = (subreddit or "").strip().lstrip("r/").strip("/")
     scope = f" subreddit:{sub}" if sub else ""
     hits = web_search(f"{query}{scope} site:reddit.com", max_results=12) or []
+    if not hits:
+        # An empty answer from a search that was refused is not "no threads exist": say why.
+        from app.core.tavily_client import unavailable_reason
+        why = unavailable_reason()
+        if why:
+            return {"success": False, "error": why}
     posts = []
     for h in hits:
         url = h.get("url") or ""

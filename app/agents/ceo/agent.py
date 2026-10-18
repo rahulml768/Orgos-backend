@@ -6163,7 +6163,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         "isn't given). Do NOT do the work, do NOT ask a question, no lists, no preamble. "
                         "If the user requests ONLY the draft/output, an exact response format, or a "
                         "word limit, return exactly NO_LEAD_IN instead. Acknowledgments would violate "
-                        "that output contract. Never promise to send or publish a draft-only request."
+                        "that output contract. Promise the HANDOFF, not the result: say who is taking it "
+                        "('I'll get the social team on that LinkedIn post'), never that it will be "
+                        "posted, sent or published - whether that can happen depends on a connected "
+                        "account and the owner's approval, which is not yours to promise."
                     )},
                     # SAME RULE AS EVERY OTHER LINE THE FOUNDER READS. This call builds
                     # its own messages, so it saw none of the turn's language handling -
