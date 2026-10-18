@@ -188,6 +188,7 @@ class ChoosesWhoItNeeds:
             return []
         try:
             from app.agents.intent_router import IntentRouter
+            from app.agents.intent_router import ROLE_CATALOG
             from app.services.departments.mission import _remit
             mine = {n.get("id") for n in self._own_people()}
             # What each one owns, in their own words: a field alone ("GEO - AI search
@@ -198,7 +199,7 @@ class ChoosesWhoItNeeds:
             listed = "\n".join(
                 f"- {c['role']}: {c.get('name') or ''} - "
                 f"{c.get('field') + '. ' if c.get('field') else ''}"
-                f"{_remit(c.get('system_prompt'), str(c['role']))}"
+                f"{ROLE_CATALOG.get(str(c['role']).lower()) or _remit(c.get('system_prompt'), str(c['role']))}"
                 f"{'' if c.get('id') in mine else ' (another team)'}"
                 for c in people)
             data = IntentRouter._llm_json(

@@ -928,6 +928,22 @@ class _StreamedFn:
         self.arguments = ""
 
 
+def _without_machine_json(text: str) -> str:
+    """`text` with any JSON objects/arrays at its start removed, and the prose after them kept.
+
+    Text that opens with `{` or `[` but is not JSON at all is returned unchanged.
+    """
+    decoder = json.JSONDecoder()
+    rest = (text or "").lstrip()
+    while rest[:1] in ("{", "["):
+        try:
+            _, end = decoder.raw_decode(rest)
+        except ValueError:
+            return rest.strip()
+        rest = rest[end:].lstrip()
+    return rest.strip()
+
+
 class _StreamedToolCall:
     __slots__ = ("id", "type", "function")
 
@@ -7099,6 +7115,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 try:
                     stream = await self._open_answer_stream(messages, provider, tools)
                     parts: dict[int, _StreamedToolCall] = {}
+                    shown = 0
                     async for chunk in stream:
                         if not chunk.choices:
                             continue
@@ -7106,7 +7123,15 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         text = getattr(delta, "content", None)
                         if text:
                             live_streamed += text
-                            yield {"type": "token", "content": text}
+                            # An answer never opens with a JSON object. When it does, the
+                            # model is printing a tool call (its arguments, then the result it
+                            # expects) as text: a founder who said "make it better" was shown
+                            # {"kind":"memory","query":"draft","_why":...} as Alex's reply.
+                            # Hold it back and judge it when the stream ends.
+                            if shown == 0 and live_streamed.lstrip()[:1] in ("{", "["):
+                                continue
+                            yield {"type": "token", "content": live_streamed[shown:]}
+                            shown = len(live_streamed)
                             await asyncio.sleep(0)
                         for tc in (getattr(delta, "tool_calls", None) or []):
                             slot = parts.setdefault(tc.index, _StreamedToolCall())
@@ -7118,6 +7143,12 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                                     slot.function.name += fn.name
                                 if fn.arguments:
                                     slot.function.arguments += fn.arguments
+                    if shown == 0 and live_streamed:
+                        # Held because it opened like machine output: what is left once the
+                        # JSON is taken out is the answer (nothing, if there was none).
+                        live_streamed = _without_machine_json(live_streamed)
+                        if live_streamed:
+                            yield {"type": "token", "content": live_streamed}
                     ordered = [parts[i] for i in sorted(parts)]
                     # A tool call reassembled from deltas is only usable if its arguments
                     # actually finished arriving. If the stream was cut off mid-JSON (a 429

@@ -482,11 +482,16 @@ ROLE_CATALOG: dict[str, str] = {
     "presentation_specialist": "slide decks - Google Slides create AND update (edit title, slides, copy). NOT landing pages",
     "brand_strategist": "brand STRATEGY - category, positioning, differentiation; the brand profile other work is built on. NOT the wording itself (that is brand_voice_specialist)",
     "brand_voice_specialist": "how the company SOUNDS - tone, vocabulary, personality and messaging guidelines that writers follow",
-    "campaign_manager": "campaign execution end-to-end - planning, launching and coordinating a multi-channel campaign",
+    "campaign_manager": "ONE named campaign - its offer, dates, channels and budget as the founder set them - run end to end across its channels. NOT the marketing plan for a period, NOT 'what should marketing do', NOT a launch that needs several teams' work: those are the whole department's, so the role is left empty and the director plans it and gives each team its part",
     "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
     "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence",
     "social_media_manager": "organic social END TO END - WRITING the post itself (first draft included, from the brand profile and what is on file), GETTING ITS IMAGE (she asks the designer directly, so a post that wants a picture is still one job and never a reason to hand the request to the department), platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); evergreen recycle of copy already on file; and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
-    "seo_lead": "the SEO team as a whole - a technical check of a site AND keyword research / a keyword brief / which article to write next for organic search, rankings and links. Splits the work between technical SEO and keyword SEO and hands back each one's findings",
+    "seo_lead": "the SEO team as a whole - a technical check of a site AND keyword research / a keyword brief / which article to write next for organic search, rankings and links, AND being found and recommended by AI assistants (ChatGPT, Google AI Overviews, Perplexity). Plans the SEO month and splits the work between technical SEO, keyword SEO and GEO, then hands back each one's findings",
+    "geo_specialist": "GEO - whether and why AI assistants (ChatGPT, Google AI Overviews, Perplexity, Gemini) cite or recommend the company: what an answer engine would need to see on the site, what is missing, how to be the answer to 'best X tool' questions. NOT brand positioning and NOT classic rankings",
+    "technical_seo_specialist": "technical SEO - crawlability, robots.txt, sitemaps, page speed and Core Web Vitals, structured data, broken links, alt text, the audit of how the site is built",
+    "keyword_seo_specialist": "keyword and content SEO - keyword research, a keyword brief for an article, which article to write next for organic search, search intent and topic clusters",
+    "longform_writer": "long-form writing - blog posts, guides, whitepapers and articles of several hundred words and up, researched and structured",
+    "copywriter": "conversion copy - headline sets, ad copy, email subject lines, calls to action, short copy blocks whose job is to make someone act. NOT building a whole landing page or homepage (that is demand_gen_specialist)",
     "social_lead": "organic social across more than one channel - posts for LinkedIn, X, Instagram or Reddit, a social calendar, replies. Splits the work by channel and hands back each channel's draft",
     "content_lead": "the content team as a whole - an article or blog post together with ad or email copy, or a piece that needs writing AND a picture. Splits the work between the writers, the designer and the deck-maker",
     "linkedin_specialist": "organic LinkedIn only - the company's LinkedIn posts, replies and calendar",
@@ -2468,6 +2473,7 @@ class IntentRouter:
             "brand_clarity": "brand_strategist",
             "research": "research_analyst",
             "campaign_plan": "campaign_manager",
+            "discoverability": "seo_lead",
         }
         new_role = mapping.get(kind)
         if not new_role or new_role == role:
@@ -2500,19 +2506,27 @@ class IntentRouter:
                 "organic social post with an image, from what the company already is. Not a "
                 "paid campaign. Not a research report. Not asking them what to post or which "
                 "competitor to study.\n"
-                "- campaign_plan: they asked for a plan, campaign, launch program, budget, "
-                "or calendar spanning more than one channel over weeks. A founder's own "
-                "90-day focus plan / tomorrow's agenda / personal priorities is NOT this "
-                "- return leave so Alex writes it.\n"
+                "- campaign_plan: they asked for ONE campaign or launch program - an offer, a date, "
+                "its budget or its calendar across channels. The plan for a whole PERIOD of marketing "
+                "('the plan for the next 4 weeks', 'what should marketing do this week') is the "
+                "department's, across every team - return leave so the director plans it. A "
+                "founder's own 90-day focus plan / tomorrow's agenda / personal priorities is NOT "
+                "this either - return leave so Alex writes it.\n"
                 "- research: they asked to KNOW / compare / scan / dossier competitors as "
                 "knowledge, not to start showing up. A request to be told WHEN something "
                 "happens on a public website is a watch, not research - return leave.\n"
                 "- brand_clarity: they asked what we ARE, how we should be positioned, or "
-                "that nobody understands what we build.\n"
+                "that nobody understands what we build. How people or AI assistants FIND, cite "
+                "or choose us is not identity - that is search work, return leave.\n"
+                "- period_plan: the plan, priorities or next steps for a whole PERIOD of marketing "
+                "('a plan for the next 4 weeks', 'what should marketing do this week', 'where do "
+                "we stand'). It spans every team, so it is the department's - not one campaign.\n"
+                "- discoverability: how people, search engines or AI assistants FIND, cite, rank or "
+                "recommend us. That is search work for the SEO team, not brand identity.\n"
                 "- leave: none of the above, or they already named a specific artefact "
                 "(blog, landing page, SEO audit, ads report, slides).\n\n"
-                'Return JSON: {"kind": "outbound_now"|"campaign_plan"|"research"|'
-                '"brand_clarity"|"leave", "reason": "short"}',
+                'Return JSON: {"kind": "outbound_now"|"campaign_plan"|"period_plan"|"research"|'
+                '"brand_clarity"|"discoverability"|"leave", "reason": "short"}',
                 max_tokens=120,
             )
         except Exception as e:
@@ -2520,10 +2534,13 @@ class IntentRouter:
             return "leave"
         kind = str((data or {}).get("kind") or "leave").strip().lower()
         if kind not in {
-            "outbound_now", "campaign_plan", "research", "brand_clarity", "leave",
+            "outbound_now", "campaign_plan", "period_plan", "research", "brand_clarity",
+            "discoverability", "leave",
         }:
             return "leave"
-        return kind
+        # period_plan exists so the model has somewhere better to put a request than the campaign
+        # owner it was stretching: the whole department plans it, so no one is named.
+        return "leave" if kind == "period_plan" else kind
 
     @staticmethod
     def _creative_subject_not_hire(message: str) -> bool:
