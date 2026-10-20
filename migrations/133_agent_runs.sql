@@ -10,6 +10,8 @@ create table if not exists agent_runs (
   agent_name  text,
   depth       int  not null default 0,
   tool        text not null,
+  target_role text,          -- delegations: who the work was handed to
+  detail      text,          -- delegations: the brief, cut short
   ok          boolean not null,
   duration_ms int  not null default 0,
   error       text

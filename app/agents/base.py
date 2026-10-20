@@ -2147,12 +2147,12 @@ class EmployeeAgent:
                     {"type": "error", "tool": name, "message": "unread contact details"})
         started = time.monotonic()
         result = self._dispatch_call(name, args, delegations)
-        self._record_tool(name, result, started)
+        self._record_tool(name, args, result, started)
         if key and not result[1].get("deferred"):
             cache[key] = result
         return result
 
-    def _record_tool(self, name: str, result, started: float) -> None:
+    def _record_tool(self, name: str, args: dict, result, started: float) -> None:
         """One row in agent_runs for this tool call. Recording is best-effort and silent."""
         try:
             from app.services.observability import agent_runs
@@ -2162,7 +2162,7 @@ class EmployeeAgent:
                 duration_ms=int((time.monotonic() - started) * 1000),
                 agent_role=str(self.node.get("role") or ""), agent_name=str(self.node.get("name") or ""),
                 depth=self.depth, run_id=getattr(self, "_run_id", None),
-                session_id=getattr(self, "_chat_session_id", None))
+                session_id=getattr(self, "_chat_session_id", None), args=args)
         except Exception:
             pass
 

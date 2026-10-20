@@ -51,14 +51,31 @@ def outcome(result: Any) -> tuple[bool, str]:
     return False, str(why)[:_ERROR_CHARS]
 
 
+_DELEGATIONS = {"delegate_to", "delegate_to_specialist", "delegate_to_department",
+                "consult_teammate", "consult_department"}
+_DETAIL_CHARS = 200
+
+
+def delegation_of(tool: str, args: dict | None) -> tuple[str, str]:
+    """(who the work went to, the brief) when `tool` hands work to someone, else ("", "")."""
+    if tool not in _DELEGATIONS or not isinstance(args, dict):
+        return "", ""
+    target = args.get("role") or args.get("target") or args.get("department") or args.get("teammate") or ""
+    brief = args.get("task") or args.get("subtask") or args.get("question") or ""
+    return str(target)[:60], str(brief).strip()[:_DETAIL_CHARS]
+
+
 def record(*, company_id: str | None, tool: str, ok: bool, duration_ms: int, error: str = "",
            agent_role: str = "", agent_name: str = "", depth: int = 0,
-           run_id: str | None = None, session_id: str | None = None) -> None:
+           run_id: str | None = None, session_id: str | None = None,
+           args: dict | None = None) -> None:
     """Queue one row. Never raises, never blocks."""
     global _dropped
     if _disabled or not company_id or not tool:
         return
+    target, brief = delegation_of(tool, args)
     row = {
+        "target_role": target or None, "detail": brief or None,
         "company_id": str(company_id), "run_id": run_id or current_run.get(),
         "session_id": str(session_id) if session_id else None,
         "agent_role": agent_role or None, "agent_name": agent_name or None, "depth": depth,

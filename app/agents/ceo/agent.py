@@ -2228,7 +2228,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 company_id=getattr(self, "company_id", None), tool=str(name), ok=ok, error=why,
                 duration_ms=int((time.monotonic() - started) * 1000), agent_role="ceo",
                 agent_name="Alex", depth=0, run_id=run_id,
-                session_id=getattr(self, "_chat_session_id", None))
+                session_id=getattr(self, "_chat_session_id", None), args=args)
         except Exception:
             pass
         return result

@@ -62,3 +62,25 @@ def test_long_errors_are_cut(monkeypatch):
     monkeypatch.setattr(ar, "_disabled", False)
     ar.record(company_id="c", tool="t", ok=False, duration_ms=1, error="x" * 5000)
     assert len(q.get_nowait()["error"]) <= 300
+
+
+def test_a_delegation_row_says_who_got_the_work_and_the_brief():
+    assert ar.delegation_of("delegate_to", {"target": "linkedin_specialist", "subtask": "Draft the launch post"}) == (
+        "linkedin_specialist", "Draft the launch post")
+    assert ar.delegation_of("delegate_to_specialist", {"role": "seo_lead", "task": "Audit the site"}) == (
+        "seo_lead", "Audit the site")
+
+
+def test_an_ordinary_tool_has_no_delegation_columns():
+    assert ar.delegation_of("web_search", {"query": "x"}) == ("", "")
+    assert ar.delegation_of("delegate_to", None) == ("", "")
+
+
+def test_the_delegation_is_on_the_queued_row(monkeypatch):
+    q = queue.Queue()
+    monkeypatch.setattr(ar, "_q", q)
+    monkeypatch.setattr(ar, "_ensure_writer", lambda: None)
+    monkeypatch.setattr(ar, "_disabled", False)
+    ar.record(company_id="c", tool="delegate_to", ok=True, duration_ms=9, args={"target": "kit", "subtask": "keyword brief"})
+    row = q.get_nowait()
+    assert row["target_role"] == "kit" and row["detail"] == "keyword brief"
