@@ -631,6 +631,9 @@ async def lifespan(_app: FastAPI):
         close_client()
 
 
+from app.core import error_monitoring
+error_monitoring.init()
+
 app = FastAPI(
     title="Zavorik AI API",
     version="1.0.0",
@@ -731,6 +734,41 @@ def health_renderer():
     return {"success": True, "renderer": renderer_available(),
             "version": (os.getenv("RENDER_GIT_COMMIT") or os.getenv("RAILWAY_GIT_COMMIT_SHA")
                         or "")[:7]}
+
+
+@app.get("/health/agents")
+def health_agents(hours: int = 24):
+    """How the agents have fared lately: tool calls, failure rate and slowest tools.
+
+    Counts and timings only - no company ids, arguments or error text leave this endpoint.
+    """
+    from app.db.client import supabase
+    from app.services.observability import agent_runs
+    hours = max(1, min(int(hours), 168))
+    since = datetime.utcfromtimestamp(time.time() - hours * 3600).isoformat() + "+00:00"
+    try:
+        rows = (supabase.table("agent_runs").select("tool,ok,duration_ms,agent_role")
+                .gte("created_at", since).limit(20000).execute().data or [])
+    except Exception as e:
+        return {"success": False, "recorder": agent_runs.stats(),
+                "error": "agent_runs unreadable - has migration 133 been run?" if "agent_runs" in str(e) else "query failed"}
+    by_tool: dict[str, dict] = {}
+    for r in rows:
+        t = by_tool.setdefault(r["tool"], {"calls": 0, "failed": 0, "ms": []})
+        t["calls"] += 1
+        t["failed"] += 0 if r["ok"] else 1
+        t["ms"].append(r["duration_ms"])
+    def p95(v):
+        v = sorted(v)
+        return v[min(len(v) - 1, int(len(v) * 0.95))] if v else 0
+    tools = sorted(({"tool": k, "calls": v["calls"], "failed": v["failed"],
+                     "fail_rate": round(v["failed"] / v["calls"], 3), "p95_ms": p95(v["ms"])}
+                    for k, v in by_tool.items()), key=lambda x: (-x["failed"], -x["calls"]))
+    failed = sum(1 for r in rows if not r["ok"])
+    return {"success": True, "hours": hours, "tool_calls": len(rows), "failed": failed,
+            "fail_rate": round(failed / len(rows), 3) if rows else 0,
+            "worst_tools": tools[:10], "recorder": agent_runs.stats(),
+            "sentry": bool(os.getenv("SENTRY_DSN"))}
 
 
 @app.get("/health/mail")

@@ -1,0 +1,83 @@
+name: CI
+
+# Runs on Python 3.12, the version Render runs. The dev machine is on 3.14, where annotations
+# are evaluated lazily, so a class of boot crash only shows up on 3.12 - this is where it does.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_suite:
+        description: "Run the whole unit suite, not just what changed"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Dummy values: the tests never reach a real database or model. Anything that needs one is
+  # marked integration/llm and is not run here.
+  SUPABASE_URL: https://example.supabase.co
+  SUPABASE_KEY: dummy-key
+  AI_DETECTOR_PROVIDER: ""
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt pytest
+
+      - name: The server boots
+        # The Render crash that took production down passed every test: it only fails on import.
+        run: python -c "import app.main; print('app.main imports')"
+
+      - name: Guards that must always hold
+        run: python -m pytest -q tests/test_no_shadowed_annotations.py
+
+      - name: Tests for what changed
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.full_suite) }}
+        run: |
+          set -e
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="origin/${{ github.base_ref }}"
+          else
+            base="${{ github.event.before }}"
+            git cat-file -e "$base" 2>/dev/null || base="HEAD~1"
+          fi
+          changed=$(git diff --name-only "$base" HEAD -- 'app/*.py' 'tests/*.py' || true)
+          if [ -z "$changed" ]; then echo "nothing to test"; exit 0; fi
+          # A changed test runs itself. A changed module runs the tests that import it.
+          targets=""
+          for f in $changed; do
+            case "$f" in
+              tests/test_*.py) [ -f "$f" ] && targets="$targets $f" ;;
+              app/*.py)
+                mod=$(echo "${f%.py}" | tr '/' '.')
+                leaf=$(basename "${f%.py}")
+                hits=$(grep -rlE "(from|import) +${mod}( |$)|from +${mod%.*} +import +.*\b${leaf}\b" tests --include='test_*.py' || true)
+                targets="$targets $hits" ;;
+            esac
+          done
+          targets=$(echo $targets | tr ' ' '\n' | sort -u | tr '\n' ' ')
+          if [ -z "$targets" ]; then echo "no tests cover these files"; exit 0; fi
+          echo "running: $targets"
+          python -m pytest -q -m "not integration and not llm" $targets
+
+      - name: Whole suite
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_suite }}
+        run: python -m pytest -q -m "not integration and not llm"

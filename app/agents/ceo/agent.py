@@ -2215,6 +2215,25 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         return target, args
 
     def _dispatch_tool(self, name: str, args: dict) -> tuple[dict, dict]:
+        """Run one of Alex's tools and record it in agent_runs (who, which, how long, why not)."""
+        started = time.monotonic()
+        result = self._dispatch_tool_inner(name, args)
+        try:
+            from app.services.observability import agent_runs
+            ok, why = agent_runs.outcome(result)
+            run_id = getattr(self, "_run_id", None) or agent_runs.current_run.get() or uuid.uuid4().hex[:12]
+            self._run_id = run_id
+            agent_runs.current_run.set(run_id)
+            agent_runs.record(
+                company_id=getattr(self, "company_id", None), tool=str(name), ok=ok, error=why,
+                duration_ms=int((time.monotonic() - started) * 1000), agent_role="ceo",
+                agent_name="Alex", depth=0, run_id=run_id,
+                session_id=getattr(self, "_chat_session_id", None))
+        except Exception:
+            pass
+        return result
+
+    def _dispatch_tool_inner(self, name: str, args: dict) -> tuple[dict, dict]:
         if args is not None and not isinstance(args, dict):
             return ({"error": "Tool arguments must be a JSON object. No action was taken."},
                     {"type": "error", "tool": name, "message": "invalid tool arguments"})

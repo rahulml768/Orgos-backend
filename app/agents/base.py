@@ -1133,6 +1133,10 @@ class EmployeeAgent:
         actions: list[dict] = []
         delegations: list[dict] = []
         self._task = task
+        # One id for the whole request, so agent_runs reads a delegation chain as one story.
+        from app.services.observability.agent_runs import current_run
+        self._run_id = getattr(self, "_run_id", None) or current_run.get() or uuid.uuid4().hex[:12]
+        current_run.set(self._run_id)
         # Set per-request context so _llm_call can attribute tokens to this agent.
         try:
             from app.core.token_context import set_agent_ctx
@@ -2141,10 +2145,26 @@ class EmployeeAgent:
                               "people up, and say plainly which contacts are still to be "
                               "found."},
                     {"type": "error", "tool": name, "message": "unread contact details"})
+        started = time.monotonic()
         result = self._dispatch_call(name, args, delegations)
+        self._record_tool(name, result, started)
         if key and not result[1].get("deferred"):
             cache[key] = result
         return result
+
+    def _record_tool(self, name: str, result, started: float) -> None:
+        """One row in agent_runs for this tool call. Recording is best-effort and silent."""
+        try:
+            from app.services.observability import agent_runs
+            ok, why = agent_runs.outcome(result)
+            agent_runs.record(
+                company_id=self.company_id, tool=name, ok=ok, error=why,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                agent_role=str(self.node.get("role") or ""), agent_name=str(self.node.get("name") or ""),
+                depth=self.depth, run_id=getattr(self, "_run_id", None),
+                session_id=getattr(self, "_chat_session_id", None))
+        except Exception:
+            pass
 
     def _finish_after_tool_round(self, done: list) -> bool:
         """A specialist may finish a fully answered factual query before another tool turn."""
@@ -3168,6 +3188,7 @@ class EmployeeAgent:
         log.info(f"[{self.node.get('role')}] delegating to {child.get('role')}: {subtask[:60]}")
         sub = agent_for(self.company_id, child, depth=self.depth + 1)
         sub._chat_session_id = getattr(self, "_chat_session_id", None)
+        sub._run_id = getattr(self, "_run_id", None)
         # Carried down, always. A boundary that stops at the first hop is not a boundary:
         # the restricted caller would simply delegate the forbidden thing one level deeper.
         sub._restricted = getattr(self, "_restricted", False)
