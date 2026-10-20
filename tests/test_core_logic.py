@@ -36,8 +36,17 @@ def test_anomaly_flags_ungrounded_figure(ceo):
 
 
 def test_anomaly_ok_when_grounded(ceo):
+    # Grounded means the figure is in what a tool returned this turn - a tool merely having
+    # run proves nothing (that gate let an invented keyword table through).
+    ceo._turn_evidence = ['{"revenue": 250000, "currency": "USD"}']
     flags = ceo._detect_anomalies("We hit $250,000 in revenue.", [{"type": "okrs_fetched"}])
     assert "ungrounded_figures" not in flags
+
+
+def test_anomaly_flags_a_figure_no_tool_returned(ceo):
+    ceo._turn_evidence = ['{"revenue": 90000}']
+    flags = ceo._detect_anomalies("Revenue is $250,000, up 40% on $180,000.", [{"type": "okrs_fetched"}])
+    assert "ungrounded_figures" in flags
 
 
 def test_anomaly_no_figure_no_flag(ceo):

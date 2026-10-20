@@ -265,7 +265,7 @@ def test_write_doc_retry_uses_one_directory_and_rejects_path_traversal(monkeypat
     # sandbox identity. Use inherited workspace ACLs for this file round-trip.
     parent = (Path(__file__).resolve().parents[1] / "storage").resolve()
     test_root = parent / f"test-proactive-{uuid4()}"
-    test_root.mkdir()
+    test_root.mkdir(parents=True)   # storage/ is not in a fresh checkout
     monkeypatch.setattr(reports, "_STORAGE_ROOT", test_root / "storage" / "research")
     service = reports.ResearchDeliverableService()
     rid = "9e6e0c3b-a35d-4569-92c2-6f28c9f961e1"

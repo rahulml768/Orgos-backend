@@ -27,21 +27,15 @@ def writer(**flags):
     return w
 
 
-def test_a_run_that_holds_sends_never_sends_directly():
-    assert writer()._sends_directly(Delivery(True)) is True        # the standing work's case
-    assert writer()._sends_directly(Delivery(False)) is False
-    assert writer(_hold_sends=True)._sends_directly(Delivery(True)) is False
-    # an unattended run is not, by itself, a held one: the department loop's own first
-    # emails go out under the workspace's delivery policy
-    assert writer(_restricted=True, _drafts_allowed=True)._sends_directly(Delivery(True)) is True
-
-
-def test_both_ways_out_of_the_writer_ask_the_same_question():
+def test_the_outreach_writer_has_no_way_to_send_directly():
+    """Casey once chose between sending and queueing by workspace policy (and the plan runner
+    held that choice). The direct path is gone: every email is queued for the founder, so
+    there is nothing left for a run to bypass - and nothing that may quietly come back."""
     src = (ROOT / "app/agents/sales/outreach_specialist.py").read_text(encoding="utf-8")
-    assert "if self._sends_directly():" in src                         # a reply to a lead
-    assert "if self._sends_directly(delivery):" in src                 # a first email
-    assert "if delivery.enabled:" not in src
-    assert "if SalesDeliveryService(self.company_id).enabled:" not in src
+    assert "_sends_directly" not in src
+    assert "SalesDeliveryService" not in src
+    assert "delivery.enabled" not in src
+    assert "never sends directly" in src
 
 
 def test_the_hold_is_carried_wherever_the_drafts_flag_is():
