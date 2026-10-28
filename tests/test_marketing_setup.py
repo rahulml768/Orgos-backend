@@ -146,3 +146,23 @@ def test_an_overlong_first_answer_gets_a_second_try_that_says_why(monkeypatch):
     monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
     docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None)
     assert len(docs) == 5 and 'REJECTED' in seen[1] and 'over 6000' in seen[1]
+
+
+def test_a_refused_search_is_told_to_the_reader_in_the_competitor_document(monkeypatch):
+    good = {k: 'Readable content for this document.' for k in setup.DOCUMENTS}
+    monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'documents': dict(good)})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None, [],
+                                 'Web search is unavailable right now (HTTP 432).')
+    competitor = next(d for d in docs if d['document_key'] == 'competitor_analysis')['content']
+    assert competitor.startswith('> **Not re-checked.**') and '432' in competitor
+    assert not next(d for d in docs if d['document_key'] == 'brand_voice')['content'].startswith('>')
+
+
+def test_no_note_when_search_worked_or_found_competitors(monkeypatch):
+    monkeypatch.setattr('app.core.tavily_client.unavailable_reason', lambda *a, **k: 'refused')
+    assert setup.search_down_note([{'name': 'Rival'}]) == ''
+    monkeypatch.setattr('app.core.tavily_client.unavailable_reason', lambda *a, **k: '')
+    assert setup.search_down_note([]) == ''
+    monkeypatch.setattr('app.core.tavily_client.unavailable_reason', lambda *a, **k: 'refused')
+    assert setup.search_down_note([]) == 'refused'

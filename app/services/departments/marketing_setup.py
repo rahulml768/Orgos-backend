@@ -119,8 +119,23 @@ def remove_unsupported(contents: dict, evidence: dict) -> dict:
     return cleaned
 
 
+def search_down_note(candidates: list[dict]) -> str:
+    """Why no new competitors were found, when the reason is that search itself was refused.
+
+    An empty search and a refused one look the same to the caller, and a document written on
+    the second reads as "these are the competitors", with no sign they were not re-checked.
+    """
+    if candidates:
+        return ''
+    try:
+        from app.core.tavily_client import unavailable_reason
+        return unavailable_reason()
+    except Exception:
+        return ''
+
+
 def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
-                    team: list[str] | None = None) -> list[dict]:
+                    team: list[str] | None = None, search_note: str = '') -> list[dict]:
     """Readable documents; facts, inferred strategy and unknowns remain distinct."""
     prompt = ('Prepare five readable Markdown marketing documents for THIS company. '
         'Return JSON {"documents": {"product_information":"markdown", "marketing_strategy":"markdown", '
@@ -165,6 +180,12 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
     if problem:
         raise ValueError('Research did not produce five complete documents within the size limit')
     contents = remove_unsupported(contents, {'four_week_plan': plan, 'discovered': candidates, 'recorded': evidence})
+    if search_note:
+        # Written by code, not by the model: the reader must be told, and a model can forget.
+        contents['competitor_analysis'] = (
+            '> **Not re-checked.** ' + search_note + ' The competitors below come from research saved '
+            'earlier. Run this again once search is back to refresh them.\n\n'
+            + contents['competitor_analysis'])
     sources = [{'kind': 'company_profile', 'label': 'Company profile and recorded website facts',
                 'url': (evidence.get('company') or {}).get('website')},
                {'kind': 'research', 'label': 'Recorded brand strategy and competitor research'}]
@@ -250,7 +271,8 @@ class MarketingSetup:
                 raise ValueError('Four-week plan unavailable; setup will retry')
             stage = 'documents'
             repo.progress_job(job, stage)
-            documents = write_documents(evidence, candidates, plan, team_lines(company_id))
+            documents = write_documents(evidence, candidates, plan, team_lines(company_id),
+                                        search_down_note(candidates))
             existing = {r['document_key']: r for r in repo.list(company_id)}
             repo.prepare(company_id, documents, None)
             for doc in documents:
