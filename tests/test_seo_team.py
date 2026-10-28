@@ -42,7 +42,8 @@ def test_the_slices_share_no_tool_and_use_only_tools_reese_has():
     tech, keyword, geo = TechnicalSeoSpecialist.TOOLS, KeywordSeoSpecialist.TOOLS, GeoSpecialist.TOOLS
     assert not (tech & keyword) and not (tech & geo) and not (keyword & geo)
     assert tech <= reese and keyword <= reese and geo <= reese   # a name that is not hers would be dropped
-    assert geo == {"ai_search_audit", "eeat_audit", "entity_analysis"}
+    assert geo == {"ai_visibility_scan", "ai_crawler_check", "ai_search_audit", "eeat_audit",
+                   "entity_analysis"}
 
 
 def test_a_specialist_is_offered_its_own_tools_and_families_only():

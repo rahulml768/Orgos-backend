@@ -207,7 +207,7 @@ class SeoSpecialist(ContentBaseAgent):
                 "the health of a site or page we can fetch - what it actually serves "
                 "right now, its technical setup, trust and citability signals",
                 ("site_audit", "seo_audit_deep_dive", "technical_seo_audit", "eeat_audit", "ai_search_audit",
-                 "ecommerce_seo_audit"),
+                 "ecommerce_seo_audit", "ai_visibility_scan", "ai_crawler_check"),
             ),
             # A tool may sit in more than one family - the families are a map of jobs, and
             # some tools genuinely do two. Measured: "map our topical authority" opened
@@ -600,6 +600,30 @@ class SeoSpecialist(ContentBaseAgent):
                 [],
             ),
             tool(
+                "ai_visibility_scan",
+                "Ask the AI answer engines (ChatGPT, Claude, Perplexity, Gemini, Grok, DeepSeek - "
+                "whichever are connected) the questions our buyers ask, and measure whether they "
+                "name us: mention rate and average list position per engine, share of voice "
+                "against competitors, the sites the engines cite, and the gaps - questions where "
+                "engines recommend a competitor and not us. Compares with the previous scan. "
+                "The way to answer 'does ChatGPT recommend us?'.",
+                {"questions": {"type": "array", "items": {"type": "string"},
+                               "description": "Buyer questions to ask. OMIT to write them from what the company sells"},
+                 "competitors": {"type": "array", "items": {"type": "string"},
+                                 "description": "Competitor names. OMIT to use the ones on file"},
+                 "count": {"type": "integer", "description": "How many questions to write when none are given (default 15, max 30)"}},
+                [],
+            ),
+            tool(
+                "ai_crawler_check",
+                "Check whether AI crawlers can reach our site at all: which of GPTBot, "
+                "OAI-SearchBot, ClaudeBot, PerplexityBot, Google-Extended and others robots.txt "
+                "blocks, whether an llms.txt exists, and whether the homepage has any text "
+                "without JavaScript (most AI crawlers do not run it).",
+                {"url": {"type": "string", "description": "Site to check. OMIT to use our own website (auto-filled)"}},
+                [],
+            ),
+            tool(
                 "entity_analysis",
                 "Extract the named entities (people, products, technologies, organisations, "
                 "concepts) a page actually covers, and - when competitors are given - which "
@@ -675,6 +699,10 @@ class SeoSpecialist(ContentBaseAgent):
             return self._eeat_audit(args)
         if name == "ai_search_audit":
             return self._ai_search_audit(args)
+        if name == "ai_visibility_scan":
+            return self._ai_visibility_scan(args)
+        if name == "ai_crawler_check":
+            return self._ai_crawler_check(args)
         return None
 
     # ── Tool implementations ───────────────────────────────────────────────────
@@ -3907,6 +3935,130 @@ class SeoSpecialist(ContentBaseAgent):
                             "fetched page, with the fix for each gap. Observed from the HTML - "
                             "claim nothing beyond the listed checks."},
             {"type": "ai_search_audit", "url": url, "agent": self.ROLE},
+        )
+
+    # ── AI visibility: what the engines actually say ────────────────────────────
+
+    def _ai_competitors(self, args: dict) -> list[str]:
+        given = [str(c).strip() for c in (args.get("competitors") or []) if str(c).strip()]
+        if given:
+            return given[:8]
+        try:
+            from app.repositories.search_config_repository import SearchConfigRepository
+            cfg = SearchConfigRepository().get(self.company_id) or {}
+            return [str(c).strip() for c in (cfg.get("competitors") or []) if str(c).strip()][:8]
+        except Exception:
+            return []
+
+    def _buyer_questions(self, count: int, competitors: list[str]) -> list[str]:
+        """Questions a buyer would type BEFORE they know us - which is the whole test.
+        A question naming us measures nothing; one naming a competitor is fine, buyers
+        ask 'alternatives to X'."""
+        topic = self._own_topic()
+        if not topic:
+            return []
+        name = (self._company_record().get("name") or "").strip()
+        data = self.llm_json(
+            f"Write {count} questions a potential buyer would type into ChatGPT or Perplexity "
+            "while looking for a product or service like the one described. Mix: 'best X for Y', "
+            "'how do I solve <problem>', 'X vs Y', 'alternatives to <competitor>', and questions "
+            "naming the buyer's situation. Plain buyer wording, no marketing language. "
+            f"NEVER include the company's own name ({name!r}). "
+            'Return JSON: {"questions": ["..."]}',
+            f"What the company sells: {topic}\nCompetitors: {', '.join(competitors) or 'unknown'}",
+            max_tokens=1500)
+        qs = [str(q).strip() for q in (data or {}).get("questions") or [] if str(q).strip()]
+        if name:
+            qs = [q for q in qs if name.lower() not in q.lower()]
+        return qs[:count]
+
+    def _ai_visibility_scan(self, args: dict):
+        from app.services.seo import ai_visibility_service as av
+        on, off = av.connected_engines()
+        if not on:
+            return self._err("ai_visibility_scan",
+                             "No AI engine is connected - none of the provider keys are set.")
+        name = (self._company_record().get("name") or "").strip()
+        if not name:
+            return self._err("ai_visibility_scan", "No company name on file to look for in the answers.")
+        competitors = self._ai_competitors(args)
+        questions = [str(q).strip() for q in (args.get("questions") or []) if str(q).strip()][:30]
+        if not questions:
+            count = max(5, min(int(args.get("count") or 15), 30))
+            questions = self._buyer_questions(count, competitors)
+        if not questions:
+            return self._err("ai_visibility_scan",
+                             "Nothing on file says what this company sells, so there are no buyer "
+                             "questions to ask. Ask what the business sells.")
+
+        result = av.scan(questions, name, self._known_domain(), competitors)
+
+        import json
+        mem = self._memory
+        before = {}
+        for row in mem.get_by_type(self.company_id, "ai_visibility_scan", limit=1):
+            try:
+                before = json.loads(str(row.get("content") or "").split(": ", 1)[-1]).get("mention_rate") or {}
+            except Exception:
+                before = {}
+        try:
+            mem.save(company_id=self.company_id, memory_type="ai_visibility_scan",
+                     title="AI visibility scan", content=av.snapshot(result),
+                     source=f"agent:{self.ROLE}", department_id=self._dept_id, agent_id=self._agent_id)
+        except Exception as e:
+            log.warning(f"ai visibility snapshot not saved: {e}")
+
+        rows = []
+        for eng, v in result["engines"].items():
+            if not v.get("answered"):
+                rows.append([eng, "failed", "", "", ""])
+                continue
+            was = before.get(eng)
+            change = "" if was is None else f"{v['mention_rate'] - was:+d} pts"
+            rows.append([eng + ("" if v["web_search"] else " (no web search)"),
+                         f"{v['mention_rate']}%", v["avg_position"] or "-",
+                         v["our_site_cited"], change])
+        for eng in off:
+            rows.append([eng, "not connected", "", "", ""])
+        self._publish_table(f"AI visibility - {name}",
+                            ["engine", "mentions us", "avg position", "our site cited", "vs last scan"], rows)
+        if result["gaps"]:
+            self._publish_table(f"AI visibility gaps - {name}", ["question", "engines named instead"],
+                                [[g["question"], ", ".join(g["competitors_named"])] for g in result["gaps"][:15]])
+        rates = ", ".join(f"{e} {v['mention_rate']}%" for e, v in result["engines"].items() if v.get("answered"))
+        self._auto_save(f"AI visibility scan, {len(questions)} buyer questions: {rates}; "
+                        f"{len(result['gaps'])} questions where a competitor is named and we are not")
+        return (
+            {"success": True, **{k: v for k, v in result.items() if k != "answers"},
+             "previous_mention_rate": before or None,
+             "sample_answers": [a for a in result["answers"] if "error" not in a][:6],
+             "instruction": "Report per engine: how often it names us, where, and the change since "
+                            "the last scan. Name the competitors taking our place and the top gaps, "
+                            "and say what content would close each - those are work for the content "
+                            "team. Engines listed as not connected were NOT asked: say so, never "
+                            "report them as 0%. An engine without web search answers from memory."},
+            {"type": "ai_visibility_scan", "agent": self.ROLE},
+        )
+
+    def _ai_crawler_check(self, args: dict):
+        url, err = self._resolve_url(args)
+        if err:
+            return err
+        from app.services.seo.ai_visibility_service import crawler_check
+        r = crawler_check(url)
+        rows = [[c["agent"], c["purpose"], "BLOCKED" if c["blocked"] else "allowed"] for c in r["crawlers"]]
+        self._publish_table(f"AI crawler access - {r['site']}", ["crawler", "used for", "robots.txt"], rows)
+        blocked = [c["agent"] for c in r["crawlers"] if c["blocked"]]
+        self._auto_save(f"AI crawler check for {r['site']}: blocked {', '.join(blocked) or 'none'}; "
+                        f"llms.txt {'present' if r['llms_txt'] else 'missing'}")
+        return (
+            {"success": True, **r, "blocked": blocked,
+             "instruction": "Say which AI crawlers are blocked and what each block costs: a blocked "
+                            "search or browsing agent means that engine cannot cite the site at all; "
+                            "a blocked training crawler only affects what future models learn. Note "
+                            "a missing llms.txt, and a homepage with almost no text without "
+                            "JavaScript, which most AI crawlers see as empty."},
+            {"type": "ai_crawler_check", "url": r["site"], "agent": self.ROLE},
         )
 
     @staticmethod

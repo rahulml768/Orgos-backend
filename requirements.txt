@@ -91,3 +91,4 @@ tzdata>=2024.1
 # Local AI-likeness scorer (GPT-2 via ONNX, no API key) - see predictability.py
 numpy
 sentry-sdk==2.72.0
+anthropic==2.3.0
