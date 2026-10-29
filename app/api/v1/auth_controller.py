@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import RedirectResponse
 from app.schemas.auth_schema import SignupRequest, LoginRequest, SyncUserRequest
 from app.core.container import container
 from app.core.dependencies import get_current_user
@@ -8,6 +9,54 @@ from app.core.logger import get_logger
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 log = get_logger(__name__)
+
+
+@router.get("/providers")
+def providers():
+    """Which ways of signing in this server offers - the buttons on the login page follow it."""
+    from app.services.company import google_signin
+    return success(data={"google": google_signin.enabled()})
+
+
+@router.get("/google/start")
+def google_start(next: str = ""):
+    """Send the browser to Google. A nonce goes in a cookie so only this browser can finish it."""
+    from app.services.company import google_signin
+    from app.core.config import FRONTEND_URL
+    try:
+        url, nonce = google_signin.start(next)
+    except AppException:
+        return RedirectResponse(f"{FRONTEND_URL}/login?error=google_off", status_code=302)
+    response = RedirectResponse(url, status_code=302)
+    response.set_cookie(google_signin.COOKIE, nonce, max_age=google_signin.STATE_TTL_SECONDS,
+                        path=google_signin.COOKIE_PATH, httponly=True, samesite="lax",
+                        secure=google_signin.REDIRECT_URI.startswith("https://"))
+    return response
+
+
+@router.get("/google/callback")
+def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    """Google sends the browser back here. The session token goes to the page in the URL fragment,
+    which is never sent to a server or written to an access log."""
+    from urllib.parse import quote
+    from app.services.company import google_signin
+    from app.core.config import FRONTEND_URL
+    if error or not code or not state:
+        return RedirectResponse(f"{FRONTEND_URL}/login?error=google_cancelled", status_code=302)
+    try:
+        result, next_path = google_signin.finish(code, state, request.cookies.get(google_signin.COOKIE))
+    except AppException as e:
+        log.warning(f"Google sign-in refused: {e.code}")
+        return RedirectResponse(f"{FRONTEND_URL}/login?error=google_failed", status_code=302)
+    except Exception as e:
+        log.error(f"Google sign-in failed: {type(e).__name__}: {e}")
+        return RedirectResponse(f"{FRONTEND_URL}/login?error=google_failed", status_code=302)
+    fragment = f"token={quote(result['access_token'])}"
+    if next_path:
+        fragment += f"&next={quote(next_path)}"
+    response = RedirectResponse(f"{FRONTEND_URL}/sso-callback#{fragment}", status_code=302)
+    response.delete_cookie(google_signin.COOKIE, path=google_signin.COOKIE_PATH)
+    return response
 
 
 @router.post("/signup")
