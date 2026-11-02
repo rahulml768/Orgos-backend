@@ -151,7 +151,44 @@ def _competitors(company_id: str) -> list[dict]:
             "domain": m.group(2).strip(),
             "what_they_do": m.group(3).split(". Positioning:")[0].strip()[:240],
         })
-    return out[:5]
+    # The ones the search found on its own. A founder who was never asked to name rivals has no
+    # researched ones, and the screen must not read as "no competitors" because of that. The
+    # founder's own named rivals come first; a search hit for the same company adds nothing.
+    for found in _discovered_competitors(company_id):
+        if found["name"].lower() not in seen:
+            seen.add(found["name"].lower())
+            out.append(found)
+    return out[:6]
+
+
+def _discovered_competitors(company_id: str) -> list[dict]:
+    """Companies marketing setup found by searching, saved as one memory with a JSON list."""
+    import json
+    from urllib.parse import urlsplit
+    from app.db.client import supabase
+
+    try:
+        rows = (supabase.table("memories").select("content,created_at")
+                .eq("company_id", company_id)
+                .eq("memory_type", "competitor_discovery")
+                .order("created_at", desc=True).limit(1).execute()).data or []
+        items = json.loads(str(rows[0].get("content") or "[]")) if rows else []
+    except Exception as e:
+        log.debug(f"discovered competitors read failed for {company_id}: {e}")
+        return []
+    out = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        url = str(item.get("url") or "")
+        out.append({
+            "name": str(item["name"])[:100],
+            "domain": (urlsplit(url).hostname or "").removeprefix("www."),
+            "what_they_do": str(item.get("reason") or "")[:240],
+            "url": url,
+            "found_by": "search",
+        })
+    return out
 
 
 def _open_questions(company_id: str) -> list[dict]:
