@@ -152,11 +152,33 @@ def test_a_refused_search_is_told_to_the_reader_in_the_competitor_document(monke
     good = {k: 'Readable content for this document.' for k in setup.DOCUMENTS}
     monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'documents': dict(good)})
     monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
-    docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None, [],
-                                 'Web search is unavailable right now (HTTP 432).')
+    saved = {'company': {'website': 'https://our.example'}, 'competitor_research': [{'name': 'Saved rival'}]}
+    docs = setup.write_documents(saved, [], None, [], 'Web search is unavailable right now (HTTP 432).')
     competitor = next(d for d in docs if d['document_key'] == 'competitor_analysis')['content']
     assert competitor.startswith('> **Not re-checked.**') and '432' in competitor
     assert not next(d for d in docs if d['document_key'] == 'brand_voice')['content'].startswith('>')
+
+
+def test_with_nothing_researched_the_competitor_page_asks_instead_of_guessing(monkeypatch):
+    famous_but_unsourced = {k: 'Readable content for this document.' for k in setup.DOCUMENTS}
+    famous_but_unsourced['competitor_analysis'] = '| HubSpot | https://hubspot.com | marketing automation |'
+    monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'documents': dict(famous_but_unsourced)})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None, [], '')
+    page = next(d for d in docs if d['document_key'] == 'competitor_analysis')['content']
+    assert 'HubSpot' not in page                                    # the model's names never reach the founder
+    assert 'No competitors researched yet' in page and 'Needs your input' in page
+    assert next(d for d in docs if d['document_key'] == 'brand_voice')['content'].startswith('Readable')
+
+
+def test_the_reason_search_was_refused_is_part_of_the_empty_page(monkeypatch):
+    good = {k: 'Readable content for this document.' for k in setup.DOCUMENTS}
+    monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'documents': dict(good)})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None, [],
+                                 'Web search is unavailable right now (HTTP 432).')
+    page = next(d for d in docs if d['document_key'] == 'competitor_analysis')['content']
+    assert '432' in page and 'Needs your input' in page
 
 
 def test_no_note_when_search_worked_or_found_competitors(monkeypatch):

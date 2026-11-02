@@ -82,13 +82,14 @@ def _search_queries(company: dict, description: str) -> list[str]:
         answer = ask_json(
             'You must find the companies a buyer would compare this one with. From the profile work out what '
             'it sells (a product or a service) and the JOB that does for its buyer, then write four DIFFERENT '
-            'web search queries that would surface the HOME PAGES of companies selling the same thing. Keep the '
-            'category words exactly as this company uses them for itself - do not paraphrase its own nouns into '
-            'something more generic - and phrase each query the way such a company describes itself on its own '
-            'site. Vary the angle: the category named as this company names it, plus "platform", "software" or '
-            '"agency" as fits; the same category with its buyer; the outcome the buyer wants; and a near '
-            'synonym of the category. Do not write "alternatives", "best" or "top" queries: they return lists '
-            'of tools, not the tools. Do not use the name of this company or any other. '
+            'web search queries that would surface the HOME PAGES of companies selling the same thing. Phrase '
+            'each the way such a company describes itself on its own site. Write two queries in the words this '
+            'company uses for what it sells, but ONLY where those are ordinary words a buyer would also type; a '
+            'label this company coined or branded for itself is not a category, and nobody else uses it, so '
+            'describe that thing by what it does instead. Write the other two in the plain words a buyer who '
+            'has never heard of this company would use for the same job, from different angles (the thing sold '
+            'with its buyer, and the outcome the buyer wants). Do not write "alternatives", "best" or "top" '
+            'queries: they return lists of tools, not the tools. Do not use the name of this company or any other. '
             'Return JSON {"job": "", "queries": ["", "", "", ""]}.\n'
             + json.dumps({'name': company.get('name'), 'industry': company.get('industry'),
                           'description': description}, default=str, ensure_ascii=False), 700)
@@ -254,7 +255,18 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
     if problem:
         raise ValueError('Research did not produce five complete documents within the size limit')
     contents = remove_unsupported(contents, {'four_week_plan': plan, 'discovered': candidates, 'recorded': evidence})
-    if search_note:
+    if not candidates and not evidence.get('competitor_research'):
+        # NOTHING was researched. A model asked for a competitor analysis anyway writes the famous
+        # names of the nearest big category from memory - with no source, for a different buyer. The
+        # page is written by code instead, and it asks the one person who knows.
+        contents['competitor_analysis'] = (
+            '> **No competitors researched yet.** ' + (search_note + ' ' if search_note else
+            'The web search did not turn up companies selling the same thing to the same buyer. ')
+            + 'We will not guess names for you.\n\n'
+            '**Needs your input:** which two or three companies do your customers compare you with?\n\n'
+            'Tell Alex their names in chat, or edit this page. The team then researches them, from their own '
+            'sites, and rewrites this analysis on evidence.')
+    elif search_note:
         # Written by code, not by the model: the reader must be told, and a model can forget.
         contents['competitor_analysis'] = (
             '> **Not re-checked.** ' + search_note + ' The competitors below come from research saved '
