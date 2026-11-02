@@ -684,6 +684,7 @@ class OnboardingService:
         """`modules` picks the parts of a department that comes in parts (Marketing) and is
         None when no choice was made, which installs everything as it always did."""
         installed = []
+        finishing: dict[str, str] = {}   # department id -> template name, wired after we return
 
         for template_id in template_ids:
             template = self._template_repo.get_template_with_employees(template_id)
@@ -725,20 +726,18 @@ class OnboardingService:
             })
 
             from app.services.departments.modules import keep
-            for emp in keep(template["name"], template.get("department_template_employees", []), modules):
-                self._dept_employee_repo.create({
+            self._dept_employee_repo.create_many([
+                {
                     "department_id": dept["id"],
                     "name": emp["name"],
                     "role": emp["role"],
                     "system_prompt": emp["system_prompt"],
                     "is_active": True,
-                })
+                }
+                for emp in keep(template["name"], template.get("department_template_employees", []), modules)
+            ])
 
             if template.get("name") == "Marketing":
-                from app.services.marketing_graph import wire_marketing_hierarchy
-                from app.services.workflow.workflow_service import WorkflowService
-                wire_marketing_hierarchy(dept["id"])
-                WorkflowService().sync_marketing_templates()
                 # THE VOICE GUIDE IS PART OF INSTALLING MARKETING, not a favour someone
                 # has to think to ask for. Every write tool Blake, Quinn, Elliot and the
                 # outreach specialist own already searches memory for it on every single
@@ -751,21 +750,22 @@ class OnboardingService:
                 # and a guide is an LLM round trip.
                 self._kickoff_brand_voice(company_id)
 
-            if template.get("name") == "Sales":
-                from app.services.sales_graph import wire_sales_hierarchy
-                from app.services.workflow.workflow_service import WorkflowService
-                wire_sales_hierarchy(dept["id"])
-                WorkflowService().sync_sales_templates()
-
-            if template.get("name") == "HR & People":
-                from app.services.hr_graph import wire_hr_hierarchy
-                wire_hr_hierarchy(dept["id"])
+            # The team EXISTS now; who reports to whom and the shared workflow catalogue follow
+            # behind. They were ~70 of the ~100 sequential database calls an install made, which
+            # is the minute the founder stared at a spinner on "Continue".
+            if template.get("name") in ("Marketing", "Sales", "HR & People"):
+                finishing[dept["id"]] = template["name"]
 
             log.info(f"Installed department '{template['name']}' for company {company_id}")
             installed.append(dept)
 
+        if finishing:
+            self._finish_installs_in_background(company_id, finishing)
+
         if installed:
-            if any(d.get('name') == 'Marketing' for d in installed):
+            if any(d.get('name') == 'Marketing' and d.get("id") not in finishing for d in installed):
+                # Reused team: nothing is being wired, so start the foundation now. For a new
+                # one it starts when the wiring is done (see _finish_installs).
                 from app.services.departments.marketing_setup import enqueue
                 enqueue(company_id)
             # Bust Alex's cached company snapshot so newly-installed teams show up
@@ -777,6 +777,48 @@ class OnboardingService:
                 pass
 
         return installed
+
+    @classmethod
+    def _finish_installs_in_background(cls, company_id: str, finishing: dict) -> None:
+        try:
+            threading.Thread(target=cls._finish_installs, args=(company_id, dict(finishing)),
+                             daemon=True).start()
+        except Exception as e:
+            log.warning(f"Install wiring could not be scheduled for {company_id}: {e}")
+            cls._finish_installs(company_id, finishing)
+
+    @staticmethod
+    def _finish_installs(company_id: str, finishing: dict) -> None:
+        """Wire the reporting lines, sync the workflow catalogue, then start the Marketing
+        foundation - in that order, because the foundation's specialists are found through the
+        graph. Each step is its own try: a failure is logged, and does not strand the rest."""
+        from app.services.workflow.workflow_service import WorkflowService
+        for dept_id, name in finishing.items():
+            try:
+                if name == "Marketing":
+                    from app.services.marketing_graph import wire_marketing_hierarchy
+                    wire_marketing_hierarchy(dept_id)
+                    WorkflowService().sync_marketing_templates()
+                elif name == "Sales":
+                    from app.services.sales_graph import wire_sales_hierarchy
+                    wire_sales_hierarchy(dept_id)
+                    WorkflowService().sync_sales_templates()
+                elif name == "HR & People":
+                    from app.services.hr_graph import wire_hr_hierarchy
+                    wire_hr_hierarchy(dept_id)
+            except Exception as e:
+                log.error(f"Wiring {name} ({dept_id}) failed for {company_id}: {type(e).__name__}: {e}")
+        if "Marketing" in finishing.values():
+            try:
+                from app.services.departments.marketing_setup import enqueue
+                enqueue(company_id)
+            except Exception as e:
+                log.error(f"Marketing foundation could not be started for {company_id}: {e}")
+        try:
+            from app.agents.ceo.agent import _invalidate_snapshot
+            _invalidate_snapshot(company_id)
+        except Exception:
+            pass
 
     def recommend_departments(
         self,

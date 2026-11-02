@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from app.workflows.engine import WorkflowEngine
 from app.workflows.seeds.marketing_workflows import MARKETING_WORKFLOW_SEEDS
 from app.workflows.seeds.sales_workflows import SALES_WORKFLOW_SEEDS
@@ -22,7 +24,21 @@ class WorkflowService:
 
     # ── Template sync (dynamic catalog - not hardcoded in executor) ───────────
 
+    # The seeds are constants in the code, the same for every company, so syncing them per
+    # install repeated ~40 database calls for nothing. Once per process, after a deploy.
+    _synced: dict[str, int] = {}
+    _sync_lock = threading.Lock()
+
     def _sync_department_templates(self, dept_name: str, seeds: list[dict]) -> int:
+        with self._sync_lock:
+            if dept_name in self._synced:
+                return self._synced[dept_name]
+            count = self._sync_department_templates_now(dept_name, seeds)
+            if count:
+                self._synced[dept_name] = count
+            return count
+
+    def _sync_department_templates_now(self, dept_name: str, seeds: list[dict]) -> int:
         tpl_id = self._repo.department_template_id_for_name(dept_name)
         if not tpl_id:
             log.warning(f"{dept_name} department template not found - skip workflow seed")

@@ -25,6 +25,13 @@ class BaseRepository(ABC, Generic[T]):
         result = self._db.table(self._table).insert(data).execute()
         return result.data[0]
 
+    def create_many(self, rows: list[dict]) -> list[T]:
+        """Insert several rows in ONE round trip. A team of 28 people written one call at a time
+        was 28 sequential trips to the database - the biggest part of the install wait."""
+        if not rows:
+            return []
+        return self._db.table(self._table).insert(rows).execute().data
+
     def update(self, id: UUID, data: dict) -> T:
         result = self._db.table(self._table).update(data).eq("id", str(id)).execute()
         return result.data[0]
