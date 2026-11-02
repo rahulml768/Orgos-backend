@@ -1,0 +1,4 @@
+# Files that run on the Linux server or in CI must keep LF, even when edited on Windows.
+*.sh text eol=lf
+deploy/** text eol=lf
+.github/workflows/*.yml text eol=lf
