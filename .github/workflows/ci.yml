@@ -1,7 +1,9 @@
 name: CI
 
-# Runs on Python 3.12, the version Render runs. The dev machine is on 3.14, where annotations
+# Runs on Python 3.12, the version the server runs. The dev machine is on 3.14, where annotations
 # are evaluated lazily, so a class of boot crash only shows up on 3.12 - this is where it does.
+#
+# A push to main that passes the tests is then deployed to the EC2 box (the `deploy` job).
 on:
   push:
     branches: [main]
@@ -12,6 +14,10 @@ on:
         description: "Run the whole unit suite, not just what changed"
         type: boolean
         default: false
+      deploy:
+        description: "Deploy to the EC2 server when the tests pass"
+        type: boolean
+        default: true
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -81,3 +87,54 @@ jobs:
       - name: Whole suite
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_suite }}
         run: python -m pytest -q -m "not integration and not llm"
+
+  deploy:
+    # Only main, only after the tests above pass. Until the three secrets exist the job says so
+    # and finishes green, so adding this file cannot break an existing pipeline.
+    needs: test
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # Two deploys at once would restart the app under each other; queue them, never cancel one midway.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ${{ secrets.EC2_USER }}
+      EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+    steps:
+      - name: Deploy over SSH
+        run: |
+          set -euo pipefail
+          if [ -z "$EC2_HOST" ] || [ -z "$EC2_SSH_KEY" ]; then
+            echo "::notice::Deploy skipped: set the EC2_HOST and EC2_SSH_KEY repository secrets (EC2_USER defaults to ubuntu)."
+            exit 0
+          fi
+          user="${EC2_USER:-ubuntu}"
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          # The server pulls with this run's own short-lived token, so it needs no stored GitHub
+          # credential. The token is masked in the log and expires when the run ends.
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ServerAliveInterval=15 "$user@$EC2_HOST" 'bash -s' <<REMOTE
+          set -euo pipefail
+          cd "\$HOME/Orgos-backend"
+          before=\$(git rev-parse HEAD)
+          auth=\$(printf 'x-access-token:%s' '${{ github.token }}' | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic \$auth" fetch --quiet origin main
+          git merge --ff-only '${{ github.sha }}'
+          bash deploy/deploy.sh "\$before"
+          REMOTE
+
+      - name: The public address answers
+        if: ${{ env.EC2_HOST != '' && env.EC2_SSH_KEY != '' }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS -m 10 https://api.agentra.live/health; then echo; exit 0; fi
+            sleep 5
+          done
+          echo "api.agentra.live did not answer"; exit 1
