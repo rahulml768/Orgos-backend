@@ -96,7 +96,7 @@ def main():
     director.depth = 0
     director._agents = types.SimpleNamespace(
         get_by_department=lambda dept_id: [a for a in AGENTS if a["role"] != "marketing_director"],
-        get_company=lambda cid: {"name": "Zavorik"},
+        get_company=lambda cid: {"name": "Agentra"},
     )
     director._memory = types.SimpleNamespace()
     director._recall_brand_profile = lambda: None

@@ -26,10 +26,10 @@ def entry(urn, name=None, role="ADMINISTRATOR"):
 def test_the_name_is_found_in_the_sibling_projection():
     """LinkedIn puts the urn in `organization` and the name in `organization~`, not
     together. Reading only the dict holding the urn returned every page unnamed."""
-    pages = _pages_from(acl(entry("urn:li:organization:111", "Zavorik AI"),
+    pages = _pages_from(acl(entry("urn:li:organization:111", "Agentra"),
                             entry("urn:li:organization:222", "Old Brand")))
     by_urn = {p["urn"]: p["name"] for p in pages}
-    assert by_urn["urn:li:organization:111"] == "Zavorik AI"
+    assert by_urn["urn:li:organization:111"] == "Agentra"
     assert by_urn["urn:li:organization:222"] == "Old Brand"
 
 
@@ -44,7 +44,7 @@ def test_a_locale_map_is_read_as_a_name():
 def test_the_numeric_id_travels_with_the_urn():
     """The publisher needs the urn; a person picking from a list needs the id to match
     it against the page URL they know."""
-    pages = _pages_from(acl(entry("urn:li:organization:987654321", "Zavorik AI")))
+    pages = _pages_from(acl(entry("urn:li:organization:987654321", "Agentra")))
     assert pages[0]["id"] == "987654321"
 
 
@@ -67,7 +67,7 @@ def test_two_urns_in_one_entry_leave_the_name_off():
     pages = _pages_from({"elements": [{
         "organization": "urn:li:organization:111",
         "parentOrganization": "urn:li:organization:999",
-        "organization~": {"localizedName": "Zavorik AI"},
+        "organization~": {"localizedName": "Agentra"},
     }]})
     assert {p["urn"] for p in pages} == {"urn:li:organization:111",
                                          "urn:li:organization:999"}
@@ -81,7 +81,7 @@ def test_a_page_name_is_refused_as_an_id(monkeypatch):
     written into the author field and every post would fail at publish time instead."""
     from app.services.social import linkedin_pages
 
-    out = linkedin_pages.choose_page("co-1", "Zavorik AI")
+    out = linkedin_pages.choose_page("co-1", "Agentra")
     assert out["ok"] is False
     assert "organization id" in out["error"]
 

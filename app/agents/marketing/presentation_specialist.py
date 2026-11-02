@@ -529,7 +529,7 @@ class PresentationSpecialist(ContentBaseAgent):
         """The slides with every line that drifted out of the deck's language put back in it.
 
         The planner is told the language by name and still lifts a phrase from the request:
-        an English deck asked for in Hinglish kept "Zavorik kya hai?" and "Is hafte ka kaam"
+        an English deck asked for in Hinglish kept "Agentra kya hai?" and "Is hafte ka kaam"
         as two of its six headlines. Telling it again does not stop that, so the lines are
         read once more by something asked only this, and code makes the changes - nothing
         is returned for a line already in the language, so a clean deck costs one short

@@ -228,7 +228,7 @@ class QualityGateMixin:
         return next(((r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
                      for r in rows or [] if (r.get("content") or "").strip()), "")
 
-    # ONE READ, ONE QUESTION. A Zavorik draft at the warm draft temperature scored 18% on
+    # ONE READ, ONE QUESTION. A Agentra draft at the warm draft temperature scored 18% on
     # ZeroGPT with about ten sentences that did not parse ("Lead follow-up tolerates fine
     # to tune before it is fit for use."); LanguageTool passed them - grammatical-looking
     # word salad - and the seven-part audit missed them among its other questions. The

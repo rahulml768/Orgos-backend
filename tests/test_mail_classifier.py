@@ -19,7 +19,7 @@ RECENT = (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()
 def _row(i, sender, subject, body, **extra):
     return {"id": f"m{i}", "company_id": "co-a", "source": "inbox", "attention": "surface",
             "is_correspondence": True, "received_at": RECENT, "thread_id": f"t{i}",
-            "original_from": sender, "original_to": "rahul@zavorik.com", "subject": subject,
+            "original_from": sender, "original_to": "rahul@agentra.live", "subject": subject,
             "raw": {"TextBody": body}, "mail_classified_at": None, "mail_category": None,
             "identity_status": None, **extra}
 

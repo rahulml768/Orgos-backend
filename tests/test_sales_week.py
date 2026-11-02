@@ -27,7 +27,7 @@ LEADS = [
     lead("Acme", state="outreach_blocked", reason="Delivery is not confirmed."),
     lead("Surfe", status="contacted", state="contacted", reason="First email delivered."),
     lead("Gone", state="contact_missing", reason="x", do_not_contact=True),
-    lead("Zavorik internal Sales delivery test", state="contact_missing", reason="x",
+    lead("Agentra internal Sales delivery test", state="contact_missing", reason="x",
          source_detail="sales-direct-self-test:fixture"),
 ]
 

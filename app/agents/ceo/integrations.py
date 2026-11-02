@@ -32,7 +32,7 @@ log = get_logger(__name__)
 class IntegrationsMixin:
     """Connection checks, action drafting, and the placeholder refusal. Mixed into CeoAgent."""
 
-    # Platforms that REQUIRE a Zavorik AI connection to actually execute (post/send/ads).
+    # Platforms that REQUIRE a Agentra connection to actually execute (post/send/ads).
     _PUBLISH_PLATFORMS = {
         "linkedin": "LinkedIn - organic posts on a profile/company page",
         "twitter": "Twitter / X - tweets",

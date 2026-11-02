@@ -123,12 +123,12 @@ async def main(create: bool) -> int:
     print("landing_url:", url)
     res = await api.create_search_campaign(
         company_id,
-        name="Zavorik Live Probe Search",
+        name="Agentra Live Probe Search",
         daily_budget=50,  # USD monthly-ish → ~$1.67/day, PAUSED
         final_url=url,
         objective="Live probe — do not enable",
-        keywords=["zavorik probe"],
-        headlines=["Zavorik probe", "Do not enable", "Test campaign"],
+        keywords=["agentra probe"],
+        headlines=["Agentra probe", "Do not enable", "Test campaign"],
         descriptions=["Paused probe campaign. Safe to delete.",
                       "Created by OrgOS live wiring check."],
         status="PAUSED",

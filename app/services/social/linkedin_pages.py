@@ -208,7 +208,7 @@ def _pages_from(result: dict) -> list[dict]:
             val = node.get(key)
             if isinstance(val, str) and val.strip():
                 return val.strip()[:120]
-        # `localized` maps a locale to the name: {"en_US": "Zavorik AI"}.
+        # `localized` maps a locale to the name: {"en_US": "Agentra"}.
         loc = node.get("localized")
         if isinstance(loc, dict):
             for val in loc.values():

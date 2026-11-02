@@ -285,7 +285,7 @@ def _spec_performance(days: int, totals: dict, camps: list, keywords: list,
         ],
         "sections": sections,
         "action_plan": actions,
-        "footer": "Live Google Ads · Performance report · Zavorik",
+        "footer": "Live Google Ads · Performance report · Agentra",
     }
     xrows = [[c.get("name"), c.get("status"), _money(c.get("spend")),
               _num(c.get("conversions")), _money(c.get("cpa")), _num(c.get("roas"))]
@@ -350,7 +350,7 @@ def _spec_campaigns(days: int, camps: list, tracking_ok: bool, findings: list) -
             "🟢 Healthy · 🟡 Needs attention · 🔴 Critical — based on measured spend/conversions.",
         ],
         "sections": sections,
-        "footer": "Live Google Ads · Campaign report · Zavorik",
+        "footer": "Live Google Ads · Campaign report · Agentra",
     }
     return spec, [
         "Campaign", "Status", "Type", "Budget/day", "Spend", "Impr", "Clicks", "CTR",
@@ -425,7 +425,7 @@ def _spec_keywords(days: int, keywords: list) -> tuple:
         "action_plan": actions or [{
             "priority": "low", "action": "No clear pause/scale actions from this window",
             "impact": "—", "effort": "—", "when": "Later"}],
-        "footer": "Live Google Ads · Keyword report · Zavorik",
+        "footer": "Live Google Ads · Keyword report · Agentra",
     }
     return spec, [
         "Keyword", "Campaign", "Ad group", "Match", "Status", "Impr", "Clicks",
@@ -487,7 +487,7 @@ def _spec_search_terms(days: int, terms: list) -> tuple:
             "action": f"Add negatives: {', '.join(negs[:8])}",
             "impact": "Cut irrelevant spend", "effort": "Low", "when": "Today",
         }] if negs else []),
-        "footer": "Live Google Ads · Search terms · Zavorik",
+        "footer": "Live Google Ads · Search terms · Agentra",
     }
     xrows = [[t.get("term"), t.get("campaign"), _money(t.get("cost")),
               _num(t.get("clicks")), _num(t.get("conversions"))] for t in terms]
@@ -550,7 +550,7 @@ def _spec_ads(days: int, ads: list) -> tuple:
         ],
         "summary": ["Compare creatives by CPA and CTR — replace weak RSAs, don't guess policy."],
         "sections": sections,
-        "footer": "Live Google Ads · Ad report · Zavorik",
+        "footer": "Live Google Ads · Ad report · Agentra",
     }
     return spec, [
         "Ad ID", "Campaign", "Ad group", "Status", "Approval", "Impr", "Clicks",
@@ -605,7 +605,7 @@ def _spec_budget(days: int, camps: list) -> tuple:
         ],
         "summary": ["Budget changes are Tier 2 — propose, don't auto-raise."],
         "sections": sections,
-        "footer": "Live Google Ads · Budget report · Zavorik",
+        "footer": "Live Google Ads · Budget report · Agentra",
     }
     return spec, [
         "Campaign", "Daily budget", "Period budget", "Spend", "Utilization",
@@ -666,7 +666,7 @@ def _spec_conversions(days: int, health: dict) -> tuple:
             health.get("instruction") or "",
         ],
         "sections": sections,
-        "footer": "Live Google Ads · Conversion tracking · Zavorik",
+        "footer": "Live Google Ads · Conversion tracking · Agentra",
     }
     return spec, ["Action", "Status", "Goal", "Category", "Conversions", "Health"], rows
 
@@ -726,7 +726,7 @@ def _spec_account_health(days: int, health: dict, findings: list, camps: list,
             health.get("instruction") or "",
         ],
         "sections": sections,
-        "footer": "Live Google Ads · Account health · Zavorik",
+        "footer": "Live Google Ads · Account health · Agentra",
     }
     rows = [[c["label"], c["status"], c["detail"]] for c in checks]
     return spec, ["Check", "Status", "Detail"], rows

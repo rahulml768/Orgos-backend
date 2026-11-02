@@ -27,8 +27,8 @@ def own_company_context(company: dict, options: list[str]) -> dict | None:
     website = str(company.get("website") or company.get("url") or company.get("domain") or "").strip()
     domain = _domain(website)
     names = {_name(name)} - {""}
-    # A stored 'Zavorik AI' at zavorik.com is also referred to as 'Zavorik'. Domain
-    # aliases require an exact host match: zavorik.com.evil must remain external.
+    # A stored 'Agentra' at agentra.live is also referred to as 'Agentra'. Domain
+    # aliases require an exact host match: agentra.live.evil must remain external.
     first = domain.split(".")[0] if domain else ""
     if first and _name(name).split()[:1] == [first] and len(first) >= 4:
         names.add(first)

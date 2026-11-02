@@ -57,17 +57,17 @@ def main():
     casey = agent_for(cid, node)
     # These exact saved steps are the owner's enabled inbound campaign. Cold
     # researched accounts keep their individual approval gate.
-    steps = [{"delay_days": 0, "subject": "Your enquiry about Zavorik",
-              "body": "Hi {first_name},\n\nThanks for reaching out about Zavorik. Alex coordinates AI employees for Marketing and Sales. Which sales or marketing task would you like your team to handle first?\n\nRahul\nZavorik\n\nReply 'stop' if you do not want further email."}]
+    steps = [{"delay_days": 0, "subject": "Your enquiry about Agentra",
+              "body": "Hi {first_name},\n\nThanks for reaching out about Agentra. Alex coordinates AI employees for Marketing and Sales. Which sales or marketing task would you like your team to handle first?\n\nRahul\nAgentra\n\nReply 'stop' if you do not want further email."}]
     result, _ = casey._execute_extra("configure_sales_automation", {
         "enabled": True, "provider": "gmail", "sender_email": email,
         "sources": ["form"], "include_qualified": False, "steps": steps})
     if not result.get("success"):
         raise RuntimeError(result.get("error") or "Could not enable inbound Sales")
     run_id = uuid.uuid4().hex[:12]
-    subject = f"Zavorik Sales self-test {run_id}"
+    subject = f"Agentra Sales self-test {run_id}"
     test_steps = [{"delay_days": 0, "subject": subject,
-                   "body": f"Rahul, this is your authorized Sales runtime self-test ({run_id}).\n\nIt checks the real lead capture, durable enrollment, Casey's configured Gmail sender, email delivery and saved conversation. This is an internal test, not a customer offer.\n\nZavorik Sales"}]
+                   "body": f"Rahul, this is your authorized Sales runtime self-test ({run_id}).\n\nIt checks the real lead capture, durable enrollment, Casey's configured Gmail sender, email delivery and saved conversation. This is an internal test, not a customer offer.\n\nAgentra Sales"}]
     report = {"company_id": cid, "run_id": run_id, "subject": subject,
               "sender": email, "recipient": email, "buyer_segment": args.buyer_segment,
               "automation_enabled": True, "automatic_sources": ["form"],
@@ -82,7 +82,7 @@ def main():
     try:
         repo = LeadRepository()
         lead = repo.capture(cid, {"email": email, "name": "Rahul - internal self-test",
-            "company_name": "Zavorik internal runtime test", "source": "form",
+            "company_name": "Agentra internal runtime test", "source": "form",
             "source_detail": f"sales-runtime-self-test:{run_id}",
             "message": "Owner authorized delivery test only; not a real sales prospect."})
         if not lead:

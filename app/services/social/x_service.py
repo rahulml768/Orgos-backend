@@ -138,7 +138,7 @@ class XService:
                 if "tweet.write" not in granted:
                     return {"success": False,
                             "error": "Posting permission was not granted. Connect again and "
-                                     "allow Zavorik to post."}
+                                     "allow Agentra to post."}
                 me = await c.get(f"{_API}/users/me",
                                  headers={"Authorization": f"Bearer {body['access_token']}"})
                 user = ((me.json() or {}).get("data") or {}) if me.status_code == 200 else {}

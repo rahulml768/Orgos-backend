@@ -8,9 +8,9 @@ from app.agents.sales.outreach_specialist import OutreachSpecialist
 from app.repositories.conversation_repository import MessageRepository
 
 
-COPY = {"subject": "A product demo?", "body": "Hi Acme team,\nYour site describes team inbox software. Zavorik coordinates Marketing and Sales AI employees. Would a product demo next week be useful?\nRahul Mittal, Zavorik\nReply no thanks and I will stop."}
+COPY = {"subject": "A product demo?", "body": "Hi Acme team,\nYour site describes team inbox software. Agentra coordinates Marketing and Sales AI employees. Would a product demo next week be useful?\nRahul Mittal, Agentra\nReply no thanks and I will stop."}
 LEAD = {"id": "lead", "email": "hello@acme.example", "company_name": "Acme"}
-COMPANY = {"name": "Zavorik", "description": "Zavorik coordinates Marketing and Sales AI employees."}
+COMPANY = {"name": "Agentra", "description": "Agentra coordinates Marketing and Sales AI employees."}
 RESEARCH = "https://acme.example: Acme provides shared inbox software for business teams."
 OUTBOUND = {"id": "sent", "direction": "outbound", "subject": "Our earlier note",
     "body": "Our actual prior email to Acme.", "sent_at": "2026-10-01T10:00:00+00:00"}
@@ -41,7 +41,7 @@ def writer(monkeypatch):
 
 
 def followup(agent, **kwargs):
-    return agent.deliver_followup(LEAD, COMPANY, RESEARCH, "Rahul Mittal, Zavorik", **kwargs)
+    return agent.deliver_followup(LEAD, COMPANY, RESEARCH, "Rahul Mittal, Agentra", **kwargs)
 
 
 def test_followup_uses_saved_sent_history_and_fresh_recipient_facts_only(writer):
@@ -68,7 +68,7 @@ def test_double_escaped_paragraphs_are_readable_in_review_and_actual_delivery(wr
 
     def model(prompt, evidence, **kwargs):
         if prompt.startswith("Check recipient facts"):
-            assert "\nRahul Mittal, Zavorik\n" in prompt
+            assert "\nRahul Mittal, Agentra\n" in prompt
             assert "\\nRahul Mittal" not in prompt
             return {"unsupported": []}
         return {**COPY, "body": COPY["body"].replace("\n", "\\n")}
@@ -162,7 +162,7 @@ def test_defaults_do_not_invent_a_next_week_campaign(writer):
 def test_first_contact_honors_purpose_and_complete_sender_description(writer):
     agent, state = writer
     company = {**COMPANY, "description": "Known product fact. " * 1000 + "A fact at the end."}
-    assert agent.deliver_first_contact(LEAD, company, RESEARCH, "Rahul Mittal, Zavorik",
+    assert agent.deliver_first_contact(LEAD, company, RESEARCH, "Rahul Mittal, Agentra",
         purpose="Invite to a product demo next week.")["status"] == "sent"
     facts = json.loads(state["drafts"][0][0].split("SUPPLIED FACTS:\n", 1)[1])
     assert facts["sender_description"] == company["description"]
@@ -173,14 +173,14 @@ def test_first_contact_honors_purpose_and_complete_sender_description(writer):
 def test_batch_research_is_limited_to_the_actual_recipient(writer):
     agent, state = writer
     research = "### Other company (lead_id other)\nForeign acquisition claim.\n### Acme (lead_id lead)\n" + RESEARCH
-    agent.deliver_first_contact(LEAD, COMPANY, research, "Rahul Mittal, Zavorik")
+    agent.deliver_first_contact(LEAD, COMPANY, research, "Rahul Mittal, Agentra")
     assert "Foreign acquisition" not in state["drafts"][0][1]
     assert RESEARCH in state["drafts"][0][1]
 
 
 def test_missing_recipient_in_batch_research_cannot_send(writer):
     agent, _ = writer
-    result = agent.deliver_first_contact(LEAD, COMPANY, "### Other company (lead_id other)\nForeign fact.", "Rahul Mittal, Zavorik")
+    result = agent.deliver_first_contact(LEAD, COMPANY, "### Other company (lead_id other)\nForeign fact.", "Rahul Mittal, Agentra")
     assert result["status"] == "not_sent"
     agent._llm_json_ctx.assert_not_called()
     agent._send_outreach_email.assert_not_called()

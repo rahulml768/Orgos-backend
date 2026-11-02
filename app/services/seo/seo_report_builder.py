@@ -2004,7 +2004,7 @@ def self_check(bundle: dict) -> list[str]:
                        f"{len(i.get('affected_pages') or [])}")
 
     # A finding may only point at pages this run actually opened. Compared without the
-    # trailing slash, because "zavorik.com" and "zavorik.com/" are the same page written two
+    # trailing slash, because "agentra.live" and "agentra.live/" are the same page written two
     # ways - a real inconsistency in the report, but not a page nobody visited.
     if crawled:
         # ...and without the scheme, for the same reason: a finding located from the crawl
@@ -3519,7 +3519,7 @@ def _executive_html_spec(preview: dict, clean: str, page_count: int) -> dict:
         ],
         "sections": sections,
         "action_plan": action_plan,
-        "footer": "Executive Report · Detected by Reese (SEO Specialist) · Zavorik AI",
+        "footer": "Executive Report · Detected by Reese (SEO Specialist) · Agentra",
         "report_variant": "seo_executive",
     }
 
@@ -3635,6 +3635,6 @@ def _deep_dive_html_spec(
         "scores": [{"label": s["label"], "value": s["value"]} for s in scores],
         "sections": sections,
         "action_plan": action_plan,
-        "footer": "Deep Dive · Detected by Reese (SEO Specialist) · Zavorik AI",
+        "footer": "Deep Dive · Detected by Reese (SEO Specialist) · Agentra",
         "report_variant": "seo_deep_dive",
     }

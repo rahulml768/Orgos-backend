@@ -88,7 +88,7 @@ def scoped_worker(monkeypatch):
     from app.services.departments.lead_replies import LeadReplies
     from app.services.outreach.sales_automation_service import SalesAutomationService
     state = {"calls": [], "monitoring": True, "company": {
-        "id": "a", "name": "Zavorik", "timezone": "Asia/Calcutta",
+        "id": "a", "name": "Agentra", "timezone": "Asia/Calcutta",
         "guardrails": {"sales_delivery": {"enabled": True, "max_daily_emails": 10}}}}
     monkeypatch.setattr(CompanyRepository, "get_by_id", lambda self, cid: state["company"])
     state["departments"] = [{"id": "sales", "name": "Sales"}, {"id": "marketing", "name": "Marketing"},
@@ -237,7 +237,7 @@ def test_bounded_worker_persists_tick_outcomes_and_stops_without_repeating_work(
     monkeypatch.setattr(worker, "run_tick", tick)
     status = tmp_path / "status.json"
     report = worker.run_worker("a", status, interval_seconds=1800, max_ticks=2, stop_event=Event())
-    assert calls == [("a", {"expected_company_name": "Zavorik", "include_marketing": False})] * 2
+    assert calls == [("a", {"expected_company_name": "Agentra", "include_marketing": False})] * 2
     assert waits == [1800]
     assert report["status"] == "stopped" and report["tick_count"] == 2
     assert report["next_tick_at"] is None and len(report["recent_ticks"]) == 2
@@ -253,7 +253,7 @@ def test_direct_first_email_and_followup_use_bounded_delivery_with_the_actual_pu
     company = {"id": "a", "guardrails": {"sales_delivery": {"enabled": True}}}
     writer = {"id": "casey", "role": SALES.outreach_role, "name": "Casey"}
     monkeypatch.setattr(AgentRepository, "get_by_department", lambda self, did: [writer])
-    monkeypatch.setattr(DepartmentLoop, "_sender", staticmethod(lambda c: "Rahul Mittal, Zavorik"))
+    monkeypatch.setattr(DepartmentLoop, "_sender", staticmethod(lambda c: "Rahul Mittal, Agentra"))
     monkeypatch.setattr(DepartmentLoop, "_specialist", lambda *a: pytest.fail("Direct standing email opened an unbounded agent run"))
     monkeypatch.setattr(InitiativeRunner, "_approvals_since", staticmethod(lambda *a: []))
     monkeypatch.setattr(sales_delivery_service, "delivery_receipts", lambda *a, **k: list(sent))
@@ -276,4 +276,4 @@ def test_direct_first_email_and_followup_use_bounded_delivery_with_the_actual_pu
         assert result["status"] == "done" and result["queued"] == ["buyer"]
     assert [row[0] for row in calls] == ["first", "followup"]
     assert all(row[2] == why + "\n\n" + ask for row in calls)
-    assert all(row[3] == "Rahul Mittal, Zavorik" for row in calls)
+    assert all(row[3] == "Rahul Mittal, Agentra" for row in calls)

@@ -20,13 +20,13 @@ def _wire(agent, role: str, name: str):
     agent.depth = 0
     agent._task = (
         "Improve company reputation on LinkedIn and Instagram with posts "
-        "about Zavorik — AI workforce platform for founders."
+        "about Agentra — AI workforce platform for founders."
     )
     agent._agents = types.SimpleNamespace(
         get_company=lambda cid: {
-            "name": "Zavorik",
+            "name": "Agentra",
             "description": "AI workforce platform — hire AI employees that run marketing, sales, ops.",
-            "website": "https://zavorik.com",
+            "website": "https://agentra.live",
             "industry": "B2B SaaS",
         },
         get_children=lambda *a, **k: [],
@@ -62,7 +62,7 @@ def _wire(agent, role: str, name: str):
         "core_worldview": "Founders should run a full team without hiring a full team.",
     }
     agent._brand_profile_block = lambda: (
-        "BRAND: Zavorik — AI workforce platform. Positioning: AI employees that ship "
+        "BRAND: Agentra — AI workforce platform. Positioning: AI employees that ship "
         "real work for founders. Not another chatbot."
     )
     agent._brand_voice_snippet = lambda: (
@@ -101,7 +101,7 @@ def main():
     from app.agents.marketing.social_media_manager import SocialMediaManager
     from app.services.content.content_critic import ContentCritic
 
-    topic = "rebuilding Zavorik's reputation on social — why AI employees beat empty chatbots"
+    topic = "rebuilding Agentra's reputation on social — why AI employees beat empty chatbots"
 
     print("1) BLAKE write_social_posts (critique wired via _llm_json_ctx)…")
     blake = _wire(ContentWriter.__new__(ContentWriter), "content_writer", "Blake")
@@ -171,8 +171,8 @@ def main():
     if sample:
         verdict = ContentCritic().review(
             sample,
-            sources="Zavorik AI workforce platform for founders",
-            company_name="Zavorik",
+            sources="Agentra workforce platform for founders",
+            company_name="Agentra",
             channel="linkedin",
         )
         d = verdict.as_dict() if hasattr(verdict, "as_dict") else dict(verdict)
@@ -207,7 +207,7 @@ def main():
                 return {}
         cal.CalendarService = FakeCal  # type: ignore
 
-        li_copy = sample or "Zavorik ships AI employees that do real work — not another chatbot demo."
+        li_copy = sample or "Agentra ships AI employees that do real work — not another chatbot demo."
         # Run improve path inside schedule
         sres, saction = quinn._schedule_social_post({
             "platform": "linkedin",

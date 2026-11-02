@@ -242,7 +242,7 @@ def _stored(monkeypatch, msg):
 MESSAGE = {
     "messageId": "gm-1", "threadId": "th-1",
     "sender": "Priya Nair <priya@northwind.co.uk>",
-    "to": "info@zavorik.com",
+    "to": "agentra69@gmail.com",
     "subject": "Pricing for 12",
     "messageText": "What does it cost?",
     "labelIds": ["INBOX", "CATEGORY_UPDATES"],
@@ -257,7 +257,7 @@ def test_the_headers_arrive_structured_so_nothing_has_to_be_parsed(monkeypatch):
     the point, nothing to get wrong."""
     fields = _stored(monkeypatch, MESSAGE)
     assert fields["original_from"] == "priya@northwind.co.uk"
-    assert fields["original_to"] == "info@zavorik.com"
+    assert fields["original_to"] == "agentra69@gmail.com"
     assert fields["extracted_from"] == "gmail"
 
 

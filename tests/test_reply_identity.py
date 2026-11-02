@@ -23,7 +23,7 @@ from app.services.inbox.reply_identity_service import ReplyIdentityService, addr
 
 COMPANY = "co-1"
 ROW = {"id": "e-1", "company_id": COMPANY, "kind": "request",
-       "original_to": "info@zavorik.com", "subject": "Fwd: Proposal"}
+       "original_to": "agentra69@gmail.com", "subject": "Fwd: Proposal"}
 
 
 class _Identity(ReplyIdentityService):
@@ -61,10 +61,10 @@ class _Identity(ReplyIdentityService):
 # ── Resolving ───────────────────────────────────────────────────────────────────
 
 def test_an_address_a_connected_account_claims_is_resolved():
-    s = _Identity(claims=["info@zavorik.com"])
+    s = _Identity(claims=["agentra69@gmail.com"])
     out = s.resolve(ROW)
     assert out["identity_status"] == "resolved"
-    assert out["reply_from"] == "info@zavorik.com"
+    assert out["reply_from"] == "agentra69@gmail.com"
     assert out["reply_account_ref"] == "acc-1"
     assert s.asked == []
 
@@ -87,7 +87,7 @@ def test_a_lookup_that_could_not_run_does_not_resolve():
         def _account_for(self, company_id, address):
             return None      # what the real one returns when the lookup raises
 
-    out = _Broken(claims=["info@zavorik.com"]).resolve(ROW)
+    out = _Broken(claims=["agentra69@gmail.com"]).resolve(ROW)
     assert out["identity_status"] == "ask"
 
 
@@ -118,10 +118,10 @@ def test_a_status_is_always_written():
 def test_the_question_names_the_addresses_we_already_know():
     """Naming the real options turns the question from something the founder composes
     into something they pick - and a question that is easy to answer gets answered."""
-    s = _Identity(claims=[], known=["rahul@zavorik.com"])
+    s = _Identity(claims=[], known=["rahul@agentra.live"])
     s.resolve(ROW)
-    assert "rahul@zavorik.com" in s.asked[0]
-    assert "info@zavorik.com" in s.asked[0]
+    assert "rahul@agentra.live" in s.asked[0]
+    assert "agentra69@gmail.com" in s.asked[0]
 
 
 def test_the_real_question_explains_the_consequence():
@@ -140,8 +140,8 @@ def test_the_question_is_about_the_address_not_the_email():
     message that ever comes to it."""
     from app.services.inbox.reply_identity_service import question_subject_id
 
-    assert question_subject_id("info@zavorik.com") == question_subject_id("INFO@Zavorik.com ")
-    assert question_subject_id("info@zavorik.com") != question_subject_id("rahul@zavorik.com")
+    assert question_subject_id("agentra69@gmail.com") == question_subject_id("AGENTRA69@Gmail.com ")
+    assert question_subject_id("agentra69@gmail.com") != question_subject_id("rahul@agentra.live")
 
 
 def test_asking_twice_about_the_same_address_is_impossible():
@@ -165,10 +165,10 @@ def test_one_answer_unblocks_everything_that_was_waiting():
 # ── The answer ──────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("answer,expected", [
-    ("info@zavorik.com", ["info@zavorik.com"]),
-    ("use info@zavorik.com for that one", ["info@zavorik.com"]),
-    ("Reply from INFO@Zavorik.com please", ["info@zavorik.com"]),
-    ("info@zavorik.com or rahul@zavorik.com", ["info@zavorik.com", "rahul@zavorik.com"]),
+    ("agentra69@gmail.com", ["agentra69@gmail.com"]),
+    ("use agentra69@gmail.com for that one", ["agentra69@gmail.com"]),
+    ("Reply from AGENTRA69@Gmail.com please", ["agentra69@gmail.com"]),
+    ("agentra69@gmail.com or rahul@agentra.live", ["agentra69@gmail.com", "rahul@agentra.live"]),
     ("the first one", []),
     ("", []),
 ])
@@ -181,9 +181,9 @@ def test_the_answer_is_remembered_on_the_account_not_the_email():
     """One answer, permanently. Otherwise the next customer who writes to info@ produces
     the same question, and a question asked twice is one that stops being read."""
     s = _Identity(claims=[])
-    out = s.record_from_answer(COMPANY, "reply from info@zavorik.com")
+    out = s.record_from_answer(COMPANY, "reply from agentra69@gmail.com")
     assert out["recorded"] is True
-    assert s.remembered == ["info@zavorik.com"]
+    assert s.remembered == ["agentra69@gmail.com"]
 
 
 def test_an_answer_naming_no_address_records_nothing():

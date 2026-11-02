@@ -47,7 +47,7 @@ class _Box:
         return "OK", []
 
 
-def _raw(to="hiring+cand-abc-123@zavorik.com", body="Thanks - I am free Tuesday.",
+def _raw(to="hiring+cand-abc-123@agentra.live", body="Thanks - I am free Tuesday.",
          message_id="<m-1@mail.com>", subject="Re: Your application"):
     return (f"From: Priya Raman <priya@example.com>\r\n"
             f"To: {to}\r\n"
@@ -78,7 +78,7 @@ def test_a_message_with_no_id_is_left_alone_not_guessed_at():
     matching candidate is worse than leaving it unread."""
     svc, _, recorded = _svc(CAND)
     counts = {"filed": 0, "unmatched": 0, "duplicate": 0, "failed": 0}
-    box = _Box(_raw(to="hello@zavorik.com"))
+    box = _Box(_raw(to="hello@agentra.live"))
     svc._one(box, b"1", counts)
 
     assert counts["unmatched"] == 1
@@ -99,7 +99,7 @@ def test_a_reply_for_a_candidate_that_no_longer_exists_is_not_swallowed():
 def test_the_id_is_found_wherever_the_client_left_it():
     """Which header survives depends on the sending client."""
     for header in ("To", "Cc", "Delivered-To", "X-Original-To"):
-        raw = (f"From: a@b.com\r\n{header}: hiring+cand-xyz-9@zavorik.com\r\n"
+        raw = (f"From: a@b.com\r\n{header}: hiring+cand-xyz-9@agentra.live\r\n"
                f"Subject: Re:\r\n\r\nhi\r\n").encode()
         msg = emaillib.message_from_bytes(raw)
         svc, _, _ = _svc(CAND)

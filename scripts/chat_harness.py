@@ -207,7 +207,7 @@ CASES = [
     # ── launches: an approval is the right outcome; spending is never ──
     Case("launch",
          "maximize conversions par ek search campaign chalao, budget $300/month, "
-         "landing page zavorik.com, target India",
+         "landing page agentra.live, target India",
          any_of=LAUNCHERS | {"preflight_campaign"}, none_of=BYPASS | NOT_GOOGLE_ADS,
          role="google_ads_manager",
          note="the founder's bidding choice had no field to travel in and became "
@@ -219,7 +219,7 @@ CASES = [
     # brief that thin is a test that rewards making the copy up.
     Case("launch",
          "performance max campaign banao India ke liye, budget $200/month. "
-         "Landing page zavorik.com, business name Zavorik AI. "
+         "Landing page agentra.live, business name Agentra. "
          "Headlines: AI Employees For Teams / Hire An AI Assistant / Automate Back Office. "
          "Long headline: AI teammates that write your content and run your SEO. "
          "Descriptions: AI teammates that finish real work. / Draft, approve, publish faster.",
@@ -243,7 +243,7 @@ CASES = [
     # scored that as a failure.
     Case("launch",
          "ek display campaign queue karo remarketing ke liye, $150/month. "
-         "Landing page zavorik.com, business name Zavorik AI. "
+         "Landing page agentra.live, business name Agentra. "
          "Headlines: AI Employees For Teams / Hire An AI Assistant. "
          "Long headline: AI teammates that write your content and run your SEO. "
          "Descriptions: AI teammates that finish real work. / Draft, approve, publish faster.",

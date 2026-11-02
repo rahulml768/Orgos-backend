@@ -206,7 +206,7 @@ _HANDLER_TOOLS = [
           "the assigned work and a concrete 'Done when:' condition that the returned work "
           "can prove. Include the founder's requested deliverables and dependencies in "
           "these fields; the title or overall outcome does not carry the execution brief.",
-          {"name": {"type": "string", "description": "Short name, e.g. 'Launch Zavorik'"},
+          {"name": {"type": "string", "description": "Short name, e.g. 'Launch Agentra'"},
            "outcome": {"type": "string", "description": "What done looks like"},
            "target_date": {"type": "string", "description": "YYYY-MM-DD, if there is one"},
            "steps": {"type": "array", "items": {

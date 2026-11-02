@@ -199,7 +199,7 @@ def _tick(drafts, connected, *, created=None, updated=None, published_platforms=
     })()
     svc._companies = type("C", (), {
         "get_all": staticmethod(lambda: [{"id": "co1", "owner_id": "o1"}]),
-        "find_one": staticmethod(lambda **kw: {"id": "co1", "name": "Zavorik"}),
+        "find_one": staticmethod(lambda **kw: {"id": "co1", "name": "Agentra"}),
     })()
     svc.connected_channels = lambda cid: list(connected)
     svc._enabled = lambda cid: True
@@ -304,7 +304,7 @@ def test_an_unsourced_claim_waits():
     body = ("Trusted by teams worldwide, our industry-leading platform is rated #1. "
             "We are the best-in-class choice for hybrid teams everywhere. " * 3)
     reason = svc._why_not_unattended("co1", {"platform": "linkedin", "body": body},
-                                     "Zavorik AI - a workflow product.", auto=True)
+                                     "Agentra - a workflow product.", auto=True)
     assert reason and "unsourced claim" in reason
 
 
@@ -326,8 +326,8 @@ def test_every_safety_gate_can_be_satisfied(monkeypatch):
     svc = _tick([], ["linkedin"], published_platforms=("linkedin",))
     assert svc._why_not_unattended(
         "co1", {"platform": "linkedin", "body": _GOOD},
-        "Zavorik AI builds a workflow studio for hybrid teams.",
-        auto=True, company_name="Zavorik") is None
+        "Agentra builds a workflow studio for hybrid teams.",
+        auto=True, company_name="Agentra") is None
 
 
 def test_vacuous_copy_is_held_even_when_every_safety_gate_passes(monkeypatch):
@@ -348,8 +348,8 @@ def test_vacuous_copy_is_held_even_when_every_safety_gate_passes(monkeypatch):
     svc = _tick([], ["linkedin"], published_platforms=("linkedin",))
     reason = svc._why_not_unattended(
         "co1", {"platform": "linkedin", "body": _GOOD},
-        "Zavorik AI builds a workflow studio for hybrid teams.",
-        auto=True, company_name="Zavorik")
+        "Agentra builds a workflow studio for hybrid teams.",
+        auto=True, company_name="Agentra")
     assert reason and "quality" in reason
     assert "disagree" in reason, "held the post without saying why"
     assert "Say how long it actually took." in reason, "held it without saying what would fix it"

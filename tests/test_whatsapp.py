@@ -358,21 +358,21 @@ def test_nothing_at_all_asks_and_makes_the_answer_one_word(monkeypatch):
 def test_saying_a_workspace_name_switches_to_it(monkeypatch):
     """The whole point: no app, no command, one word."""
     _profiles(monkeypatch, [], exact_hits=[{"id": "u1", "phone_number": SENDER}],
-              companies=(("c1", "Zavorik"), ("c2", "Canvas")))
+              companies=(("c1", "Agentra"), ("c2", "Canvas")))
     written = _session(monkeypatch, "c1")
 
     company, reply = _resolve(text="Canvas")
     assert company is None                       # this message was the switch itself
     assert "Switched to Canvas" in reply
-    assert "you were in Zavorik" in reply
-    assert "Say Zavorik to go back" in reply     # undoing it is also one word
+    assert "you were in Agentra" in reply
+    assert "Say Agentra to go back" in reply     # undoing it is also one word
 
 
 def test_a_switch_moves_the_session_too(monkeypatch):
     """The chain puts the app session ABOVE last-active, so a switch that only wrote the
     durable field would be overruled by the stale session on the very next message."""
     _profiles(monkeypatch, [], exact_hits=[{"id": "u1", "phone_number": SENDER}],
-              companies=(("c1", "Zavorik"), ("c2", "Canvas")))
+              companies=(("c1", "Agentra"), ("c2", "Canvas")))
     written = _session(monkeypatch, "c1")
 
     _resolve(text="Canvas")
@@ -382,7 +382,7 @@ def test_a_switch_moves_the_session_too(monkeypatch):
 
 def test_switching_is_case_and_punctuation_insensitive(monkeypatch):
     _profiles(monkeypatch, [], exact_hits=[{"id": "u1", "phone_number": SENDER}],
-              companies=(("c1", "Zavorik"), ("c2", "Canvas")))
+              companies=(("c1", "Agentra"), ("c2", "Canvas")))
     _session(monkeypatch, "c1")
 
     for said in ("canvas", "CANVAS", " Canvas ", "Canvas."):
@@ -395,7 +395,7 @@ def test_a_question_that_merely_mentions_a_workspace_is_not_a_switch(monkeypatch
     a sentence mentioning a company means switching to it answers the wrong workspace's
     data - and 'revenue of Canvas' is a question, not a request to move."""
     _profiles(monkeypatch, [], exact_hits=[{"id": "u1", "phone_number": SENDER}],
-              companies=(("c1", "Zavorik"), ("c2", "Canvas")))
+              companies=(("c1", "Agentra"), ("c2", "Canvas")))
     _session(monkeypatch, "c1")
 
     for said in ("Canvas ka revenue kya hai", "revenue of Canvas", "switch to Canvas?"):
@@ -407,7 +407,7 @@ def test_switching_works_even_when_nothing_else_resolves(monkeypatch):
     """A founder with no session and no history is not stuck - the one word is enough on
     its own, which is what makes the 'which one?' answer actionable."""
     _profiles(monkeypatch, [], exact_hits=[{"id": "u1", "phone_number": SENDER}],
-              companies=(("c1", "Zavorik"), ("c2", "Canvas")))
+              companies=(("c1", "Agentra"), ("c2", "Canvas")))
     written = _session(monkeypatch, None)
 
     company, reply = _resolve(text="Canvas")

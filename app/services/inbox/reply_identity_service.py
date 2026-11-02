@@ -67,7 +67,7 @@ _ADDR_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 def addresses_in(text: str) -> list[str]:
     """Every address in a founder's reply, lowercased, in order.
 
-    They answer in prose - "use info@zavorik.com for that one" - so this reads the
+    They answer in prose - "use agentra69@gmail.com for that one" - so this reads the
     addresses out rather than expecting a bare value.
     """
     seen, out = set(), []

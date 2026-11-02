@@ -301,7 +301,7 @@ def wire(monkeypatch, decide, prospecting=None):
 def run(monkeypatch, decide, prospecting=None):
     store, told, order = wire(monkeypatch, decide, prospecting)
     out = WeeklyReview(loop_mod.DepartmentLoop()).run(
-        {"id": "co", "name": "Zavorik"}, {"id": "d", "name": "Sales"}, SALES,
+        {"id": "co", "name": "Agentra"}, {"id": "d", "name": "Sales"}, SALES,
         {"department_autonomy": {"max_new_prospects_per_week": 15}}, NOW, "a new week")
     return out, store, told, order
 

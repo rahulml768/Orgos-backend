@@ -221,7 +221,7 @@ def apply_social_pack_brief(
 def keep_posts_away_from_the_page_builder(task: str, sub_tasks: list[dict]) -> list[dict]:
     """A social post is not a page, however much it is about us.
 
-    Reported from the running product: "Instagram ke liye ek post banao - Zavorik kya
+    Reported from the running product: "Instagram ke liye ek post banao - Agentra kya
     karta hai uspe" produced a LANDING PAGE, written by the demand-gen specialist, with a
     landing-page spreadsheet attached. The founder asked for a post and got a web page.
     Nothing errored - the wrong specialist did their own job perfectly.
@@ -351,7 +351,7 @@ def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> 
 
     The director's prompt already says a sub-task MUST go to creative_designer when the
     task mentions images. Measured, it does not always obey: "Instagram post about what
-    Zavorik does, including an image" came back as a single content_writer sub-task, and
+    Agentra does, including an image" came back as a single content_writer sub-task, and
     what reached the founder was copy plus a SUGGESTION to design an image - the product
     answering a request to make something by proposing to make it.
 
@@ -393,7 +393,7 @@ def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> 
 def add_missing_writer(task: str, sub_tasks: list[dict], team: list[dict]) -> list[dict]:
     """A platform post needs Blake's draft before Quinn adapts it.
 
-    Measured live: 'create an Instagram post for Zavorik' landed on Quinn alone. Her
+    Measured live: 'create an Instagram post for Agentra' landed on Quinn alone. Her
     specialty refuses first-draft copy, so she returned 'I need Blake's draft' as the
     deliverable - asking for work instead of producing it. When the plan has Quinn (or
     only Quinn) for a named-platform post and no content_writer, insert Blake.

@@ -199,7 +199,7 @@ def test_an_invented_claim_is_taken_out_even_when_there_is_nothing_to_search_for
     came back empty, the loop stopped, and the draft the critic had called unpublishable went
     on to the founder unchanged."""
     agent = _Inventing("We staff your company with AI specialists you direct through Alex.")
-    out = agent.refine(INVENTED, sources="Zavorik staffs a company with AI specialists.")
+    out = agent.refine(INVENTED, sources="Agentra staffs a company with AI specialists.")
     assert agent.searched == []                      # nothing was looked up: nothing was needed
     assert agent.removed == [["never takes a vacation"]]
     assert out["copy"].startswith("We staff your company") and out["improved"] is True

@@ -2031,7 +2031,7 @@ class EmployeeAgent:
         blind_search = name in ("web_search", "search_web", "deep_research")
         # AND THE SAME RULE FOR THE ACCOUNT'S OWN CONTENTS. Searching the web blind was
         # only the loudest version of this. Measured on one account in one sweep: asked for
-        # the state of their Performance Max campaign, the agent described "Zavorik AI
+        # the state of their Performance Max campaign, the agent described "Agentra
         # Performance Max India" - a campaign that does not exist; asked to change a daily
         # budget, it requested a landing page URL; asked to switch an existing campaign on,
         # it asked for the URL and budget needed to build a new one. Every one of those
@@ -2858,7 +2858,7 @@ class EmployeeAgent:
         if not provider:
             return {"error": "provider required"}, {"type": "error", "tool": "use_external_tool"}
 
-        # Availability - only providers Zavorik AI can actually connect/run.
+        # Availability - only providers Agentra can actually connect/run.
         try:
             from app.integrations.actions import known_providers
             available = known_providers()

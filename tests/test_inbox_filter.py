@@ -114,8 +114,8 @@ def test_our_own_mail_is_dropped_on_one_signal():
     """The single exception, and structural rather than statistical: no customer is waiting
     at the other end of an email this account sent itself. 17 of the 30 that reached Gmail's
     Primary tab were this product's own digests."""
-    assert FILTER.classify(row(sender="me@zavorik.com"),
-                           own_addresses={"me@zavorik.com"})["attention"] == "drop"
+    assert FILTER.classify(row(sender="me@agentra.live"),
+                           own_addresses={"me@agentra.live"})["attention"] == "drop"
 
 
 # ── What may not ────────────────────────────────────────────────────────────────

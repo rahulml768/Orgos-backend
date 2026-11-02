@@ -25,7 +25,7 @@ from app.services.distribution.feed import JobFeedAdapter, build_json, build_xml
 from app.services.distribution.registry import all_adapters, get_adapter
 from app.services.distribution.service import DistributionService
 
-COMPANY = {"id": "co1", "name": "Zavorik", "public_slug": "zavorik"}
+COMPANY = {"id": "co1", "name": "Agentra", "public_slug": "agentra"}
 
 
 def _req(**over):
@@ -79,7 +79,7 @@ def test_a_post_is_built_from_the_public_view_and_nothing_else():
     assert post.title == "Backend Engineer"
     # Built from the configured public address, so a deployed environment advertises the
     # deployed careers page rather than whatever a developer had running.
-    assert post.url == f"{FRONTEND_URL}/careers/zavorik/backend-engineer"
+    assert post.url == f"{FRONTEND_URL}/careers/agentra/backend-engineer"
     assert post.team == "Engineering"
 
     blob = str(post)
@@ -149,7 +149,7 @@ def test_a_description_containing_markup_cannot_break_the_document():
 
 def test_each_post_carries_a_stable_reference_so_a_recrawl_updates():
     post = _svc().build_post(COMPANY, _req())
-    assert post.reference == "zavorik-backend-engineer"
+    assert post.reference == "agentra-backend-engineer"
 
 
 def test_remote_is_read_off_the_role_not_guessed():
@@ -160,7 +160,7 @@ def test_remote_is_read_off_the_role_not_guessed():
 
 def test_the_json_feed_distinguishes_no_salary_from_no_salary_field():
     data = build_json([_svc().build_post(COMPANY, _req())],
-                      company_name="Zavorik", company_slug="zavorik")
+                      company_name="Agentra", company_slug="agentra")
     assert data["jobs"][0]["salary"] is None
     assert data["job_count"] == 1
 
@@ -168,7 +168,7 @@ def test_the_json_feed_distinguishes_no_salary_from_no_salary_field():
 def test_an_empty_feed_is_still_a_valid_document():
     """A workspace with nothing published must serve a parseable feed, not a 500 - a
     board that gets malformed XML can drop the source entirely."""
-    xml = build_xml([], company_name="Zavorik", company_slug="zavorik")
+    xml = build_xml([], company_name="Agentra", company_slug="agentra")
     assert xml.startswith("<?xml")
     assert "<source>" in xml and "</source>" in xml
     assert "<job>" not in xml
@@ -235,9 +235,9 @@ def test_the_registry_exposes_the_feed_and_can_look_it_up_by_key():
 
 
 def test_channels_hand_back_the_urls_to_give_a_board():
-    out = _svc().channels("co1", "zavorik")
-    assert out["feed_urls"]["xml"].endswith("/hiring/public/zavorik/feed.xml")
-    assert out["feed_urls"]["json"].endswith("/hiring/public/zavorik/feed.json")
+    out = _svc().channels("co1", "agentra")
+    assert out["feed_urls"]["xml"].endswith("/hiring/public/agentra/feed.xml")
+    assert out["feed_urls"]["json"].endswith("/hiring/public/agentra/feed.json")
     assert any(c["key"] == "feed" for c in out["channels"])
 
 

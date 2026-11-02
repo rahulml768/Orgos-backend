@@ -30,7 +30,7 @@ from app.services.seo.seo_report_html import render_seo_monday_html
 # how a site is put together. A sitemap index, a sitemap of relative paths, JS-only
 # rendering, a multi-domain property, a huge sitemap, a one-page site, a government estate,
 # a bank, a marketplace, a docs site.
-SITES = ["https://basecamp.com", "https://nucleoanalytics.com", "https://zavorik.com",
+SITES = ["https://basecamp.com", "https://nucleoanalytics.com", "https://agentra.live",
          "https://monday.com", "https://www.notion.so", "https://monzo.com",
          "https://stripe.com", "https://linear.app", "https://gov.uk",
          "https://www.ycombinator.com", "https://posthog.com", "https://plausible.io",

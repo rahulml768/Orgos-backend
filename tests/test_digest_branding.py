@@ -66,7 +66,7 @@ def test_no_product_name_is_written_into_the_digest_headers(module, attr):
     else:
         src = inspect.getsource(mod)
     lowered = src.lower()
-    for banned in ("zavorik ai -", "your zavorik ai", "orgos -"):
+    for banned in ("agentra ai -", "your agentra ai", "orgos -"):
         assert banned not in lowered, f"{module}:{attr} still hardcodes a brand"
 
 

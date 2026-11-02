@@ -236,7 +236,7 @@ CLAIM = {"status": "done", "summary": "copy is complete", "needs_founder": "",
                   "sections": "## From Taylor\n\nThe launch announcement copy is now complete."}}
 REAL = {"status": "done", "summary": "copy written", "needs_founder": "",
         "team": {"makers": ["Taylor, Marketing"], "files": [],
-                 "sections": "## From Taylor\n\nSubject: We are live\n\nToday Zavorik opens..."}}
+                 "sections": "## From Taylor\n\nSubject: We are live\n\nToday Agentra opens..."}}
 
 
 def _runner(monkeypatch, verdicts, second=None):
@@ -354,7 +354,7 @@ def test_the_step_brief_asks_for_the_work_itself():
 # Live: the content writer wrote the launch announcement, the director answered "the copy
 # is now complete and ready for founder review", and the copy never left the department.
 
-COPY = ("Subject: Zavorik is live\n\nToday we open early access to the AI organization OS. "
+COPY = ("Subject: Agentra is live\n\nToday we open early access to the AI organization OS. "
         "Every campaign, email and post still waits for your approval before it goes out.")
 
 
@@ -370,7 +370,7 @@ def test_work_the_director_only_mentioned_is_shown_under_who_wrote_it():
         "The launch announcement copy is now complete and ready for founder review.",
         [{"to": "content_writer", "name": "Blake", "output": COPY},
          {"to": "brand_voice_specialist", "name": "Skylar", "output": "ok"}]))      # too short to be work
-    assert "### Blake (content writer) wrote\n\nSubject: Zavorik is live" in team["sections"]
+    assert "### Blake (content writer) wrote\n\nSubject: Agentra is live" in team["sections"]
     assert "Skylar" not in team["sections"]
     assert team["makers"] == ["Taylor (marketing director), Marketing"]
 
@@ -380,7 +380,7 @@ def test_work_the_director_already_passed_on_is_not_printed_twice():
 
     team = team_work(_delegated(f"Here is the announcement.\n\n{COPY}",
                                 [{"to": "content_writer", "name": "Blake", "output": COPY}]))
-    assert team["sections"].count("Zavorik is live") == 1
+    assert team["sections"].count("Agentra is live") == 1
 
 
 def test_a_specialists_own_specialist_is_carried_too_and_each_once():

@@ -1,6 +1,6 @@
 """Real Alex chat + provider checks. Run with the backend's configured credentials.
 
-python scripts/live_alex_planning_cases.py --case all --company "Zavorik AI"
+python scripts/live_alex_planning_cases.py --case all --company "Agentra"
 
 Calls the real model, real context loader and dispatch. Creates labelled private
 test events/reminders/watches, verifies them, then cleans up only tracked IDs.
@@ -190,7 +190,7 @@ def run_case(case, company):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=(*CASES, "all"), required=True)
-    parser.add_argument("--company", default="Zavorik AI")
+    parser.add_argument("--company", default="Agentra")
     args = parser.parse_args()
     from app.repositories.company_repository import CompanyRepository
     matches = [c for c in CompanyRepository().get_all() if c.get("name") == args.company]

@@ -1,7 +1,7 @@
 """What a rewrite must carry over exactly, checked in code rather than asked for in a prompt.
 
 A rewording may change any word except the ones that are facts: figures, links, email
-addresses and names. Embedding similarity cannot see "Zavorik" become "Zavoric" or 30%
+addresses and names. Embedding similarity cannot see "Agentra" become "Zavoric" or 30%
 become 35%, so these are compared as sets, before against after.
 """
 

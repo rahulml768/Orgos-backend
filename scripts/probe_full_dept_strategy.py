@@ -34,7 +34,7 @@ AGENTS = [
 ]
 
 TASK = (
-    "US SaaS market mein Zavorik ke liye 1,000 qualified leads generate karne ki "
+    "US SaaS market mein Agentra ke liye 1,000 qualified leads generate karne ki "
     "full marketing strategy banao. Research, content, SEO, ads, email, lead capture, "
     "aur weekly reporting sab include karo — department jaise kaam kare."
 )
@@ -66,7 +66,7 @@ def main():
     d.depth = 0
     d._agents = types.SimpleNamespace(
         get_by_department=lambda x: AGENTS,
-        get_company=lambda c: {"name": "Zavorik"},
+        get_company=lambda c: {"name": "Agentra"},
     )
     d._memory = types.SimpleNamespace()
     d._recall_brand_profile = lambda: None

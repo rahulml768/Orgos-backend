@@ -311,7 +311,7 @@ def main() -> int:
             "an internal demo. Use ONLY the current company profile for product claims; "
             "do not repeat draft claims about 19 connected tools, universal Slack/WhatsApp "
             "approvals, guaranteed automation or any demo duration. CTA must be exactly "
-            "https://zavorik.com. Use the known owner name in the greeting and signature; "
+            "https://agentra.live. Use the known owner name in the greeting and signature; "
             "no name placeholders.\n\nACTUAL GENERATED LAUNCH COPY:\n" + brief,
             "send one short, clear internal launch/product demo email using the supplied actual copy",
             email="internal launch demo email")

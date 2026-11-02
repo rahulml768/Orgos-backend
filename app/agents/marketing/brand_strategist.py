@@ -151,8 +151,8 @@ class BrandStrategist(ContentBaseAgent):
     def _own_competitor_keys(self) -> set[str]:
         """Our name and site, so the matrix cannot position the company against itself.
 
-        Live: Sterling crawled zavorik.com (the company website) as a 'competitor' and the
-        founder got a table of Zavorik vs Zavorik.com. That reads as research. It is not.
+        Live: Sterling crawled agentra.live (the company website) as a 'competitor' and the
+        founder got a table of Agentra vs Agentra.live. That reads as research. It is not.
         """
         keys = set()
         try:
@@ -605,7 +605,7 @@ class BrandStrategist(ContentBaseAgent):
             summary = ""
             try:
                 r = get_client().get(target, timeout=15,
-                                     headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik/1.0)"},
+                                     headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra/1.0)"},
                                      follow_redirects=True)
                 if r.status_code == 200:
                     summary = _text(_NONTEXT.sub(" ", r.text))[:1800]

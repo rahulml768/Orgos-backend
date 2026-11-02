@@ -33,7 +33,7 @@ def main() -> int:
         "scope": "Installed Marketing analyst, real live models/search and production DB reads using local code. "
                  "Engine report/evidence captured locally; no publishing, memory writes or department runner.",
         "tool": "compare_matrix", "searches": [],
-        "arguments": {"title": "Zavorik vs Lindy", "options": ["Zavorik", "Lindy"],
+        "arguments": {"title": "Agentra vs Lindy", "options": ["Agentra", "Lindy"],
                       "criteria": ["product positioning"]},
     }
 
@@ -76,12 +76,12 @@ def main() -> int:
             raise RuntimeError(result.get("error") or "Comparison failed")
         own = report["context"].get("own_company") or {}
         rows = report["structured_report"]["rows"]
-        ours = next(row for row in rows if row["option"] == "Zavorik")
+        ours = next(row for row in rows if row["option"] == "Agentra")
         own_findings = [finding for finding in report["structured_report"].get("findings") or []
                         if references_own_company(finding.get("headline", ""), own)]
         structured_text = json.dumps(report["structured_report"], ensure_ascii=False).casefold()
         report["checks"] = {
-            "tenant_domain_used": own.get("domain") == "zavorik.com",
+            "tenant_domain_used": own.get("domain") == "agentra.live",
             "stored_ai_product_in_own_row": bool(own.get("description") and own["description"] in ours["notes"]),
             "own_names_not_searched": all(not references_own_company(row["query"], own)
                                           for row in report["searches"]),
@@ -92,7 +92,7 @@ def main() -> int:
                 for finding in own_findings),
             "unrelated_directory_not_used": all("profile-d892" not in (hit.get("url") or "")
                                                  for hit in report["evidence"]),
-            "requested_options_retained": [row["option"] for row in rows] == ["Zavorik", "Lindy"],
+            "requested_options_retained": [row["option"] for row in rows] == ["Agentra", "Lindy"],
             "wrong_namesake_absent_from_entire_report": all(term not in structured_text
                                                             for term in ("paris", "edelman", "ogilvy", "weber shandwick")),
         }

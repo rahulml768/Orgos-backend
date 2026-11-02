@@ -23,7 +23,7 @@ class _SkipBroadcast(Exception):
 
 #: What each kind of unprompted mail says it IS, above its own headline. Four different
 #: things land in the same inbox from the same sender, and without this they open
-#: identically - a founder who sees "Zavorik AI" four times a week learns to skip all four.
+#: identically - a founder who sees "Agentra" four times a week learns to skip all four.
 _EYEBROWS = {
     # Status snapshot: overdue, calendar, approvals. Not the pass that acts.
     "daily": "Morning briefing",

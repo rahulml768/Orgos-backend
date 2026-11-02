@@ -45,11 +45,11 @@ def test_execute_google_ads_missing_landing_url(monkeypatch):
 def test_execute_google_ads_uses_company_website(monkeypatch, valid_preflight):
     monkeypatch.setattr(
         "app.repositories.company_repository.CompanyRepository.find_one",
-        lambda self, **kw: {"website": "zavorik.com"},
+        lambda self, **kw: {"website": "agentra.live"},
     )
 
     async def _fake_create(self, company_id, **kwargs):
-        assert kwargs["final_url"] == "https://zavorik.com"
+        assert kwargs["final_url"] == "https://agentra.live"
         assert kwargs["status"] == "PAUSED"
         return {
             "success": True,
@@ -76,7 +76,7 @@ def test_execute_google_ads_uses_company_website(monkeypatch, valid_preflight):
         "budget": 9000,
         "budget_period": "daily", "budget_currency": "INR",
         "keywords": ["ai employees"],
-        "headlines": ["Hire AI staff", "Ship real work", "Try Zavorik"],
+        "headlines": ["Hire AI staff", "Ship real work", "Try Agentra"],
         "descriptions": ["AI teammates that finish work.", "Approve and publish."],
     })
     assert out["status"] == "created"

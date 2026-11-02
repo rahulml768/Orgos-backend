@@ -635,7 +635,7 @@ from app.core import error_monitoring
 error_monitoring.init()
 
 app = FastAPI(
-    title="Zavorik AI API",
+    title="Agentra API",
     version="1.0.0",
     docs_url="/api/docs",
     redoc_url="/api/redoc",
@@ -651,6 +651,10 @@ app = FastAPI(
 # env var is merged on top (deduped), never replaced.
 _DEFAULT_ORIGINS = [
     "http://localhost:3000",
+    "https://agentra.live",
+    "https://www.agentra.live",
+    "https://app.agentra.live",
+    # the previous domain, kept until nobody has it bookmarked
     "https://zavorik.com",
     "https://www.zavorik.com",
     "https://app.zavorik.com",
@@ -693,7 +697,7 @@ app.include_router(api_router)
 
 @app.api_route("/", methods=["GET", "HEAD"])
 def root():
-    return {"name": "Zavorik AI", "version": "1.0.0", "status": "running"}
+    return {"name": "Agentra", "version": "1.0.0", "status": "running"}
 
 
 #: HEAD as well as GET, and the reason is worth keeping: this route is what holds the

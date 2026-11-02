@@ -65,7 +65,7 @@ class Case:
 CASES: list[Case] = [
     # ── 1–7  post + visual → director/team (Jordan draws, Quinn posts) ──
     Case(
-        "Instagram ke liye ek post banao. Image bhi chahiye. Zavorik kya karta hai.",
+        "Instagram ke liye ek post banao. Image bhi chahiye. Agentra kya karta hai.",
         "delegate", None, need_jordan=True, need_quinn=True,
         note="the original bug: Quinn solo with a fake filename",
     ),
@@ -87,7 +87,7 @@ CASES: list[Case] = [
         "delegate", None, need_jordan=True, need_quinn=True,
     ),
     Case(
-        "Kal ke liye Instagram post schedule karo, graphic ke saath, Zavorik launch",
+        "Kal ke liye Instagram post schedule karo, graphic ke saath, Agentra launch",
         "delegate", None, need_jordan=True, need_quinn=True,
         note="schedule still needs a real image",
     ),
@@ -120,7 +120,7 @@ CASES: list[Case] = [
         note="concepts table, not pixels",
     ),
     Case(
-        "Campaign creative package banao: campaign Zavorik launch, message Your AI department on demand",
+        "Campaign creative package banao: campaign Agentra launch, message Your AI department on demand",
         "delegate", None,
         alt_actions=("delegate", "propose_workflow"),
         need_jordan=True,
@@ -187,7 +187,7 @@ CASES: list[Case] = [
         note="Quinn listening, no new visual",
     ),
     Case(
-        "instgram pe post banao image ke sath zavorik pe",
+        "instgram pe post banao image ke sath agentra pe",
         "delegate", None, need_jordan=True, need_quinn=True,
         note="typo instgram + image — still team, not Quinn solo",
     ),

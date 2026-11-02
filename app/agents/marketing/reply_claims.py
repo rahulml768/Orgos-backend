@@ -1,7 +1,7 @@
 """Deterministic gate on community replies — Sprout's 'AI assist, still needs a human'.
 
-The prompt already forbids inventing Slack / a price / an integration. Live on Zavorik
-it still drafted 'Yes! Zavorik integrates directly with Slack' for a Slack question,
+The prompt already forbids inventing Slack / a price / an integration. Live on Agentra
+it still drafted 'Yes! Agentra integrates directly with Slack' for a Slack question,
 and answered a *pricing* comment with the same Slack claim. A writing critic grades
 voice; it does not know which product names we have never said. This module does:
 if the reply asserts a third-party tool or a price that is not in the sources the

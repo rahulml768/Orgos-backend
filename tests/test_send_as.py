@@ -68,7 +68,7 @@ def _run(coro):
 def test_a_sender_is_recognised_however_it_is_spelled(spelling):
     """Call sites were written against two vendors at different times. A sender the guard
     does not recognise is a sender that silently does not happen."""
-    assert _sender_in({"to": "a@b.com", spelling: "info@zavorik.com"}) == "info@zavorik.com"
+    assert _sender_in({"to": "a@b.com", spelling: "agentra69@gmail.com"}) == "agentra69@gmail.com"
 
 
 def test_no_sender_named_is_not_a_sender():
@@ -81,9 +81,9 @@ def test_pipedream_refuses_to_send_as_an_address_it_cannot_set(pipedream):
     a refusal; nobody can act on a reply that already went out looking correct."""
     out = _run(pipedream.execute("co-1", "gmail", "gmail-send-email",
                                  {"to": "priya@northwind.co.uk", "subject": "Re: x",
-                                  "body": "hi", "from_address": "info@zavorik.com"}))
+                                  "body": "hi", "from_address": "agentra69@gmail.com"}))
     assert out["success"] is False
-    assert "info@zavorik.com" in out["error"]
+    assert "agentra69@gmail.com" in out["error"]
     assert out["detail"] == "pipedream backend cannot set a From address"
 
 
@@ -130,8 +130,8 @@ def test_only_addresses_gmail_will_accept_are_recorded(monkeypatch):
     from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
-        lambda company_id, account_ref=None: [("rahul@zavorik.com", True),
-                                              ("info@zavorik.com", False)]))
+        lambda company_id, account_ref=None: [("rahul@agentra.live", True),
+                                              ("agentra69@gmail.com", False)]))
     saved: dict = {}
 
     class _Repo:
@@ -146,8 +146,8 @@ def test_only_addresses_gmail_will_accept_are_recorded(monkeypatch):
     monkeypatch.setattr(repo_mod, "IntegrationRepository", _Repo)
 
     out = ReplyIdentityService().refresh_addresses("co-1")
-    assert out == ["rahul@zavorik.com", "info@zavorik.com"]
-    assert saved["primary_address"] == "rahul@zavorik.com"
+    assert out == ["rahul@agentra.live", "agentra69@gmail.com"]
+    assert saved["primary_address"] == "rahul@agentra.live"
 
 
 def test_an_address_the_founder_named_by_hand_is_not_overwritten(monkeypatch):
@@ -156,12 +156,12 @@ def test_an_address_the_founder_named_by_hand_is_not_overwritten(monkeypatch):
     from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
-        lambda company_id, account_ref=None: [("rahul@zavorik.com", True)]))
+        lambda company_id, account_ref=None: [("rahul@agentra.live", True)]))
     saved: dict = {}
 
     class _Repo:
         def get_by_company_and_provider(self, *a):
-            return {"config": {"addresses": ["support@zavorik.com"]}}
+            return {"config": {"addresses": ["support@agentra.live"]}}
 
         def merge_config(self, company_id, provider, patch, *, account_ref=None):
             saved.update(patch)
@@ -171,7 +171,7 @@ def test_an_address_the_founder_named_by_hand_is_not_overwritten(monkeypatch):
     monkeypatch.setattr(repo_mod, "IntegrationRepository", _Repo)
 
     ReplyIdentityService().refresh_addresses("co-1")
-    assert saved["addresses"] == ["support@zavorik.com", "rahul@zavorik.com"]
+    assert saved["addresses"] == ["support@agentra.live", "rahul@agentra.live"]
 
 
 def test_gmail_is_asked_before_the_founder_is(monkeypatch):
@@ -200,8 +200,8 @@ def _call(payload, primary, monkeypatch):
 def test_a_known_thread_is_replied_into(monkeypatch):
     """A reply sent as a new message reads as somebody who never saw the original - it
     arrives under its own heading, and working out what it answers is the customer's job."""
-    action, props = _call({"thread_id": "t-99", "reply_from": "rahul@zavorik.com"},
-                          "rahul@zavorik.com", monkeypatch)
+    action, props = _call({"thread_id": "t-99", "reply_from": "rahul@agentra.live"},
+                          "rahul@agentra.live", monkeypatch)
     assert action == "email.reply_to_thread"
     assert props["thread_id"] == "t-99"
     assert props["message_body"] == "It's free."
@@ -212,21 +212,21 @@ def test_the_address_beats_the_thread(monkeypatch):
     keep the thread. The address wins - a reply from the wrong mailbox is not recognised as
     coming from the business at all, and correct threading does not repair that. Being
     outside the thread is merely untidy."""
-    action, props = _call({"thread_id": "t-99", "reply_from": "info@zavorik.com"},
-                          "rahul@zavorik.com", monkeypatch)
+    action, props = _call({"thread_id": "t-99", "reply_from": "agentra69@gmail.com"},
+                          "rahul@agentra.live", monkeypatch)
     assert action == "gmail-send-email"
-    assert props["from_address"] == "info@zavorik.com"
+    assert props["from_address"] == "agentra69@gmail.com"
 
 
 def test_no_thread_is_a_new_message(monkeypatch):
-    action, _ = _call({"reply_from": "rahul@zavorik.com"}, "rahul@zavorik.com", monkeypatch)
+    action, _ = _call({"reply_from": "rahul@agentra.live"}, "rahul@agentra.live", monkeypatch)
     assert action == "gmail-send-email"
 
 
 def test_an_unknown_primary_never_assumes_it_matches(monkeypatch):
     """The send-as list has never been read. Empty must fail the comparison, so the reply
     goes out through the path that CAN set the address rather than the one that assumes."""
-    action, _ = _call({"thread_id": "t-99", "reply_from": "rahul@zavorik.com"}, "",
+    action, _ = _call({"thread_id": "t-99", "reply_from": "rahul@agentra.live"}, "",
                       monkeypatch)
     assert action == "gmail-send-email"
 
@@ -276,8 +276,8 @@ def test_the_inbound_reply_actually_names_the_address(monkeypatch):
     out = svc._execute_inbound_reply({
         "company_id": "co-1", "email_id": "e-1", "to": "priya@northwind.co.uk",
         "subject": "Re: Pricing", "body": "During early access it is free.",
-        "reply_from": "info@zavorik.com", "reply_account_ref": "acc-1",
+        "reply_from": "agentra69@gmail.com", "reply_account_ref": "acc-1",
     })
     assert out["status"] == "sent"
-    assert _sender_in(sent) == "info@zavorik.com", (
+    assert _sender_in(sent) == "agentra69@gmail.com", (
         "the reply went out without naming the address the customer wrote to")

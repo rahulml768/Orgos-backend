@@ -148,14 +148,14 @@ def test_we_do_not_ask_when_the_platform_gave_us_no_author():
 
 def test_the_dm_quotes_them_and_asks_one_thing():
     msg = contact_request_message(
-        interaction(text="how much does this cost?"), company_name="Zavorik AI")
+        interaction(text="how much does this cost?"), company_name="Agentra")
     assert "how much does this cost?" in msg      # not a broadcast
     assert msg.count("?") == 2                    # their question, and ours
-    assert "Zavorik AI" in msg
+    assert "Agentra" in msg
 
 
 def test_the_dm_survives_a_comment_with_no_text():
-    msg = contact_request_message(interaction(text=""), company_name="Zavorik AI")
+    msg = contact_request_message(interaction(text=""), company_name="Agentra")
     assert "best email" in msg
 
 

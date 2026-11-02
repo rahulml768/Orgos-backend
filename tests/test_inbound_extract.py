@@ -32,7 +32,7 @@ GMAIL = """Please handle this one.
 From: Priya Sharma <priya@acmeretail.com>
 Date: Thu, 13 Aug 2026 at 07:10
 Subject: Proposal follow-up
-To: <info@zavorik.com>
+To: <agentra69@gmail.com>
 
 
 Hi, following up on the proposal. Can you send pricing?
@@ -43,7 +43,7 @@ OUTLOOK = """FYI
 ________________________________
 From: Priya Sharma <priya@acmeretail.com>
 Sent: Thursday, August 13, 2026 7:10 AM
-To: info@zavorik.com
+To: agentra69@gmail.com
 Subject: Proposal follow-up
 
 Hi, following up on the proposal.
@@ -56,7 +56,7 @@ Begin forwarded message:
 From: Priya Sharma <priya@acmeretail.com>
 Subject: Proposal follow-up
 Date: 13 August 2026 at 07:10:45 GMT+5:30
-To: info@zavorik.com
+To: agentra69@gmail.com
 
 Hi, following up on the proposal.
 """
@@ -64,7 +64,7 @@ Hi, following up on the proposal.
 OLD_STYLE = """-----Original Message-----
 From: Priya Sharma <priya@acmeretail.com>
 Sent: Thursday, August 13, 2026 7:10 AM
-To: info@zavorik.com
+To: agentra69@gmail.com
 Subject: Proposal follow-up
 
 Hi there.
@@ -77,7 +77,7 @@ Hi there.
 def test_every_client_writes_the_block_differently_and_all_of_them_parse(body, client):
     out = extract_from_body(body)
     assert out["original_from"] == "priya@acmeretail.com", client
-    assert out["original_to"] == "info@zavorik.com", client
+    assert out["original_to"] == "agentra69@gmail.com", client
     assert out["original_subject"] == "Proposal follow-up", client
 
 
@@ -100,7 +100,7 @@ def test_a_signature_is_not_a_forwarded_block():
     """"From" appears in ordinary prose and in signatures. Without a forward marker there
     is no block, and reading a stray line as headers is how a colleague's address becomes
     the customer's."""
-    assert extract_from_body("Thanks!\n\nFrom the team at Zavorik\nrahul@zavorik.com") == {}
+    assert extract_from_body("Thanks!\n\nFrom the team at Agentra\nrahul@agentra.live") == {}
 
 
 def test_a_recognised_block_we_could_not_read_is_not_the_same_as_no_block():
@@ -122,15 +122,15 @@ Subject: An older thread
 """
     out = extract_from_body(body)
     assert out["original_from"] == "priya@acmeretail.com"
-    assert out["original_to"] == "info@zavorik.com"
+    assert out["original_to"] == "agentra69@gmail.com"
 
 
 # ── Reading a header line ───────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("line,expected", [
     ("Priya Sharma <priya@acmeretail.com>", "priya@acmeretail.com"),
-    ("<info@zavorik.com>", "info@zavorik.com"),
-    ("INFO@Zavorik.com", "info@zavorik.com"),
+    ("<agentra69@gmail.com>", "agentra69@gmail.com"),
+    ("AGENTRA69@Gmail.com", "agentra69@gmail.com"),
     ('"Sharma, Priya" <priya@acmeretail.com>', "priya@acmeretail.com"),
     ("no address here", None),
     ("", None),
@@ -142,14 +142,14 @@ def test_first_address(line, expected):
 def test_the_first_recipient_wins_not_a_copy():
     """`To: rahul@x.com, info@x.com` is one line with two recipients. The first is who it
     was addressed to; treating a Cc as the mailbox to reply from is a quiet mistake."""
-    assert first_address("Rahul <rahul@zavorik.com>, info@zavorik.com") == "rahul@zavorik.com"
+    assert first_address("Rahul <rahul@agentra.live>, agentra69@gmail.com") == "rahul@agentra.live"
 
 
 # ── The exact path: forward-as-attachment ───────────────────────────────────────
 
 def _eml_attachment():
     raw = (b"From: Priya Sharma <priya@acmeretail.com>\r\n"
-           b"To: info@zavorik.com\r\n"
+           b"To: agentra69@gmail.com\r\n"
            b"Subject: Proposal follow-up\r\n"
            b"Date: Thu, 13 Aug 2026 07:10:45 +0530\r\n"
            b"Message-ID: <abc123@acmeretail.com>\r\n\r\n"
@@ -162,7 +162,7 @@ def test_an_attached_original_is_read_exactly():
     """No reconstruction: these are the real headers, so nothing here is inferred."""
     out = extract_from_attachment(_eml_attachment())
     assert out["original_from"] == "priya@acmeretail.com"
-    assert out["original_to"] == "info@zavorik.com"
+    assert out["original_to"] == "agentra69@gmail.com"
     assert out["original_message_id"] == "<abc123@acmeretail.com>"
 
 

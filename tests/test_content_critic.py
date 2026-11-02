@@ -28,7 +28,7 @@ import pytest
 from app.services.content.content_critic import (
     MIN_SCORABLE_CHARS, PUBLISH_FLOOR, ContentCritic, Critique, _loads)
 
-SOURCES = ("Zavorik AI builds an AI-native operating system for hybrid human-AI teams. "
+SOURCES = ("Agentra builds an AI-native operating system for hybrid human-AI teams. "
            "Founded 2026. 40 paying customers.")
 
 VACUOUS = (
@@ -41,7 +41,7 @@ VACUOUS = (
 SPECIFIC = (
     "We shipped a heartbeat that runs every 30 minutes and found it had published the same "
     "reminder 48 times a day for 16 days - 851 rows - because one database column sat at "
-    "its default. Zavorik's founder never saw a single morning briefing in that time."
+    "its default. Agentra's founder never saw a single morning briefing in that time."
 )
 
 
@@ -56,11 +56,11 @@ def test_a_post_full_of_numbers_is_not_called_empty(critic):
     """The bug: the gate counted only specifics traceable to `sources`, and `sources` is
     often one profile line - so a genuinely specific post was told "no number, name or date
     anywhere in it", which is not a wrong score, it is a false claim about the text."""
-    s = critic.structural_signals(SPECIFIC, sources="", company_name="Zavorik")
+    s = critic.structural_signals(SPECIFIC, sources="", company_name="Agentra")
     assert s["numbers"] >= 3
     assert s["specifics"] >= 3, "raw specifics not counted - the gate will misfire"
 
-    verdict = critic.review(SPECIFIC, sources="", company_name="Zavorik", use_llm=False)
+    verdict = critic.review(SPECIFIC, sources="", company_name="Agentra", use_llm=False)
     joined = " ".join(verdict.findings).lower()
     assert "no number, name or date anywhere" not in joined, (
         f"told a post containing real numbers that it has none: {verdict.findings}")
@@ -68,9 +68,9 @@ def test_a_post_full_of_numbers_is_not_called_empty(critic):
 
 def test_a_thin_source_string_does_not_make_a_specific_post_look_empty(critic):
     """Same score whether or not our own material happens to mention those numbers."""
-    thin = critic.review(SPECIFIC, sources="", company_name="Zavorik", use_llm=False).score
+    thin = critic.review(SPECIFIC, sources="", company_name="Agentra", use_llm=False).score
     fat = critic.review(SPECIFIC, sources=SOURCES + " 851 rows over 16 days.",
-                        company_name="Zavorik", use_llm=False).score
+                        company_name="Agentra", use_llm=False).score
     assert fat >= thin, "richer sources scored lower"
 
 
@@ -88,7 +88,7 @@ def test_structure_alone_never_returns_a_verdict(critic, monkeypatch):
                             "earned_detail": "", "concrete_example": "",
                             "disputable_claim": "", "hook": "",
                             "hook_earns_attention": False, "one_sentence_fix": ""})
-    v = critic.review(VACUOUS, sources=SOURCES, company_name="Zavorik", use_llm=True)
+    v = critic.review(VACUOUS, sources=SOURCES, company_name="Agentra", use_llm=True)
     assert called, "structure decided on its own instead of deferring to judgement"
     assert not v.publishable
 
@@ -99,7 +99,7 @@ def test_vacuous_copy_is_held(critic, monkeypatch):
         "earned_detail": "",
         "concrete_example": "", "disputable_claim": "", "hook": "",
         "hook_earns_attention": False, "one_sentence_fix": "Say something only we know."})
-    v = critic.review(VACUOUS, sources=SOURCES, company_name="Zavorik")
+    v = critic.review(VACUOUS, sources=SOURCES, company_name="Agentra")
     assert not v.publishable and v.score <= 4.0
     assert any("armchair" in f for f in v.findings)
 
@@ -111,7 +111,7 @@ def test_a_brief_is_reported_unscorable_not_bad(critic):
     direction to a writer. Scoring that 2/10 invites a rewrite loop; saying it is not copy
     yet points at the actual missing step."""
     v = critic.review("Eye-catching visual, highlight efficiency benefit",
-                      sources=SOURCES, company_name="Zavorik")
+                      sources=SOURCES, company_name="Agentra")
     assert v.scorable is False and v.publishable is False
     assert "characters" in " ".join(v.findings)
     assert "brief" in v.fix.lower()
@@ -132,8 +132,8 @@ def test_polishing_prose_without_adding_information_does_not_move_the_score(crit
     polished = ("AI is eating business ops. Fast. And the companies adopting it? They'll stay "
                 "ahead. The rest won't. Here's the thing - it isn't about tools at all. "
                 "It's about how teams think. Ready or not, that shift is here.")
-    a = critic.review(flat, sources=SOURCES, company_name="Zavorik", use_llm=False)
-    b = critic.review(polished, sources=SOURCES, company_name="Zavorik", use_llm=False)
+    a = critic.review(flat, sources=SOURCES, company_name="Agentra", use_llm=False)
+    b = critic.review(polished, sources=SOURCES, company_name="Agentra", use_llm=False)
     assert abs(a.score - b.score) <= 1.0, (
         f"craft alone moved the score {a.score} -> {b.score}; a rewriter will find this")
     assert not a.publishable and not b.publishable
@@ -142,16 +142,16 @@ def test_polishing_prose_without_adding_information_does_not_move_the_score(crit
 def test_structural_scoring_alone_can_never_publish(critic):
     """Counts can show a piece is empty; they cannot show it is good. Passing on structure
     alone would let a post stuffed with traceable numbers and no point publish itself."""
-    stuffed = ("Zavorik has 40 paying customers. Founded 2026. 40 customers. "
-               "Zavorik AI builds an operating system. Founded 2026 with 40 customers. "
-               "Zavorik. 40. 2026. An operating system for teams. Zavorik AI.")
-    v = critic.review(stuffed, sources=SOURCES, company_name="Zavorik", use_llm=False)
+    stuffed = ("Agentra has 40 paying customers. Founded 2026. 40 customers. "
+               "Agentra builds an operating system. Founded 2026 with 40 customers. "
+               "Agentra. 40. 2026. An operating system for teams. Agentra.")
+    v = critic.review(stuffed, sources=SOURCES, company_name="Agentra", use_llm=False)
     assert v.score < PUBLISH_FLOOR, "structure-only score cleared the publish floor"
 
 
 def test_a_judge_that_cannot_run_is_not_a_pass(critic, monkeypatch):
     monkeypatch.setattr(ContentCritic, "_judge", lambda *a, **kw: None)
-    v = critic.review(SPECIFIC, sources=SOURCES, company_name="Zavorik", use_llm=True)
+    v = critic.review(SPECIFIC, sources=SOURCES, company_name="Agentra", use_llm=True)
     assert not v.publishable
     assert any("unavailable" in f for f in v.findings)
 
@@ -170,7 +170,7 @@ def test_a_quote_that_is_not_in_the_post_is_discarded(critic, monkeypatch):
         "hook_earns_attention": True,
         "one_sentence_fix": "",
     })
-    v = critic.review(SPECIFIC, sources=SOURCES, company_name="Zavorik")
+    v = critic.review(SPECIFIC, sources=SOURCES, company_name="Agentra")
     joined = " ".join(v.findings)
     assert "no concrete example" in joined, "accepted a fabricated example quote"
     assert "disagree" in joined, "accepted a fabricated disputable-claim quote"
@@ -187,10 +187,10 @@ def test_earned_is_weighted_hardest(critic, monkeypatch):
                 "one_sentence_fix": ""}
 
     monkeypatch.setattr(ContentCritic, "_judge", lambda *a, **kw: verdict(""))
-    armchair = critic.review(SPECIFIC, sources=SOURCES, company_name="Zavorik").score
+    armchair = critic.review(SPECIFIC, sources=SOURCES, company_name="Agentra").score
     monkeypatch.setattr(ContentCritic, "_judge", lambda *a, **kw: verdict(
         "it had published the same reminder 48 times a day"))
-    lived = critic.review(SPECIFIC, sources=SOURCES, company_name="Zavorik").score
+    lived = critic.review(SPECIFIC, sources=SOURCES, company_name="Agentra").score
     assert lived - armchair >= 3.0, "the hardest-to-fake signal barely moves the score"
 
 
@@ -204,7 +204,7 @@ def test_the_earned_signal_is_quote_backed_not_a_bare_boolean(critic, monkeypatc
         "earned_detail": "a thing that never appears anywhere in the post at all",
         "concrete_example": "", "disputable_claim": "", "hook": "",
         "hook_earns_attention": False, "one_sentence_fix": "Say what we actually did."})
-    v = critic.review(SPECIFIC, sources=SOURCES, company_name="Zavorik")
+    v = critic.review(SPECIFIC, sources=SOURCES, company_name="Agentra")
     assert v.dimensions["earned"][0] == 0.0, "credited an unverifiable earned-detail quote"
     assert any("armchair" in f for f in v.findings)
     assert v.fix == "Say what we actually did."
@@ -223,7 +223,7 @@ def test_a_generic_but_earned_lesson_is_not_punished(critic, monkeypatch):
         "disputable_claim": "your dedupe key and your delivery gate have to agree",
         "hook": "We shipped a scheduler and it sent the same email",
         "hook_earns_attention": True, "one_sentence_fix": ""})
-    v = critic.review(copy, sources="", company_name="Zavorik")
+    v = critic.review(copy, sources="", company_name="Agentra")
     assert v.publishable, f"held an earned write-up at {v.score}: {v.findings}"
 
 
@@ -277,7 +277,7 @@ def test_the_marketing_tick_holds_low_quality_copy(monkeypatch):
     tick._has_published_before = lambda cid, p: True
     reason = tick._why_not_unattended(
         "co1", {"platform": "linkedin", "body": VACUOUS}, SOURCES,
-        auto=True, company_name="Zavorik")
+        auto=True, company_name="Agentra")
     assert reason and "quality" in reason, f"vacuous copy passed the publish gate: {reason}"
 
 
@@ -291,7 +291,7 @@ def test_a_critic_that_cannot_run_blocks_the_publish_gate(monkeypatch):
                         lambda: (_ for _ in ()).throw(RuntimeError("down")))
     reason = tick._why_not_unattended(
         "co1", {"platform": "linkedin", "body": SPECIFIC}, SOURCES,
-        auto=True, company_name="Zavorik")
+        auto=True, company_name="Agentra")
     assert reason == "content critic could not run"
 
 

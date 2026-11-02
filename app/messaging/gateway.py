@@ -1,7 +1,7 @@
 """
 MessagingGateway - the platform-neutral brain.
 
-Takes a canonical InboundMessage, finds which Zavorik AI company it belongs to, and runs the
+Takes a canonical InboundMessage, finds which Agentra company it belongs to, and runs the
 text through Alex exactly as the web chat does - so delegation, department routing, the
 no-fabrication guards, everything, are reused, not reimplemented. Because Alex can take
 longer than a chat platform's synchronous window (Slack wants a reply in 3s), it ACKs
@@ -91,7 +91,7 @@ class MessagingGateway:
             company_id = self._company_id_for_workspace(data.get("workspace_id") or "")
             if not company_id:
                 replace_via_response_url(response_url,
-                    ":warning: This workspace isn't linked to a Zavorik AI company.")
+                    ":warning: This workspace isn't linked to a Agentra company.")
                 return
             # Asked for, not decided. The card is deliberately NOT rewritten: it is still
             # pending, and replacing it with "editing…" would remove the two buttons the
@@ -103,7 +103,7 @@ class MessagingGateway:
             status = "approved" if decision == "approve" else "rejected"
             from app.services.workflow.approval_service import ApprovalService
             # No RBAC gate here: the click already came from an authenticated member of the
-            # workspace this company owns. Production can map the Slack identity to a Zavorik AI
+            # workspace this company owns. Production can map the Slack identity to a Agentra
             # user for finer control; for now the workspace boundary is the authority.
             result = ApprovalService().review_approval(
                 data.get("approval_id"), company_id, status,
@@ -115,7 +115,7 @@ class MessagingGateway:
         except Exception as e:
             log.error(f"approval decision handling failed: {e}")
             replace_via_response_url(response_url,
-                ":warning: Couldn't complete that just now - open Zavorik AI → Approvals to finish.")
+                ":warning: Couldn't complete that just now - open Agentra → Approvals to finish.")
 
     @staticmethod
     def _decision_outcome(status: str, who: str, title: str, result: dict | None) -> str:
@@ -177,13 +177,13 @@ class MessagingGateway:
                 # Same words the message path uses for an unrecognised number. A different
                 # sentence here would read as a different problem.
                 send_text(sender, "I don't recognise this number. Add it to your profile "
-                                  "in Zavorik AI and message me again.")
+                                  "in Agentra and message me again.")
                 return
 
             company, approval = self._approval_for_owner(owner, approval_id)
             if not approval:
                 send_text(sender, "I can't find that approval on any of your workspaces - "
-                                  "it may have been removed. Open Zavorik AI → Approvals.")
+                                  "it may have been removed. Open Agentra → Approvals.")
                 return
 
             current = (approval.get("status") or "").lower()
@@ -213,7 +213,7 @@ class MessagingGateway:
             send_text(sender, self._whatsapp_outcome(status, title, result))
         except Exception as e:
             log.error(f"whatsapp approval decision failed: {e}")
-            send_text(sender, "Something went wrong finishing that - open Zavorik AI → "
+            send_text(sender, "Something went wrong finishing that - open Agentra → "
                               "Approvals and it'll still be there.")
 
     @staticmethod
@@ -637,7 +637,7 @@ class MessagingGateway:
 
     def _resolve_company(self, msg: InboundMessage,
                          question: dict | None = None) -> tuple[dict | None, str]:
-        """Map an inbound message to a Zavorik AI company.
+        """Map an inbound message to a Agentra company.
 
         Returns (company, what to say if there isn't one). An empty string means say
         nothing at all - some failures should not be explained to whoever is on the other
@@ -651,8 +651,8 @@ class MessagingGateway:
 
         from app.messaging.links import resolve_company_id
         company_id = resolve_company_id(msg.platform.value, msg.workspace_id)
-        problem = ("This workspace isn't linked to a Zavorik AI company yet - connect "
-                   "Slack from Zavorik AI → Integrations first.")
+        problem = ("This workspace isn't linked to a Agentra company yet - connect "
+                   "Slack from Agentra → Integrations first.")
         if not company_id:
             return None, problem
         try:
@@ -707,7 +707,7 @@ class MessagingGateway:
             except Exception as e:
                 log.debug(f"whatsapp: company from question failed: {e}")
 
-        unknown = ("I don't recognise this number. Add it to your profile in Zavorik AI "
+        unknown = ("I don't recognise this number. Add it to your profile in Agentra "
                    "and message me again and I'll pick up from there.")
         if not number:
             return None, ""

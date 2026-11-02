@@ -4,7 +4,7 @@ Reported from the running product. "Instagram ke liye ek post banao — image bh
 routed correctly: the router sent it to the Marketing DEPARTMENT rather than one
 specialist, and the task text it passed on said "including an image". The director then
 planned a single content_writer sub-task, and what reached the founder was copy plus a
-suggestion chip reading "Design the Instagram image for Zavorik".
+suggestion chip reading "Design the Instagram image for Agentra".
 
 So the product answered a request to MAKE something by proposing to make it - the same
 shape as an assistant saying "I'll connect Gmail for you" and calling nothing.
@@ -34,8 +34,8 @@ def roles(sub_tasks):
 
 @pytest.mark.parametrize("task", [
     # The one that was actually reported, and the English the router produced from it.
-    "Create an Instagram post about what Zavorik does, including an image",
-    "Make an Instagram post about what Zavorik does with an image",
+    "Create an Instagram post about what Agentra does, including an image",
+    "Make an Instagram post about what Agentra does with an image",
     "Write a LinkedIn post and a graphic to go with it",
     "We need a carousel for the launch",
     "Blog post with a banner",
@@ -107,16 +107,16 @@ from app.agents.brief_checks import platform_post_implies_visual
 
 
 def test_instagram_post_implies_visual_without_saying_image():
-    assert platform_post_implies_visual("can you create a instagram post for zavorik")
+    assert platform_post_implies_visual("can you create a instagram post for agentra")
     assert platform_post_implies_visual("Create an Instagram post about our launch")
     assert not platform_post_implies_visual("Write a LinkedIn post about our launch")
     assert not platform_post_implies_visual("Instagram caption only, text-only please")
 
 
 def test_instagram_post_gets_jordan_even_without_image_word():
-    """Live failure: 'create an Instagram post for Zavorik' → Quinn alone, no Jordan."""
+    """Live failure: 'create an Instagram post for Agentra' → Quinn alone, no Jordan."""
     out = roles(add_missing_designer(
-        "can you create a instagram post for zavorik",
+        "can you create a instagram post for agentra",
         WRITER_ONLY, TEAM,
     ))
     assert "creative_designer" in out
@@ -125,7 +125,7 @@ def test_instagram_post_gets_jordan_even_without_image_word():
 def test_quinn_alone_gets_blake_for_platform_post():
     quinn_only = [{"role": "social_media_manager", "task": "adapt and schedule"}]
     out = roles(add_missing_writer(
-        "Create an Instagram post for Zavorik",
+        "Create an Instagram post for Agentra",
         quinn_only, TEAM,
     ))
     assert out[0] == "content_writer"
@@ -134,7 +134,7 @@ def test_quinn_alone_gets_blake_for_platform_post():
 
 def test_full_instagram_backstop_chain():
     """Empty/wrong plan for an IG post ends as Blake + Jordan + Quinn."""
-    task = "can you create a instagram post for zavorik"
+    task = "can you create a instagram post for agentra"
     plan = [{"role": "social_media_manager", "task": "do the post"}]
     plan = add_missing_writer(task, plan, TEAM)
     plan = add_missing_designer(task, plan, TEAM)
@@ -173,8 +173,8 @@ SAGE_ONLY = [{"role": "demand_gen_specialist", "task": "build it"}]
 
 @pytest.mark.parametrize("task", [
     # The exact request that produced a landing page, and its English form.
-    "Instagram ke liye ek post banao - Zavorik kya karta hai uspe. Image bhi chahiye.",
-    "Create an Instagram post about what Zavorik does",
+    "Instagram ke liye ek post banao - Agentra kya karta hai uspe. Image bhi chahiye.",
+    "Create an Instagram post about what Agentra does",
     "Write a LinkedIn post about our launch",
     "Make a reel for Instagram",
 ])

@@ -529,7 +529,7 @@ class CampaignManager(EmployeeAgent):
                      "instruction": (
                          "Tell them plainly the campaign breached its limits and is now paused"
                          + (" on the platform - spend is stopped." if stopped else
-                            " in Zavorik AI, but the ad platform could NOT be stopped automatically "
+                            " in Agentra, but the ad platform could NOT be stopped automatically "
                             f"({outcome.get('platform_error')}) - they must pause it in their ad "
                             "account themselves, right now. Say this first, before anything else.")
                      )},

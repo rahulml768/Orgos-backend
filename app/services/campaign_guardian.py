@@ -174,9 +174,9 @@ class CampaignGuardian:
                 err = (platform_result or {}).get("error", "no ad-platform connection")
                 content = (
                     f"🚨 MONEY STILL BURNING - '{name}' ({platform}) breached its safety limits "
-                    f"({reason}), but Zavorik AI could NOT stop it on the platform: {err}.\n\n"
+                    f"({reason}), but Agentra could NOT stop it on the platform: {err}.\n\n"
                     f"👉 Pause it manually now: {_platform_console(platform)}\n\n"
-                    "It is marked paused in Zavorik AI, so nothing here will spend against it again - "
+                    "It is marked paused in Agentra, so nothing here will spend against it again - "
                     "but the ad account keeps charging until you pause it there."
                 )
 

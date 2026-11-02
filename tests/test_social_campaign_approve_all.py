@@ -51,7 +51,7 @@ def _tick(rows, connected, *, published_platforms=(), updated=None):
     })()
     svc._companies = type("C", (), {
         "get_all": staticmethod(lambda: [{"id": "co1", "owner_id": "o1"}]),
-        "find_one": staticmethod(lambda **kw: {"id": "co1", "name": "Zavorik"}),
+        "find_one": staticmethod(lambda **kw: {"id": "co1", "name": "Agentra"}),
     })()
     svc.connected_channels = lambda cid: list(connected)
     svc._enabled = lambda cid: True
@@ -264,8 +264,8 @@ def test_campaign_approved_bypasses_auto_publish_off(monkeypatch):
         "co1",
         {"platform": "linkedin", "body": _GOOD,
          "metadata": {"campaign_approved": True, "approval_id": "ap-1"}},
-        "Zavorik builds a workflow studio for hybrid teams.",
-        auto=False, company_name="Zavorik")
+        "Agentra builds a workflow studio for hybrid teams.",
+        auto=False, company_name="Agentra")
     assert reason is None
 
 
@@ -315,7 +315,7 @@ def test_publish_due_skips_reapproval_for_campaign_items(monkeypatch):
     }]
     svc = _tick(rows, ["linkedin"], published_platforms=("linkedin",))
     svc._auto_publish_allowed = lambda cid: False
-    svc._sources = lambda cid, company=None: "Zavorik builds workflows."
+    svc._sources = lambda cid, company=None: "Agentra builds workflows."
     import app.services.workflow.approval_service as asvc
     monkeypatch.setattr(
         asvc.ApprovalService, "request_approval",
@@ -326,7 +326,7 @@ def test_publish_due_skips_reapproval_for_campaign_items(monkeypatch):
         lambda self, cid, item: published.append(item["id"]) or True,
     )
 
-    pub, gated = svc._publish_due("co1", ["linkedin"], company={"name": "Zavorik"})
+    pub, gated = svc._publish_due("co1", ["linkedin"], company={"name": "Agentra"})
     assert asked == [], "raised a second approval for an already Approve-all'd campaign"
     assert gated == 0
     assert published == []  # held on quality, but not re-asked

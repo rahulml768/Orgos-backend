@@ -85,10 +85,10 @@ def test_synthesis_is_told_to_say_not_on_file_without_a_brand_profile():
     assert "do NOT guess what our own product does" in captured["p"]
 
     plan_with = InvestigationPlan(title="t", report_type="competitor_dossier", angles=[],
-                                  context={"our_company": "Zavorik: AI marketing OS."})
+                                  context={"our_company": "Agentra: AI marketing OS."})
     captured.clear()
     engine._synthesise(plan_with, [])
-    assert "Zavorik: AI marketing OS." in captured["p"]
+    assert "Agentra: AI marketing OS." in captured["p"]
 
 
 # ── trajectory ──────────────────────────────────────────────────────────────────

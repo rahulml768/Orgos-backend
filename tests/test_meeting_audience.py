@@ -14,16 +14,16 @@ from app.services.scheduling.meeting_audience import (
     FOUNDER_ONLY, NOBODY, TEAM, classify, company_domains, may_broadcast,
 )
 
-CO = {"name": "Zavorik", "website": "https://www.zavorik.com"}
-OWNER = "rahul@zavorik.com"
+CO = {"name": "Agentra", "website": "https://www.agentra.live"}
+OWNER = "rahul@agentra.live"
 
 
 # ── Reading the company's own domain ─────────────────────────────────────────
 
 def test_the_website_and_the_owners_address_both_count():
-    assert company_domains(CO, OWNER) == {"zavorik.com"}
+    assert company_domains(CO, OWNER) == {"agentra.live"}
     assert company_domains({}, "rahul@acme.io") == {"acme.io"}
-    assert company_domains({"website": "zavorik.com"}, "") == {"zavorik.com"}
+    assert company_domains({"website": "agentra.live"}, "") == {"agentra.live"}
 
 
 def test_a_founder_on_gmail_does_not_make_gmail_a_colleague():
@@ -35,17 +35,17 @@ def test_a_founder_on_gmail_does_not_make_gmail_a_colleague():
 # ── Open: the only case that reaches a channel ───────────────────────────────
 
 def test_an_all_internal_meeting_may_be_posted():
-    out = classify(CO, ["dev@zavorik.com", "ops@zavorik.com"], OWNER)
+    out = classify(CO, ["dev@agentra.live", "ops@agentra.live"], OWNER)
 
     assert out["audience"] == TEAM
     assert out["external"] == []
-    assert may_broadcast(CO, ["dev@zavorik.com"], OWNER) is True
+    assert may_broadcast(CO, ["dev@agentra.live"], OWNER) is True
 
 
 # ── Closed: everything else ──────────────────────────────────────────────────
 
 def test_one_outsider_is_enough():
-    out = classify(CO, ["dev@zavorik.com", "buyer@acme.com"], OWNER)
+    out = classify(CO, ["dev@agentra.live", "buyer@acme.com"], OWNER)
 
     assert out["audience"] == FOUNDER_ONLY
     assert out["external"] == ["buyer@acme.com"]
@@ -83,12 +83,12 @@ def test_the_reason_is_carried_not_derived_later():
 
 
 def test_case_and_spacing_do_not_change_the_answer():
-    assert may_broadcast(CO, ["  DEV@Zavorik.COM  "], "Rahul@Zavorik.com") is True
+    assert may_broadcast(CO, ["  DEV@Agentra.LIVE  "], "Rahul@Agentra.live") is True
     assert may_broadcast(CO, ["  Buyer@ACME.com "], OWNER) is False
 
 
 def test_junk_in_the_attendee_list_is_ignored_not_trusted():
-    out = classify(CO, [None, "", "   ", "dev@zavorik.com"], OWNER)
+    out = classify(CO, [None, "", "   ", "dev@agentra.live"], OWNER)
     assert out["audience"] == TEAM
 
 
@@ -104,7 +104,7 @@ def _prep(monkeypatch, attendees):
 
 
 def test_the_followup_gate_reads_the_invite(monkeypatch):
-    svc, row = _prep(monkeypatch, ["dev@zavorik.com"])
+    svc, row = _prep(monkeypatch, ["dev@agentra.live"])
     assert svc._audience(CO, row)["audience"] == TEAM
 
     svc, row = _prep(monkeypatch, ["buyer@acme.com"])
@@ -131,7 +131,7 @@ def test_broadcast_false_skips_slack_and_nothing_else(monkeypatch):
     import app.services.social.slack_service as slack
     monkeypatch.setattr(slack, "notify", lambda *a, **k: posted.append(a))
 
-    sent = dd.deliver("co1", {"name": "Zavorik", "owner_id": ""}, "body",
+    sent = dd.deliver("co1", {"name": "Agentra", "owner_id": ""}, "body",
                       header="h", subject="s", save_in_app=False, broadcast=False)
 
     assert sent["slack"] is False

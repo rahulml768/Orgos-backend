@@ -2,13 +2,13 @@
 Marketplace API - the developer-facing publish surface for third-party agents
 (Model A) plus the owner-facing hire action.
 
-  PUBLIC (no session - third-party vendors, not necessarily Zavorik AI users):
+  PUBLIC (no session - third-party vendors, not necessarily Agentra users):
     POST /marketplace/agents             register + auto-verify an agent
     POST /marketplace/agents/{id}/verify re-run the contract handshake
     GET  /marketplace/agents             browse the verified catalog
     GET  /marketplace/agents/{id}        one agent's public detail
 
-  AUTHED (a Zavorik AI owner hiring into their company):
+  AUTHED (a Agentra owner hiring into their company):
     POST /marketplace/agents/{id}/hire   import a verified agent into my pool
 
 A registration only becomes visible once its endpoint passes the SAME contract the
@@ -88,7 +88,7 @@ def get_agent(agent_id: str = Path(...)):
     return success(data=row)
 
 
-# ── Hire (authed: Zavorik AI owner importing into their company) ────────────────────
+# ── Hire (authed: Agentra owner importing into their company) ────────────────────
 
 @router.post("/agents/{agent_id}/hire")
 def hire_agent(

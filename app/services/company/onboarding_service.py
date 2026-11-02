@@ -11,7 +11,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# The only departments Zavorik AI ships as ready-made teams - each has a curated roster,
+# The only departments Agentra ships as ready-made teams - each has a curated roster,
 # a wired hierarchy and real workflows behind it. Anything else a company needs
 # (Product, Engineering, Legal, Ops…) it creates itself: those teams are built on
 # demand, scoped to that company_id, and are NOT platform defaults. Keeping the

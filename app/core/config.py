@@ -218,8 +218,8 @@ def callback_url_for_origin(origin: str, return_to: str = "") -> str:
         # Preview deployments, which is where this was found. They are ours, they are
         # short-lived, and connecting from one is a normal part of testing.
         or host.endswith(".vercel.app")
-        # Subdomains of the configured site (app.zavorik.com and friends), never a host
-        # that merely ENDS with the name - "notzavorik.com" must not match.
+        # Subdomains of the configured site (app.agentra.live and friends), never a host
+        # that merely ENDS with the name - "notagentra.live" must not match.
         or (allowed_host and host.endswith(f".{allowed_host.lower()}"))
     )
     base = f"{origin}/integrations" if ok else COMPOSIO_CALLBACK_URL
@@ -267,7 +267,7 @@ def _composio_auth_configs() -> dict:
 COMPOSIO_AUTH_CONFIGS = _composio_auth_configs()
 
 # Google Ads API needs a developer token identifying THIS software, on top of each
-# customer's OAuth. One token serves every customer - it belongs to Zavorik AI, not to them.
+# customer's OAuth. One token serves every customer - it belongs to Agentra, not to them.
 # Obtained from a Google Ads manager account → API Center. A "test access" token only
 # works against Google's test accounts; real ad accounts need Basic access.
 GOOGLE_ADS_DEVELOPER_TOKEN = (os.getenv("GOOGLE_ADS_DEVELOPER_TOKEN") or "").strip()
@@ -347,7 +347,7 @@ IMAP_PORT = int(os.getenv("IMAP_PORT", "993"))
 SMTP_USER = os.getenv("SMTP_USER") or os.getenv("GMAIL_USER")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD") or os.getenv("GMAIL_APP_PASSWORD")
 SMTP_FROM = os.getenv("SMTP_FROM") or os.getenv("GMAIL_USER")
-SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME") or os.getenv("SENDER_NAME") or "Zavorik AI"
+SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME") or os.getenv("SENDER_NAME") or "Agentra"
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 

@@ -32,8 +32,8 @@ def test_a_link_only_this_machine_can_open_is_refused(url):
 
 
 @pytest.mark.parametrize("url", [
-    "https://app.zavorik.com",
-    "https://app.zavorik.com/chat/abc",
+    "https://app.agentra.live",
+    "https://app.agentra.live/chat/abc",
     "http://staging.example.co.uk",
 ])
 def test_a_real_address_is_allowed(url):

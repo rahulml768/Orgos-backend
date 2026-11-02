@@ -59,7 +59,7 @@ HARD RULES:
   - Say what the company does in the records' own terms. A claim that would be just as
     true of any competitor, or that no record states, is not a post.
   - Instagram cannot publish text-only. If there is no real asset_id, say the
-    visual is still to be made. Never invent zavorik_something.jpg.
+    visual is still to be made. Never invent agentra_something.jpg.
   - Replies: answer the question. If you cannot confirm a feature, price or
     integration from context, say you will check. Do not invent one.
   - Connected accounts: say what is connected. Unconnected ≠ empty history —

@@ -134,7 +134,7 @@ def poll_business_replies(company: dict, addresses: dict[str, str]) -> tuple[dic
     return result, business_addresses
 
 
-def run_tick(company_id: str, *, expected_company_name: str = "Zavorik",
+def run_tick(company_id: str, *, expected_company_name: str = "Agentra",
              include_marketing: bool = False) -> dict:
     from app.repositories.company_repository import CompanyRepository
     from app.repositories.department_repository import DepartmentRepository
@@ -233,7 +233,7 @@ def run_tick(company_id: str, *, expected_company_name: str = "Zavorik",
     return report
 
 
-def run_worker(company_id: str, status_path: Path, *, expected_company_name: str = "Zavorik",
+def run_worker(company_id: str, status_path: Path, *, expected_company_name: str = "Agentra",
                interval_seconds: int = 1800, max_ticks: int | None = None,
                max_runtime_seconds: int | None = None, stop_event=None,
                include_marketing: bool = False) -> dict:
@@ -287,7 +287,7 @@ def run_worker(company_id: str, status_path: Path, *, expected_company_name: str
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--company-id", type=UUID, required=True)
-    parser.add_argument("--expected-company-name", default="Zavorik")
+    parser.add_argument("--expected-company-name", default="Agentra")
     parser.add_argument("--include-marketing", action="store_true",
                         help="Also run exact Marketing review and one due mission step within local08:00-20:00")
     parser.add_argument("--status", action="store_true", help="Read local worker state without running application work")

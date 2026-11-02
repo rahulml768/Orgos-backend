@@ -63,7 +63,7 @@ DEPT = {"id": "d-sales", "name": "Sales"}
 
 def row(**more):
     return {"id": "m1", "company_id": "co", "original_from": "tom@orbit.example",
-            "original_to": "me@zavorik.example", "forwarded_by": "me@zavorik.example",
+            "original_to": "me@agentra.example", "forwarded_by": "me@agentra.example",
             "thread_id": "t1", "subject": "Re: Following up", "received_at": NOW.isoformat(),
             "raw": {"TextBody": "Could we do a call next week?"}, **more}
 
@@ -78,7 +78,7 @@ def wired(monkeypatch):
     monkeypatch.setattr(LeadReplies, "_last_sent", staticmethod(
         lambda cid, lid, before=None: state["sent"]))
     monkeypatch.setattr(LeadReplies, "_sales", staticmethod(
-        lambda cid: ({"id": "co", "name": "Zavorik"}, DEPT, {"name": "Dana"})))
+        lambda cid: ({"id": "co", "name": "Agentra"}, DEPT, {"name": "Dana"})))
     monkeypatch.setattr(LeadReplies, "_decide", lambda self, *a: state["decide"])
     monkeypatch.setattr(LeadReplies, "_record_stance", staticmethod(
         lambda cid, lead, move, now: state["stance"].append(move["stance"])))

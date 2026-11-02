@@ -33,7 +33,7 @@ def _req(**over):
 # ── It names the real criteria ───────────────────────────────────────────────
 
 def test_the_notice_lists_the_skills_this_role_is_actually_screened_on():
-    notice = notice_for_role(_req(), company_name="Zavorik")
+    notice = notice_for_role(_req(), company_name="Agentra")
     assert notice["assessed_skills"] == ["Node.js", "PostgreSQL", "Redis"]
     for skill in ("Node.js", "PostgreSQL", "Redis"):
         assert skill in notice["what_it_assesses"]
@@ -52,7 +52,7 @@ def test_a_role_with_no_checklist_says_that_rather_than_inventing_one():
 
 
 def test_the_company_is_named_in_the_summary():
-    assert "Zavorik" in notice_for_role(_req(), company_name="Zavorik")["summary"]
+    assert "Agentra" in notice_for_role(_req(), company_name="Agentra")["summary"]
 
 
 def test_an_unnamed_company_still_produces_a_readable_notice():
@@ -131,7 +131,7 @@ def test_the_notice_is_versioned_so_a_company_can_show_what_was_live():
 
 
 def test_the_plain_text_rendering_carries_every_section():
-    blob = notice_text(notice_for_role(_req(), company_name="Zavorik"))
+    blob = notice_text(notice_for_role(_req(), company_name="Agentra"))
     for heading in ("How it works", "What is used", "What is not used", "Your rights"):
         assert heading in blob
     assert "Node.js" in blob

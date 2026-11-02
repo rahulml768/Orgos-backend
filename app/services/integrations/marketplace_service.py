@@ -40,7 +40,7 @@ log = get_logger(__name__)
 # A tiny, universal task any real agent can answer - proves the endpoint speaks our
 # contract and is alive, without assuming any domain.
 _VERIFY_TASK = (
-    "Verification handshake from the Zavorik AI marketplace. Reply with a single sentence "
+    "Verification handshake from the Agentra marketplace. Reply with a single sentence "
     "confirming you received this task and briefly stating what you can do."
 )
 _VERIFY_TIMEOUT_CAP_S = 30.0
@@ -245,7 +245,7 @@ def probe_agent_endpoint(endpoint: dict, *, name: str, role: str,
 
     payload = {
         "task": task,
-        "context": "Zavorik AI marketplace verification handshake",
+        "context": "Agentra marketplace verification handshake",
         "memory": "",
         "agent": {"name": name, "role": role, "field": None},
         "verification": True,

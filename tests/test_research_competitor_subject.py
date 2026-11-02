@@ -8,7 +8,7 @@ from app.agents.marketing.research_analyst import ResearchAnalyst
 from app.agents.marketing.research_engine import EvidenceHit, InvestigationPlan, ResearchEngine
 
 
-OUR_FACTS = "name: Zavorik\ndescription: OUR_PRIVATE_CATEGORY_FOR_MARKETING"
+OUR_FACTS = "name: Agentra\ndescription: OUR_PRIVATE_CATEGORY_FOR_MARKETING"
 
 
 def dossier_plan():
@@ -64,7 +64,7 @@ def test_comparison_judgement_retains_own_facts_with_explicit_claim_limits(monke
 def test_dossier_uses_neutral_tenant_facts_instead_of_writer_brand_rules(monkeypatch):
     agent = ResearchAnalyst.__new__(ResearchAnalyst)
     agent.company_id = "tenant-1"
-    company = {"name": "Zavorik", "description": "OUR_PRIVATE_CATEGORY_FOR_MARKETING",
+    company = {"name": "Agentra", "description": "OUR_PRIVATE_CATEGORY_FOR_MARKETING",
                "knowledge": "Prices and security certification are not stated."}
     agent._agents = SimpleNamespace(get_company=Mock(return_value=company))
     agent._brand_profile_block = Mock(side_effect=AssertionError("Writer imperatives are not research facts"))
@@ -77,7 +77,7 @@ def test_dossier_uses_neutral_tenant_facts_instead_of_writer_brand_rules(monkeyp
 
     context = agent._run_and_publish.call_args.args[2]
     assert context["competitor"] == "Lindy"
-    assert "name: Zavorik" in context["our_company"]
+    assert "name: Agentra" in context["our_company"]
     assert company["knowledge"] in context["our_company"]
     assert "spoofed" not in context["our_company"]
     agent._brand_profile_block.assert_not_called()

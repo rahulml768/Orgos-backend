@@ -138,7 +138,7 @@ def refers_to_existing_copy(task: str) -> bool:
 def platform_post_implies_visual(task: str) -> bool:
     """Instagram feed/reel/story cannot be text-only — a designer is required.
 
-    Measured: 'create an Instagram post for Zavorik' went to Quinn alone; she asked
+    Measured: 'create an Instagram post for Agentra' went to Quinn alone; she asked
     Blake for copy as her deliverable and Jordan never ran. LinkedIn can be text-only;
     Instagram cannot publish without a visual.
     """

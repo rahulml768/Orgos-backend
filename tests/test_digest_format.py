@@ -271,7 +271,7 @@ def test_both_parsers_must_agree(text, titles, count):
 ])
 def test_each_kind_of_unprompted_mail_says_what_it_is(kind, expected):
     """Four different things land in the same inbox from the same sender. Without this
-    they open identically, and a founder who sees "Zavorik AI" four times a week learns to
+    they open identically, and a founder who sees "Agentra" four times a week learns to
     skip all four."""
     from app.services.social.digest_delivery import _EYEBROWS
     assert _EYEBROWS[kind] == expected
@@ -345,14 +345,14 @@ def test_the_roster_email_renders_with_real_parts():
 
     env = Environment(loader=FileSystemLoader("app/templates/emails"))
     html = env.get_template("report.html").render(
-        subject="s", eyebrow="Weekly team report", headline="Your team at Zavorik",
+        subject="s", eyebrow="Weekly team report", headline="Your team at Agentra",
         stat_value="12 on the team", stat_label="2 joined this week",
         intro="As of 07 Aug 2026.", highlights=["Dana Roy — Content writer"],
         highlights_title="Joined this week", more_count=3,
         note="Blank cells are fields nobody recorded — not zeros.",
         filename="team-2026-08-07.xlsx", chat_url=None)
 
-    assert "Your team at Zavorik" in html and "Dana Roy" in html
+    assert "Your team at Agentra" in html and "Dana Roy" in html
     assert "team-2026-08-07.xlsx" in html, "the attachment should be named in the body"
     assert "3 more" in html, "a truncated list must say it was truncated"
     assert "not zeros" in html

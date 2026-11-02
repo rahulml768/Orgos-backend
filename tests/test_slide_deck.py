@@ -14,7 +14,7 @@ def no_font_download(monkeypatch):
     monkeypatch.setattr(brand_canvas, "font_file", lambda *args, **kwargs: None)
 
 
-ZAVORIK = [{"hex": "#fdf3ec", "use": "background"}, {"hex": "#1d1a2b", "use": "text"},
+AGENTRA = [{"hex": "#fdf3ec", "use": "background"}, {"hex": "#1d1a2b", "use": "text"},
            {"hex": "#fe6a3d", "use": "accent"}, {"hex": "#5b3cf5", "use": "accent"}]
 
 EVERY_LAYOUT = [
@@ -36,7 +36,7 @@ EVERY_LAYOUT = [
 
 
 def test_theme_uses_the_companys_own_colours_and_keeps_text_readable():
-    t = sd.make_theme(ZAVORIK, "DM Sans")
+    t = sd.make_theme(AGENTRA, "DM Sans")
     assert (t.ground, t.ink, t.accent, t.accent2) == ("#fdf3ec", "#1d1a2b", "#fe6a3d", "#5b3cf5")
     assert t.font == "DM Sans"
     unreadable = sd.make_theme([{"hex": "#ffffff", "use": "background"},
@@ -49,7 +49,7 @@ def test_theme_uses_the_companys_own_colours_and_keeps_text_readable():
 def test_every_layout_renders_a_full_slide_and_an_editable_pptx():
     from pptx import Presentation
 
-    deck = sd.build_deck("c", EVERY_LAYOUT, title="Deck", theme=sd.make_theme(ZAVORIK))
+    deck = sd.build_deck("c", EVERY_LAYOUT, title="Deck", theme=sd.make_theme(AGENTRA))
     assert len(deck["pngs"]) == len(EVERY_LAYOUT)
     for png in deck["pngs"]:
         with Image.open(io.BytesIO(png)) as image:
@@ -66,7 +66,7 @@ def test_every_layout_renders_a_full_slide_and_an_editable_pptx():
 def test_long_copy_is_shrunk_to_fit_its_box_not_cut():
     long = {"layout": "bullets", "headline": "A headline " * 6,
             "points": ["A point that runs on for a while " * 3] * 5}
-    ops = sd.layout_ops(sd.clean(long), sd.make_theme(ZAVORIK), n=2, total=3, deck_title="D")
+    ops = sd.layout_ops(sd.clean(long), sd.make_theme(AGENTRA), n=2, total=3, deck_title="D")
     body = next(op for op in ops if op.get("kind") == "text" and op.get("bullets"))
     assert body["size"] < 46
     assert all(p.strip() in body["paras"] for p in long["points"])
@@ -112,7 +112,7 @@ def test_settle_keeps_the_slides_own_words():
 
 
 def test_characters_the_font_cannot_draw_never_reach_the_slide():
-    t = sd.make_theme(ZAVORIK)
+    t = sd.make_theme(AGENTRA)
     font = sd._font(t, 40, 600)
     out = sd._drawable("AI\u2011driven \ue000 sign\u202fin", t, 600)
     assert all(c.isascii() or sd._has_glyph(font, c) for c in out)
@@ -143,7 +143,7 @@ def test_picture_gallery_and_chart_render_and_carry_real_pictures_into_the_pptx(
     pics = _pics()
     slides = [sd.clean(s) for s in WITH_PICTURES]
     assert all(sd.problems(s, pics) == [] for s in slides)
-    deck = sd.build_deck("c", slides, title="Deck", theme=sd.make_theme(ZAVORIK), pictures=pics)
+    deck = sd.build_deck("c", slides, title="Deck", theme=sd.make_theme(AGENTRA), pictures=pics)
     prs = Presentation(io.BytesIO(deck["pptx"]))
     counts = [sum(sh.shape_type == MSO_SHAPE_TYPE.PICTURE for sh in s.shapes) for s in prs.slides]
     assert counts == [1, 2, 0]
@@ -166,7 +166,7 @@ def test_a_picture_is_placed_whole_or_cropped_to_fill_never_stretched():
 
 def test_logo_sits_on_the_title_and_footers_but_not_on_the_accent_slide():
     logo = Image.new("RGBA", (96, 96), "#fe6a3d")
-    t = sd.make_theme(ZAVORIK)
+    t = sd.make_theme(AGENTRA)
 
     def marks(slide):
         ops = sd.layout_ops(sd.clean(slide), t, n=1, total=3, deck_title="D", logo=logo)
@@ -178,7 +178,7 @@ def test_logo_sits_on_the_title_and_footers_but_not_on_the_accent_slide():
 
 
 def test_a_zero_is_an_empty_track_and_a_value_is_shown_as_written():
-    t = sd.make_theme(ZAVORIK)
+    t = sd.make_theme(AGENTRA)
     slide = sd.clean({"layout": "chart", "headline": "Outreach", "bars": [
         {"label": "Sent", "value": "1,240"}, {"label": "Replies", "value": "0"},
         {"label": "Rate", "value": "not known"}]})
@@ -229,9 +229,9 @@ def test_a_wide_banner_cannot_sit_in_a_gallery_and_the_faces_keep_theirs():
 
 
 def test_a_script_the_brand_font_cannot_draw_names_the_noto_family_that_can():
-    t = sd.make_theme(ZAVORIK)
+    t = sd.make_theme(AGENTRA)
     assert sd._script_family("Plain English, with an e-acute: caf\u00e9", t) is None
-    assert sd._script_family("Zavorik \u0915\u094d\u092f\u093e \u0939\u0948?", t) == "Noto Sans Devanagari"
+    assert sd._script_family("Agentra \u0915\u094d\u092f\u093e \u0939\u0948?", t) == "Noto Sans Devanagari"
     assert sd._script_family("\u0645\u0631\u062d\u0628\u0627", t) == "Noto Sans Arabic"
     assert sd._script_family("\u65e5\u672c", t) == "Noto Sans SC"
     assert sd._script_family("\u3053\u3093\u306b\u3061\u306f", t) == "Noto Sans JP"
@@ -242,5 +242,5 @@ def test_offline_the_deck_keeps_the_brand_font_rather_than_a_name_it_cannot_load
     # deck is still built, in the theme it was given.
     hindi = [{"layout": "bullets", "headline": "\u0915\u094d\u092f\u093e \u0939\u0948",
               "points": ["\u090f\u0915", "\u0926\u094b"]}]
-    deck = sd.build_deck("c", [sd.clean(s) for s in hindi], title="Deck", theme=sd.make_theme(ZAVORIK))
+    deck = sd.build_deck("c", [sd.clean(s) for s in hindi], title="Deck", theme=sd.make_theme(AGENTRA))
     assert deck["theme"].font == "Inter" and len(deck["pngs"]) == 1

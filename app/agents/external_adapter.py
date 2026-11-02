@@ -121,7 +121,7 @@ class ExternalAgentAdapter(EmployeeAgent):
             headers["Authorization"] = auth
         timeout = float(endpoint.get("timeout_s") or _DEFAULT_TIMEOUT_S)
 
-        # Sign the exact bytes we send so the vendor can verify the call is really Zavorik AI.
+        # Sign the exact bytes we send so the vendor can verify the call is really Agentra.
         body = json.dumps(payload)
         headers.update(signed_headers(endpoint.get("signing_secret"), body))
 

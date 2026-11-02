@@ -16,7 +16,7 @@ from app.agents.marketing.creative_designer import CreativeDesigner
 
 def test_hinglish_does_not_force_devanagari():
     """Founder said: Hinglish bolo to Hinglish aaye, Hindi mat bana dena."""
-    msg = "instagram post banao zavorik ke liye"
+    msg = "instagram post banao agentra ke liye"
     assert wants_hinglish_captions(msg)
     assert not wants_devanagari_hindi(msg)
     assert not wants_hindi_captions(msg)
@@ -95,8 +95,8 @@ def test_deliverable_block_hindi_asks_devanagari():
 def test_company_lock_is_profile_dynamic_not_static_payments_ban():
     """Fintech tomorrow must be allowed payments; AI-ops must not invent them."""
     rules = company_lock_image_rules(
-        "Zavorik", "OUR COMPANY - Zavorik · AI Department-as-a-Service")
-    assert "Zavorik" in rules
+        "Agentra", "OUR COMPANY - Agentra · AI Department-as-a-Service")
+    assert "Agentra" in rules
     assert "profile" in rules.lower()
     assert "PRODUCT FIDELITY" in rules
     # Must NOT be a forever-ban on payments as a category
@@ -118,11 +118,11 @@ def test_script_reminder_hinglish_forbids_english_corporate():
 def test_product_grounded_prompt_uses_profile_lock():
     d = CreativeDesigner.__new__(CreativeDesigner)
     d._company_profile_line = lambda: (  # type: ignore[method-assign]
-        "OUR COMPANY - Zavorik · AI Department-as-a-Service"
+        "OUR COMPANY - Agentra · AI Department-as-a-Service"
     )
     d._brand_prompt_suffix = lambda: ""  # type: ignore[method-assign]
-    d._company_name = lambda: "Zavorik"  # type: ignore[method-assign]
+    d._company_name = lambda: "Agentra"  # type: ignore[method-assign]
     prompt = d._product_grounded_prompt("Instagram post")
     assert "Brand lock" in prompt or "advertise ONLY" in prompt
     assert "PRODUCT FIDELITY" in prompt
-    assert "Zavorik" in prompt
+    assert "Agentra" in prompt

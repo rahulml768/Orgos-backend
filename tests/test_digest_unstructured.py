@@ -69,7 +69,7 @@ def test_a_digest_that_needs_things_still_counts_them():
 def test_the_measured_failure_no_longer_reproduces():
     """The exact body that shipped: prose naming two waiting approvals, mailed as "nothing
     needs you"."""
-    subject = d.subject_for("Zavorik AI - your proactive check-in", d.parse(PROSE))
+    subject = d.subject_for("Agentra - your proactive check-in", d.parse(PROSE))
     assert "nothing needs you" not in subject
     assert "two approvals" not in subject          # and it does not guess the other way
 

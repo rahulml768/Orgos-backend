@@ -132,7 +132,7 @@ class ApprovalService:
                     who = f" (from {created_by})" if created_by else ""
                     notify(company_id,
                            f":hourglass_flowing_sand: *Approval needed*{who}\n{title}\n"
-                           f"Risk: {risk_level}. Open Zavorik AI → Approvals to review.",
+                           f"Risk: {risk_level}. Open Agentra → Approvals to review.",
                            channel=SLACK_APPROVALS_CHANNEL)
             except Exception:
                 pass
@@ -1234,7 +1234,7 @@ class ApprovalService:
                 )
             return await svc.create_search_campaign(
                 company_id,
-                # No "Zavorik Search" fallback: that name went into the CUSTOMER's account.
+                # No "Agentra Search" fallback: that name went into the CUSTOMER's account.
                 # An unnamed campaign is refused downstream, which is the right outcome.
                 name=(payload.get("campaign_name") or objective or "")[:120],
                 daily_budget=daily,

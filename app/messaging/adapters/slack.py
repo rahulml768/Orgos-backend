@@ -336,7 +336,7 @@ class _SlackConversation:
 
 
 # ── Outbound (proactive posts, not replies) ─────────────────────────────────────
-# The bot token can post into a channel on its own - that's how Zavorik AI surfaces work it
+# The bot token can post into a channel on its own - that's how Agentra surfaces work it
 # did without being asked (a finished task, an approval). It's the same reliable path as
 # replies, with the same Markdown→mrkdwn conversion, so proactive posts read the same as
 # conversational ones instead of leaking literal **asterisks**.
