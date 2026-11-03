@@ -168,6 +168,9 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         ' "leads": {"<slug>": "what this lead decides and hands their specialist, under 12 words"},\n'
         ' "goal": "what the whole team works toward, under 8 words, no numbers, '
         'e.g. Grow <company>\'s online sales",\n'
+        ' "target": {"number": <a whole number a small team could reach in a month>, '
+        '"unit": "what it counts, 1-3 words, e.g. qualified leads, trial sign-ups, online orders", '
+        '"audience": ["who it comes from, 1-3 short labels, e.g. Agencies, Founders & ops leads"]},\n'
         ' "why": {"marketing": "how this week\'s marketing work moves the goal, under 16 words", '
         '"sales": "how this week\'s sales work moves the goal, under 16 words"},\n'
         ' "first_post": {"channel": "LinkedIn or Instagram, whichever quinn picked", '
@@ -243,9 +246,27 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         "goal": " ".join(re.sub(r"\d+", lambda m: m.group(0) if m.group(0) in focus else "",
                                 str(data.get("goal") or "")).split()).strip(" .")[:80],
         "why": _why(data.get("why")),
+        "target": _target(data.get("target")),
         "first_post": post,
         "photo": photo,
     }
+
+
+def _target(raw) -> dict | None:
+    """The goal as something countable - a monthly number, what it counts and who from. A
+    proposal the page labels as illustrative, so it is only kept when it is a sane whole
+    number with a unit; anything else is dropped rather than shown."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        number = int(raw.get("number"))
+    except (TypeError, ValueError):
+        return None
+    unit = " ".join(str(raw.get("unit") or "").split())[:30]
+    audience = [" ".join(str(a).split())[:40] for a in (raw.get("audience") or []) if str(a).strip()][:3]
+    if not (1 <= number <= 10000 and unit):
+        return None
+    return {"number": number, "unit": unit, "audience": audience}
 
 
 def _why(raw) -> dict:

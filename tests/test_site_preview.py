@@ -266,3 +266,12 @@ def test_marketing_leads_come_back_in_org_chart_order(monkeypatch):
                   "cora": "", "taylor": "not a lead"}})
     leads = sp.preview("acme.com")["leads"]
     assert [l["slug"] for l in leads] == ["sienna", "sasha"]
+
+
+def test_the_goal_comes_with_a_sane_monthly_target_or_none():
+    assert sp._target({"number": "30", "unit": "qualified leads", "audience": ["Agencies", "Founders & ops leads", "", "x", "y"]}) == {
+        "number": 30, "unit": "qualified leads", "audience": ["Agencies", "Founders & ops leads", "x"]}
+    assert sp._target({"number": 0, "unit": "leads"}) is None
+    assert sp._target({"number": 50000, "unit": "leads"}) is None
+    assert sp._target({"number": 20}) is None
+    assert sp._target("thirty") is None
