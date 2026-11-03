@@ -291,3 +291,30 @@ def test_the_targets_basis_is_activity_never_a_promised_rate():
     t = sp._target({"number": 30, "unit": "qualified leads", "basis": "3 posts a week and 100 outreach emails a month"})
     assert t["basis"].startswith("3 posts")
     assert sp._target({"number": 30, "unit": "leads", "basis": "100 emails at a 5% reply rate"})["basis"] == ""
+
+
+def test_a_number_in_the_shops_own_web_address_is_not_a_claim():
+    page = "Two Girls Garage. Premium automotive parts supplier in Cincinnati"
+    body = ("Struggling to find reliable parts for your vehicle? Our premium automotive parts are "
+            "built to fit and perform. Shop directly at 2girlsgarage.com. #AutoParts")
+    assert sp._grounded_post({"text": body}, page)["text"].endswith("#AutoParts")
+    # A figure outside the address still has to be on the page.
+    assert sp._grounded_post({"text": body + " Over 500 parts in stock."}, page) is None
+
+
+def test_a_page_built_in_the_browser_borrows_its_own_indexed_words_and_only_its_own(monkeypatch):
+    searched = []
+
+    def search(q, **kw):
+        searched.append((q, kw.get("include_domains")))
+        return [{"url": "https://acme.com/parts", "content": "Brake pads, filters and suspension kits for everyday drivers"},
+                {"url": "https://othershop.com/x", "content": "Not acme's words"}]
+
+    monkeypatch.setattr("app.core.tavily_client.web_search", search)
+    thin = {"text_blocks": ["Shop today"], "title": "Acme"}
+    got = sp._with_indexed_text(thin, "acme.com")
+    assert got["text_blocks"] == ["Shop today", "Brake pads, filters and suspension kits for everyday drivers"]
+    assert searched == [("acme.com", ["acme.com"])]
+
+    full = {"text_blocks": ["word " * 150]}
+    assert sp._with_indexed_text(full, "acme.com") is full and len(searched) == 1

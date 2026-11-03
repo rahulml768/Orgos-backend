@@ -317,6 +317,7 @@ _COMMERCIAL = re.compile(
 _NEGATIVE = re.compile(
     r"\bdelay|\bwait(?:ing)? times?\b|\blate\b|backorder|out of stock|up to \d+ (?:business )?days", re.I)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_WEB_ADDRESS = re.compile(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?", re.I)
 
 
 def _verified_facts(raw, page_text: str, source: str) -> list[dict]:
@@ -352,7 +353,8 @@ def _grounded_post(post, page_text: str, facts: list[dict] | None = None) -> dic
         return None
     body = str(post.get("text") or "").strip()
     on_page = set(_NUMBER.findall(page_text))
-    if any(n not in on_page for n in _NUMBER.findall(body)):
+    # Web addresses are not claims: the 2 in "shop at 2girlsgarage.com" is the shop's name.
+    if any(n not in on_page for n in _NUMBER.findall(_WEB_ADDRESS.sub(" ", body))):
         return None
     kept, used = [], []
     for s in _sentences(body):
@@ -376,7 +378,7 @@ def _grounded_post(post, page_text: str, facts: list[dict] | None = None) -> dic
     # post's opening words.
     headline = " ".join(str(post.get("headline") or "").split()).strip(" .")
     if (len(headline.split()) > 8 or _NEGATIVE.search(headline) or _COMMERCIAL.search(headline)
-            or any(n not in on_page for n in _NUMBER.findall(headline))):
+            or any(n not in on_page for n in _NUMBER.findall(_WEB_ADDRESS.sub(" ", headline)))):
         headline = ""
     return {"channel": channel, "text": text, "facts": used, "headline": headline}
 
@@ -478,6 +480,31 @@ def _brand(page: dict, base: str) -> dict:
             "site_name": (page.get("site_name") or "").strip()[:80]}
 
 
+_THIN_WORDS = 120
+
+
+def _with_indexed_text(page: dict, host: str) -> dict:
+    """A homepage built in the browser (a client-side Next.js or React app) arrives nearly
+    empty - its words are fetched after load, not even in the framework's data in the HTML.
+    Search engines render JavaScript when they index, so one search limited to the site's own
+    domain returns its words as indexed. Only for a thin page, once per site (the read is
+    cached), and the text is still only the site's own - nothing from any other domain."""
+    words = sum(len(b.split()) for b in page.get("text_blocks") or [])
+    if words >= _THIN_WORDS:
+        return page
+    try:
+        from app.core.tavily_client import web_search
+        results = web_search(host, max_results=5, depth="basic", include_domains=[host]) or []
+    except Exception as e:
+        log.info(f"site preview: no indexed text for {host}: {e}")
+        return page
+    borrowed = [" ".join(str(r.get("content") or "").split())[:600] for r in results
+                if site_host(str(r.get("url") or "")) == host and str(r.get("content") or "").strip()]
+    if not borrowed:
+        return page
+    return {**page, "text_blocks": [*(page.get("text_blocks") or []), *borrowed], "indexed_text": True}
+
+
 def _read(host: str) -> dict:
     """The homepage. A site that refuses the plain request gets one more, from a bot that says
     who it is - and if it refuses that too, we say so rather than dress up as a browser.
@@ -519,8 +546,10 @@ def preview(website: str, focus: str = "") -> dict:
                              "and Alex will ask you about the business instead."}
         final = urlparse(page.get("url") or "https://" + host)
         base = f"{final.scheme}://{final.netloc}"
-        site = {"page": page, "checks": _checks(page, base), "brand": _brand(page, base),
-                "images": _photos(page)}
+        # Checks first: they report the homepage as served, before any words are borrowed.
+        checks = _checks(page, base)
+        page = _with_indexed_text(page, host)
+        site = {"page": page, "checks": checks, "brand": _brand(page, base), "images": _photos(page)}
         _pages[host] = (time.time(), site)
     page, checks, brand = site["page"], site["checks"], site["brand"]
     failing = [c["note"] for c in checks if not c["ok"] and not c.get("optional")]
