@@ -67,6 +67,16 @@ def own_site(name: str, site: str) -> bool:
     return any(w in label for w in words) or (len(squashed) >= 4 and squashed in label)
 
 
+def _in_result(evidence: str, snippet: str) -> str:
+    """The evidence as it appears in the result, or "" when it does not - compared the way
+    quotes on a page are (marketing_setup._squash: dashes, quotes and case evened out)."""
+    from app.services.departments.marketing_setup import _squash
+    words = " ".join(evidence.split()).strip(" .\"'“”")
+    if not 4 <= len(words.split()) <= 15:
+        return ""
+    return words if _squash(words) in _squash(snippet) else ""
+
+
 def _listed(site: str) -> bool:
     return any(site == d or site.endswith("." + d) for d in NOT_PROSPECTS)
 
@@ -177,8 +187,10 @@ def prospects(website: str, focus: str = "") -> dict:
             'Return JSON: {"prospects": [{"name": "...", "url": "the result url it came from", '
             '"relation": "buyer | competitor | supplier | listing - what it is to the business", '
             '"sells": "what the company itself sells, under 8 words", '
-            '"why": "why it fits, under 16 words, from the result"}]}\n\n'
-            f"{brief}\n\nResults:\n{listing}", tokens=900) or {}
+            '"why": "why it fits, under 16 words, from the result", '
+            '"fit": "high | medium - how closely it matches the buyer described", '
+            '"evidence": "the words in its result that show the fit, copied exactly, 4 to 15 words"}]}\n\n'
+            f"{brief}\n\nResults:\n{listing}", tokens=1000) or {}
         candidates, seen = [], set()
         for p in picked.get("prospects") or []:
             if not isinstance(p, dict) or str(p.get("relation") or "").strip().lower() != "buyer":
@@ -187,16 +199,25 @@ def prospects(website: str, focus: str = "") -> dict:
             result = by_site.get(site)
             name = " ".join(str(p.get("name") or "").split())[:60]
             why = " ".join(str(p.get("why") or "").split())[:140]
-            if not (result and name and why) or site in seen or site == host or _listed(site) \
-                    or not own_site(name, site):
+            fit = str(p.get("fit") or "").strip().lower()
+            if not (result and name and why) or fit not in ("high", "medium") or site in seen \
+                    or site == host or _listed(site) or not own_site(name, site):
+                continue
+            snippet = " ".join(f"{result.get('title', '')} {result.get('content', '')}".split())
+            # The fit has to be shown in the company's own words: evidence that is not in its
+            # search result is the model's opinion, and the company is not listed on it.
+            evidence = _in_result(str(p.get("evidence") or ""), snippet)
+            if not evidence:
                 continue
             seen.add(site)
             candidates.append({"name": name, "website": site, "why": why, "source": result.get("url"),
+                               "fit": fit, "evidence": evidence,
                                "sells": " ".join(str(p.get("sells") or "").split())[:80],
-                               "snippet": " ".join(f"{result.get('title', '')} {result.get('content', '')}".split())[:240]})
+                               "snippet": snippet[:240]})
         same = _sellers_of_the_same(candidates, plan.get("name") or host, plan.get("sells") or "")
-        kept = [{k: c[k] for k in ("name", "website", "why", "source")}
+        kept = [{k: c[k] for k in ("name", "website", "why", "source", "fit", "evidence")}
                 for c in candidates if c["website"] not in same]
+        kept.sort(key=lambda c: c["fit"] != "high")
         # Two leads read as a search that did not work; below three none are shown.
         data["prospects"] = kept[:5] if len(kept) >= _MIN_SHOWN else []
     _cache[_key(host, focus)] = (time.time(), data)

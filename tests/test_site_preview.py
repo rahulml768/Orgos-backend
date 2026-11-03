@@ -270,8 +270,24 @@ def test_marketing_leads_come_back_in_org_chart_order(monkeypatch):
 
 def test_the_goal_comes_with_a_sane_monthly_target_or_none():
     assert sp._target({"number": "30", "unit": "qualified leads", "audience": ["Agencies", "Founders & ops leads", "", "x", "y"]}) == {
-        "number": 30, "unit": "qualified leads", "audience": ["Agencies", "Founders & ops leads", "x"]}
+        "number": 30, "unit": "qualified leads", "audience": ["Agencies", "Founders & ops leads", "x"], "basis": ""}
     assert sp._target({"number": 0, "unit": "leads"}) is None
     assert sp._target({"number": 50000, "unit": "leads"}) is None
     assert sp._target({"number": 20}) is None
     assert sp._target("thirty") is None
+
+
+def test_the_picture_headline_is_short_and_held_to_the_posts_rules():
+    page = "Acme sends invoices for plumbing businesses and chases overdue ones"
+    body = "We send invoices for plumbing businesses and chase the overdue ones, so you get paid on time."
+    ok = sp._grounded_post({"text": body, "headline": "Get paid without chasing"}, page)
+    assert ok["headline"] == "Get paid without chasing"
+    for bad in ("Plumbers get paid 40 days faster", "Free trial for every plumbing business today",
+                "One two three four five six seven eight nine"):
+        assert sp._grounded_post({"text": body, "headline": bad}, page)["headline"] == ""
+
+
+def test_the_targets_basis_is_activity_never_a_promised_rate():
+    t = sp._target({"number": 30, "unit": "qualified leads", "basis": "3 posts a week and 100 outreach emails a month"})
+    assert t["basis"].startswith("3 posts")
+    assert sp._target({"number": 30, "unit": "leads", "basis": "100 emails at a 5% reply rate"})["basis"] == ""

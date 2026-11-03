@@ -170,12 +170,15 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         'e.g. Grow <company>\'s online sales",\n'
         ' "target": {"number": <a whole number a small team could reach in a month>, '
         '"unit": "what it counts, 1-3 words, e.g. qualified leads, trial sign-ups, online orders", '
-        '"audience": ["who it comes from, 1-3 short labels, e.g. Agencies, Founders & ops leads"]},\n'
+        '"audience": ["who it comes from, 1-3 short labels, e.g. Agencies, Founders & ops leads"], '
+        '"basis": "one sentence, under 24 words: the team activity the number assumes, e.g. 3 '
+        'posts a week and 100 outreach emails a month - never a result or rate the page does not state"},\n'
         ' "why": {"marketing": "how this week\'s marketing work moves the goal, under 16 words", '
         '"sales": "how this week\'s sales work moves the goal, under 16 words"},\n'
         ' "first_post": {"channel": "LinkedIn or Instagram, whichever quinn picked", '
-        '"text": "the post itself", "photo": <number of the photo that shows what the post '
-        'is about, or -1 if none does>},\n'
+        '"text": "the post itself", "headline": "the post\'s hook for the picture, at most 8 '
+        'words", "photo": <number of the photo that shows what the post is about, or -1 if none '
+        'does>},\n'
         ' "facts": [{"claim": "a price, offer, shipping, delivery, returns, discount or guarantee '
         'the post states", "quote": "the exact words on the page that say it, copied character '
         'for character"}]}\n\n'
@@ -185,9 +188,12 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         "price, offer, shipping, delivery, returns, discount or guarantee in it needs an entry in "
         "facts with the page's exact words; if you cannot copy the exact words, leave the claim "
         "out. Never mention delays, waiting times, fees, limits or anything that makes the brand "
-        "look worse - it is a promotional post. A hook in the first line, one concrete detail "
-        "from the page, a plain closing line. At most two hashtags, no emojis, no exclamation "
-        "marks, no 'game-changer', 'revolutionize' or 'unlock'.\n\n"
+        "look worse - it is a promotional post. Shape: the first line is a hook naming the "
+        "buyer's problem in their words; then ONE specific benefit of the product, taken from "
+        "the page (what it does for them, not a slogan); then a clear call to action - the offer "
+        "the page states (e.g. a free trial) only if it states one, otherwise where to see it "
+        f"({host}). At most two hashtags, no emojis, no exclamation marks, no 'game-changer', "
+        "'revolutionize', 'unlock', 'seamless' or 'elevate'.\n\n"
         f"The plan has exactly these people:\n{people}\n"
         "Each task is one sentence under 18 words, specific to THIS business (name its product, "
         "its buyers or its topic), starting with a verb. No hype words, no exclamation marks.\n"
@@ -266,7 +272,12 @@ def _target(raw) -> dict | None:
     audience = [" ".join(str(a).split())[:40] for a in (raw.get("audience") or []) if str(a).strip()][:3]
     if not (1 <= number <= 10000 and unit):
         return None
-    return {"number": number, "unit": unit, "audience": audience}
+    # What the estimate assumes - activity the team would do, never a promised rate. A basis
+    # with a percentage in it is the model claiming a conversion rate, so it is left out.
+    basis = " ".join(str(raw.get("basis") or "").split())[:180]
+    if "%" in basis or "percent" in basis.lower():
+        basis = ""
+    return {"number": number, "unit": unit, "audience": audience, "basis": basis}
 
 
 def _why(raw) -> dict:
@@ -360,7 +371,14 @@ def _grounded_post(post, page_text: str, facts: list[dict] | None = None) -> dic
     if not 15 <= len(text.split()) <= 140:
         return None
     channel = "Instagram" if "insta" in str(post.get("channel") or "").lower() else "LinkedIn"
-    return {"channel": channel, "text": text, "facts": used}
+    # The picture's line: eight words at most, held to the post's own rules - no number the
+    # page does not have, nothing negative, no unbacked offer. Otherwise the page uses the
+    # post's opening words.
+    headline = " ".join(str(post.get("headline") or "").split()).strip(" .")
+    if (len(headline.split()) > 8 or _NEGATIVE.search(headline) or _COMMERCIAL.search(headline)
+            or any(n not in on_page for n in _NUMBER.findall(headline))):
+        headline = ""
+    return {"channel": channel, "text": text, "facts": used, "headline": headline}
 
 
 _NOT_A_PICTURE = re.compile(
