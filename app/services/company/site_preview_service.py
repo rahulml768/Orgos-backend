@@ -140,14 +140,22 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         ' "audience": "who it is for, under 10 words, empty if the page does not say",\n'
         ' "plan": {"<slug>": "what this person starts on this week"},\n'
         ' "also": {"<slug>": "what this person picks up, under 14 words"},\n'
+        ' "goal": "what the whole team works toward, under 8 words, no numbers, '
+        'e.g. Grow <company>\'s online sales",\n'
         ' "first_post": {"channel": "LinkedIn or Instagram, whichever quinn picked", '
-        '"text": "the post itself"}}\n\n'
+        '"text": "the post itself"},\n'
+        ' "facts": [{"claim": "a price, offer, shipping, delivery, returns, discount or guarantee '
+        'the post states", "quote": "the exact words on the page that say it, copied character '
+        'for character"}]}\n\n'
         "first_post is a real post the company could publish today, written as the company "
-        "('we'), 45 to 90 words, short paragraphs. Build it ONLY from what the page says - no "
-        "numbers, customers, results, prices, offers or dates that are not on the page. A hook "
-        "in the first line, one concrete detail from the page, a plain closing line. At most two "
-        "hashtags, no emojis, no exclamation marks, no 'game-changer', 'revolutionize' or "
-        "'unlock'.\n\n"
+        "('we'), 55 to 90 words, short paragraphs. Build it ONLY from what the page says - no "
+        "numbers, customers, results, prices, offers or dates that are not on the page. Every "
+        "price, offer, shipping, delivery, returns, discount or guarantee in it needs an entry in "
+        "facts with the page's exact words; if you cannot copy the exact words, leave the claim "
+        "out. Never mention delays, waiting times, fees, limits or anything that makes the brand "
+        "look worse - it is a promotional post. A hook in the first line, one concrete detail "
+        "from the page, a plain closing line. At most two hashtags, no emojis, no exclamation "
+        "marks, no 'game-changer', 'revolutionize' or 'unlock'.\n\n"
         f"The plan has exactly these people:\n{people}\n"
         "Each task is one sentence under 18 words, specific to THIS business (name its product, "
         "its buyers or its topic), starting with a verb. No hype words, no exclamation marks.\n"
@@ -175,7 +183,8 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
             for slug, name, role in PLAN_PEOPLE]
     page_text = " ".join([page.get("title") or "", page.get("description") or "",
                           *(page.get("headings") or []), text])
-    post = _grounded_post(data.get("first_post"), page_text)
+    facts = _verified_facts(data.get("facts"), page_text, page.get("url") or f"https://{host}")
+    post = _grounded_post(data.get("first_post"), page_text, facts)
     if post:
         # The post is already on the card above the plan - Quinn's line says where it stands
         # rather than asking for the same post again.
@@ -189,7 +198,9 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         "audience": str(data.get("audience") or "").strip()[:120],
         "plan": [p for p in plan if p["task"]],
         "also": _also(data.get("also")),
+        "goal": re.sub(r"\d", "", str(data.get("goal") or "")).strip(" .")[:80],
         "first_post": post,
+        "images": _creative_images(page),
     }
 
 
@@ -203,20 +214,89 @@ def _also(raw) -> list[dict]:
     return out
 
 
-def _grounded_post(post, page_text: str) -> dict | None:
-    """The post goes out under the visitor's name if they copy it, so a figure we made up
-    would be ours to answer for: any number in it that is not on their page drops the post."""
+#: Claims a buyer acts on. In a post they must be backed by the page's own words.
+_COMMERCIAL = re.compile(
+    r"[$€£₹]|\bfree\b|shipping|\bship\b|deliver|return|refund|exchange|discount|% ?off|\bsale\b|"
+    r"price|pricing|offer|guarantee|warranty|trial|coupon|promo", re.I)
+#: Never in a promotional post, whatever the page says.
+_NEGATIVE = re.compile(
+    r"\bdelay|\bwait(?:ing)? times?\b|\blate\b|backorder|out of stock|up to \d+ (?:business )?days", re.I)
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _verified_facts(raw, page_text: str, source: str) -> list[dict]:
+    """Facts whose quote really is on the page, word for word give or take punctuation."""
+    from app.services.departments.marketing_setup import _squash
+    on_page = _squash(page_text)
+    out = []
+    for f in raw if isinstance(raw, list) else []:
+        if not isinstance(f, dict):
+            continue
+        quote, claim = str(f.get("quote") or "").strip(), str(f.get("claim") or "").strip()
+        q = _squash(quote).strip(" .")
+        if len(q) >= 8 and q in on_page and claim:
+            out.append({"claim": claim[:120], "quote": quote[:200], "source": source})
+    return out
+
+
+def _sentences(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+
+
+def _keywords(text: str) -> set[str]:
+    return {m.lower().replace(" ", "") for m in _COMMERCIAL.findall(text)}
+
+
+def _grounded_post(post, page_text: str, facts: list[dict] | None = None) -> dict | None:
+    """The post goes out under the visitor's name if they copy it, so it may only say what
+    their page says. Any number not on the page drops the post. A sentence making a price,
+    offer, shipping, returns or similar claim stays only if a verified quote backs it - every
+    number of the sentence in that quote, and a commercial word in common. Anything negative
+    (delays, waiting times) is cut whatever the page says."""
     if not isinstance(post, dict):
         return None
     body = str(post.get("text") or "").strip()
-    words = len(body.split())
-    if not 25 <= words <= 140:
+    on_page = set(_NUMBER.findall(page_text))
+    if any(n not in on_page for n in _NUMBER.findall(body)):
         return None
-    on_page = set(re.findall(r"\d+(?:[.,]\d+)?", page_text))
-    if any(n not in on_page for n in re.findall(r"\d+(?:[.,]\d+)?", body)):
+    kept, used = [], []
+    for s in _sentences(body):
+        if _NEGATIVE.search(s):
+            continue
+        if _COMMERCIAL.search(s):
+            # Every number and every commercial word of the sentence has to be in the quotes
+            # backing it - "free shipping over $100 and free returns" needs both covered.
+            backing = [f for f in facts or [] if all(n in f["quote"] for n in _NUMBER.findall(s))]
+            covered = set().union(*(_keywords(f["quote"]) for f in backing)) if backing else set()
+            if not backing or not _keywords(s) <= covered:
+                continue
+            used += [f for f in backing if f not in used]
+        kept.append(s)
+    text = "\n".join(kept)
+    if not 15 <= len(text.split()) <= 140:
         return None
     channel = "Instagram" if "insta" in str(post.get("channel") or "").lower() else "LinkedIn"
-    return {"channel": channel, "text": body}
+    return {"channel": channel, "text": text, "facts": used}
+
+
+_NOT_A_PICTURE = re.compile(
+    r"logo|icon|sprite|badge|payment|flag|avatar|favicon|pixel|tracking|placeholder|\.svg|\.gif", re.I)
+
+
+def _creative_images(page: dict) -> list[str]:
+    """Pictures from their own site a post could use - the share image first, then photos.
+    Shown for them to choose from; nothing is downloaded or posted."""
+    out = []
+    for i in page.get("image_candidates") or []:
+        url = str(i.get("url") or "")
+        if not url.startswith("https://") or i.get("source") == "site icon" or _NOT_A_PICTURE.search(url):
+            continue
+        # Shops serve thumbnails (Shopify's width=300); ask the same CDN for a size a post can use.
+        url = re.sub(r"([?&](?:width|w)=)(\d+)(?=&|$)",
+                     lambda m: m.group(1) + ("1080" if int(m.group(2)) < 600 else m.group(2)), url)
+        if url not in out:
+            out.append(url)
+    return out[:6]
 
 
 def _brand(page: dict, base: str) -> dict:

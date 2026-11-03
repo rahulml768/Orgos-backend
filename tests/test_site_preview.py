@@ -140,3 +140,54 @@ def test_the_rest_of_the_team_comes_back_in_roster_order_without_empty_or_runawa
                  "jordan": "", "elliot": "word " * 60, "nobody": "ignored"}})
     also = sp.preview("acme.com")["also"]
     assert [a["slug"] for a in also] == ["taylor", "noa"]
+
+
+PAGE = ("Allbirds. Free ground shipping on orders over $100. Shipping can take up to 30 days. "
+        "Our All-Weather line blends merino wool and eucalyptus. Members get 20 points per order.")
+
+
+def test_a_commercial_claim_stays_only_with_the_pages_own_words_and_delays_never_appear():
+    facts = sp._verified_facts([
+        {"claim": "Free shipping over $100", "quote": "Free ground shipping on orders over $100"},
+        {"claim": "20% off today", "quote": "20% off everything today"},          # not on the page
+    ], PAGE, "https://allbirds.com/")
+    assert [f["claim"] for f in facts] == ["Free shipping over $100"]
+    post = sp._grounded_post({"channel": "Instagram", "text": (
+        "Meet the All-Weather line, made from merino wool and eucalyptus for every season. "
+        "Free ground shipping on orders over $100 means you can try a pair today. "
+        "Shipping can take up to 30 days, so order early. "
+        "Members also get 20 points with a special discount on every order. "
+        "Comfort that comes from nature, made for the rain and the sun alike #Allbirds")}, PAGE, facts)
+    assert "Free ground shipping on orders over $100" in post["text"]
+    assert "30 days" not in post["text"]                 # negative, cut although on the page
+    assert "discount" not in post["text"]                # a claim no verified quote backs
+    assert post["facts"] == [facts[0]] and post["facts"][0]["source"] == "https://allbirds.com/"
+
+
+def test_only_the_sites_own_photos_are_offered_for_the_creative():
+    page = {"image_candidates": [
+        {"url": "https://allbirds.com/og-share.jpg", "source": "og:image"},
+        {"url": "https://allbirds.com/favicon.png", "source": "site icon"},
+        {"url": "https://allbirds.com/logo-dark.png", "source": "page image"},
+        {"url": "http://allbirds.com/insecure.jpg", "source": "page image"},
+        {"url": "https://cdn.allbirds.com/shoe.webp?w=800", "source": "page image"},
+        {"url": "https://allbirds.com/visa.svg", "source": "page image"}]}
+    assert sp._creative_images(page) == ["https://allbirds.com/og-share.jpg",
+                                         "https://cdn.allbirds.com/shoe.webp?w=800"]
+
+
+def test_a_sentence_mixing_a_verified_offer_with_an_unverified_one_is_cut():
+    facts = sp._verified_facts([{"claim": "Free shipping over $100",
+                                 "quote": "Free ground shipping on orders over $100"}], PAGE, "https://allbirds.com/")
+    post = sp._grounded_post({"channel": "Instagram", "text": (
+        "Meet the All-Weather line, made from merino wool and eucalyptus for every season and every walk. "
+        "Enjoy free ground shipping on orders over $100 and free returns. "
+        "Comfort that comes from nature, made for the rain and the sun alike #Allbirds")}, PAGE, facts)
+    assert "returns" not in post["text"]
+
+
+def test_thumbnail_sizes_are_asked_for_large():
+    page = {"image_candidates": [{"url": "https://shop.com/cdn/shop/files/a.png?v=1&width=300", "source": "page image"},
+                                 {"url": "https://img.com/b.jpg?w=2000", "source": "page image"}]}
+    assert sp._creative_images(page) == ["https://shop.com/cdn/shop/files/a.png?v=1&width=1080",
+                                         "https://img.com/b.jpg?w=2000"]
