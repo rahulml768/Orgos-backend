@@ -221,7 +221,6 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "") -
                                 str(data.get("goal") or "")).split()).strip(" .")[:80],
         "why": _why(data.get("why")),
         "first_post": post,
-        "images": _creative_images(page),
     }
 
 
@@ -330,7 +329,38 @@ def _creative_images(page: dict) -> list[str]:
                      lambda m: m.group(1) + ("1080" if int(m.group(2)) < 600 else m.group(2)), url)
         if url not in out:
             out.append(url)
-    return out[:6]
+    return out[:10]
+
+
+def _usable_photo(url: str) -> bool:
+    """A picture a post could carry: big enough, not a banner strip, and not a logo or flat
+    graphic. Measured on real sites - a logo is small or very wide, or mostly transparent with
+    few colours; a hero background or icon is a handful of flat colours."""
+    from app.services.analytics.site_reader import load_image
+    img = load_image(url)
+    if img is None:
+        return False
+    try:
+        w, h = img.size
+        if w < 400 or h < 300 or not 0.5 <= w / h <= 2.2:
+            return False
+        small = img.convert("RGBA").resize((64, 64))
+        clear = sum(1 for a in small.getchannel("A").getdata() if a < 40) / 4096
+        colours = len(small.convert("RGB").quantize(colors=256, method=2).getcolors(4096) or [])
+        return colours >= 20 and not (clear > 0.6 and colours < 60)
+    except Exception:
+        return False
+
+
+def _photos(page: dict) -> list[str]:
+    """The candidates that are real photos, checked in parallel, in the site's own order."""
+    from concurrent.futures import ThreadPoolExecutor
+    urls = _creative_images(page)
+    if not urls:
+        return []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        keep = list(pool.map(_usable_photo, urls))
+    return [u for u, ok in zip(urls, keep) if ok][:6]
 
 
 def _brand(page: dict, base: str) -> dict:
@@ -392,13 +422,15 @@ def preview(website: str, focus: str = "") -> dict:
                              "and Alex will ask you about the business instead."}
         final = urlparse(page.get("url") or "https://" + host)
         base = f"{final.scheme}://{final.netloc}"
-        site = {"page": page, "checks": _checks(page, base), "brand": _brand(page, base)}
+        site = {"page": page, "checks": _checks(page, base), "brand": _brand(page, base),
+                "images": _photos(page)}
         _pages[host] = (time.time(), site)
     page, checks, brand = site["page"], site["checks"], site["brand"]
     failing = [c["note"] for c in checks if not c["ok"] and not c.get("optional")]
     business = _read_business(page, host, failing, focus)
     result = {"domain": host, **business, "name": business["name"] or brand["site_name"] or host,
-              "logo": brand["logo"], "color": brand["color"], "checks": checks, "focus": focus}
+              "logo": brand["logo"], "color": brand["color"], "checks": checks, "focus": focus,
+              "images": site.get("images") or []}
     # A failed model call leaves an empty plan - not worth keeping for a day.
     if result["plan"]:
         _cache[_key(host, focus)] = (time.time(), result)

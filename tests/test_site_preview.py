@@ -207,3 +207,24 @@ def test_choosing_a_goal_re_plans_from_the_same_read_of_the_site(monkeypatch):
     assert "Generate qualified leads script" in prompts[1] and leads["focus"] == "Generate qualified leads script"
     assert leads["why"] == {"marketing": "Guides bring buyers in"}
     assert sp.cached("acme.com") is first and sp.cached("acme.com", "Generate qualified leads script") is leads
+
+
+def test_logos_flat_graphics_and_cutouts_are_not_offered_as_post_photos(monkeypatch):
+    import random
+    from PIL import Image
+    rnd = random.Random(1)
+
+    def photo(w, h):
+        img = Image.new("RGB", (w, h))
+        img.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(w * h)])
+        return img
+
+    logo = Image.new("RGBA", (900, 240), (0, 0, 0, 0))                   # wide and see-through
+    flat = Image.new("RGB", (1920, 800), (20, 40, 90))                   # a hero background
+    cutout = Image.new("RGBA", (800, 800), (0, 0, 0, 0))                 # mostly clear, few colours
+    cutout.paste((200, 30, 30, 255), (300, 300, 500, 500))
+    pictures = {"logo": logo, "flat": flat, "cutout": cutout, "small": photo(300, 200),
+                "photo": photo(800, 600)}
+    monkeypatch.setattr("app.services.analytics.site_reader.load_image", lambda url: pictures.get(url))
+    assert [u for u in pictures if sp._usable_photo(u)] == ["photo"]
+    assert not sp._usable_photo("missing")
