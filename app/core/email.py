@@ -134,7 +134,7 @@ async def send_verification_email(to: str, first_name: str, verification_url: st
     from fastapi_mail import MessageSchema, MessageType
 
     message = MessageSchema(
-        subject="Verify your Zavorik AI account",
+        subject="Verify your Agentra account",
         recipients=[to],
         template_body={"first_name": first_name, "verification_url": verification_url},
         subtype=MessageType.html,
@@ -185,7 +185,7 @@ async def send_welcome_email(
 
     # The subject is the one line that decides whether this is opened, so it carries the
     # specific thing - their own site - rather than the word "welcome".
-    subject = f"We read {site} — here is what we took" if site else "Your Zavorik AI workspace is ready"
+    subject = f"We read {site} — here is what we took" if site else "Your Agentra workspace is ready"
 
     message = MessageSchema(
         subject=subject,
@@ -621,7 +621,7 @@ async def send_invitation_email(
     from fastapi_mail import MessageSchema, MessageType
 
     message = MessageSchema(
-        subject=f"You're invited to join {company_name} on Zavorik AI",
+        subject=f"You're invited to join {company_name} on Agentra",
         recipients=[to],
         template_body={
             "invited_by": invited_by,

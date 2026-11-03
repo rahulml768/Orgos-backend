@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Real Zavorik roster shape (Marketing + HR). Live login can replace this.
+# Real Agentra roster shape (Marketing + HR). Live login can replace this.
 DEFAULT_DEPTS = [
     {"id": "d1", "name": "Marketing"},
     {"id": "d2", "name": "HR & People"},
@@ -48,9 +48,9 @@ CASES: list[Case] = [
     # ── create / visual (NOT solo Quinn) ────────────────────────────────
     Case("Instagram ke liye ek post banao. Image bhi chahiye.",
          "delegate", None, note="image already named — director, not ask_media"),
-    Case("Create an Instagram post about Zavorik with a graphic",
+    Case("Create an Instagram post about Agentra with a graphic",
          "delegate", None),
-    Case("instagram pe reel banao zavorik kya karta hai",
+    Case("instagram pe reel banao agentra kya karta hai",
          "delegate", None, note="reel always needs a visual"),
     Case("IG story bana do product launch ke liye",
          "delegate", None),
@@ -153,7 +153,7 @@ CASES: list[Case] = [
          "delegate", "presentation_specialist", alt_roles=("presentation_specialist",)),
 
     # ── dirty phrasing / typos / collisions ─────────────────────────────
-    Case("instgram ke liye post banao image ke sath zavorik pe",
+    Case("instgram ke liye post banao image ke sath agentra pe",
          "delegate", None, note="typo instgram + image"),
     Case("linkdin pe caption likh do, text only, no graphic",
          "delegate", "content_writer", alt_roles=("content_writer", "social_media_manager")),

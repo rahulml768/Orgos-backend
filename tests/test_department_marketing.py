@@ -81,8 +81,8 @@ def test_marketings_position_is_counted_off_the_rows():
 
 
 def test_two_bundles_of_the_same_campaign_are_one_piece_of_work():
-    assert campaign_of("Approve all: Zavorik LinkedIn Launch (3 posts)") == campaign_of(
-        "Approve all: Zavorik  LinkedIn Launch (2 posts)") == "zavorik linkedin launch"
+    assert campaign_of("Approve all: Agentra LinkedIn Launch (3 posts)") == campaign_of(
+        "Approve all: Agentra  LinkedIn Launch (2 posts)") == "agentra linkedin launch"
     state = read_state([], [], [bundle("Approve all: Launch (3 posts)", 8),
                                 bundle("Approve all: Launch (2 posts)", 8),
                                 bundle("Approve all: Launch Week (3 posts)", 7)], [], NOW)
@@ -223,7 +223,7 @@ TEAM = [{"name": "Taylor", "role": "marketing_director", "node_type": "director"
                            "keywords and on-page fixes. You never guess a ranking. More...")},
         {"name": "Blake", "role": "content_writer", "system_prompt": "You write long-form and copy."},
         {"name": "Quinn", "role": "social_media_manager"}]
-COMPANY = {"id": "co", "name": "Zavorik"}
+COMPANY = {"id": "co", "name": "Agentra"}
 REVIEWED = {"created_at": ago(1), "subject_ids": []}       # this week's review is done
 
 

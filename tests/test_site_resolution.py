@@ -4,7 +4,7 @@ from app.agents.marketing.seo_specialist import SeoSpecialist
 
 
 class _Agent(SeoSpecialist):
-    def __init__(self, task, own="https://zavorik.com"):
+    def __init__(self, task, own="https://agentra.live"):
         self._task, self._own = task, own
 
     def _known_domain(self):
@@ -43,8 +43,8 @@ def test_falling_back_to_our_own_site_is_recorded():
     worse - but silently, that answered "optimize content for nucleoanalytics" with a
     report about our own pages."""
     a = _Agent("optimize content for nucleoanalytics")
-    assert a._site_for({}) == "https://zavorik.com"
-    assert a._site_was_assumed == "https://zavorik.com"
+    assert a._site_for({}) == "https://agentra.live"
+    assert a._site_was_assumed == "https://agentra.live"
 
 
 def test_an_explicit_argument_beats_everything_and_assumes_nothing():

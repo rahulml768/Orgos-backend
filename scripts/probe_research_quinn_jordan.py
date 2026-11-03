@@ -28,7 +28,7 @@ Research brief published: ai-workforce-vs-chatbots.html + findings.xlsx (9 sourc
 Headline points:
 - Buyers want AI that finishes work (campaigns, screens, CRM updates), not chat demos.
 - Trust gap: tools that only converse create demo theater.
-- Wedge for Zavorik: AI employees that draft → approve → publish as outcomes.
+- Wedge for Agentra: AI employees that draft → approve → publish as outcomes.
 """.strip()
 
 
@@ -48,7 +48,7 @@ def _wire_quinn(task: str):
     q.depth = 0
     q._task = task
     q._agents = types.SimpleNamespace(
-        get_company=lambda cid: {"name": "Zavorik",
+        get_company=lambda cid: {"name": "Agentra",
                                  "description": "AI workforce platform",
                                  "industry": "B2B SaaS"},
         get_children=lambda *a, **k: [],
@@ -80,7 +80,7 @@ def _wire_quinn(task: str):
         "company_category": "AI workforce",
         "company_positioning": "AI employees that ship work",
     }
-    q._brand_profile_block = lambda: "BRAND: Zavorik"
+    q._brand_profile_block = lambda: "BRAND: Agentra"
     q._brand_voice_snippet = lambda: "VOICE: direct founder"
     return q
 
@@ -111,7 +111,7 @@ def _decompose(task: str):
     director.depth = 0
     director._agents = types.SimpleNamespace(
         get_by_department=lambda dept_id: [a for a in AGENTS if a["role"] != "marketing_director"],
-        get_company=lambda cid: {"name": "Zavorik"},
+        get_company=lambda cid: {"name": "Agentra"},
     )
     director._memory = types.SimpleNamespace()
     director._recall_brand_profile = lambda: None
@@ -159,7 +159,7 @@ def main():
         print(f"HTML bytes:    {p.stat().st_size if p.exists() else 0}")
 
     table = ResearchDeliverableService().write_table(
-        "probe-co", agent_role="research_analyst", title="SWOT - Zavorik niche",
+        "probe-co", agent_role="research_analyst", title="SWOT - Agentra niche",
         headers=["quadrant", "point"],
         rows=[["Strengths", "Ships real artifacts"],
               ["Weaknesses", "Brand still early"],
@@ -217,7 +217,7 @@ def main():
     print(f"Handoff injected into Quinn tools? {'YES' if handoff else 'NO'} ({len(handoff)} chars)")
 
     res, _ = quinn_agent._adapt_posts_for_platforms({
-        "source_topic": "AI employees vs chatbots — Zavorik wedge",
+        "source_topic": "AI employees vs chatbots — Agentra wedge",
         "platforms": ["linkedin"],
         "source_copy": "",  # force reliance on research handoff in _task
     })
@@ -234,8 +234,8 @@ def main():
     if copy:
         v = ContentCritic().review(
             copy,
-            sources="Zavorik AI workforce. " + MORGAN_OUT,
-            company_name="Zavorik",
+            sources="Agentra workforce. " + MORGAN_OUT,
+            company_name="Agentra",
             channel="linkedin",
         )
         d = v.as_dict()

@@ -936,8 +936,8 @@ class GoogleAdsManager(AdsChannelAgent):
         # no conversions in thirty days; the agent creates a new conversion action to
         # satisfy it and tries again. But a brand-new action records nothing either - the
         # verdict is unchanged, the campaign is still refused, and the founder is left with
-        # an extra row in their account they never asked for. "Demo Sign-Up", "Zavorik Demo
-        # Lead", "Demo Request", "Zavorik Demo Form Submit" all appeared this way.
+        # an extra row in their account they never asked for. "Demo Sign-Up", "Agentra Demo
+        # Lead", "Demo Request", "Agentra Demo Form Submit" all appeared this way.
         #
         # Refused once, with the actual problem named. A second attempt goes through, in
         # case they genuinely want another action while the tag is being fixed.
@@ -1285,7 +1285,7 @@ class GoogleAdsManager(AdsChannelAgent):
 
         # DESIGNING A CAMPAIGN IS NOT A WAY TO DESCRIBE ONE. Asked "mere pmax campaign ka
         # haal batao" - tell me how my Performance Max campaign is doing - this ran, and
-        # invented "Zavorik AI Performance Max India Demo Sign-Ups" at 500 INR/day, then
+        # invented "Agentra Performance Max India Demo Sign-Ups" at 500 INR/day, then
         # published two files about it. The account holds one PMax campaign, called
         # something else, at 101.35. Nothing in the reply was true, and it arrived as a
         # styled deliverable.

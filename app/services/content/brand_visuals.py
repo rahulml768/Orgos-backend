@@ -134,7 +134,7 @@ def _pick_accent(html: str, combined: str) -> str | None:
 def _fetch(url: str) -> str | None:
     try:
         r = get_client().get(url, timeout=_FETCH_TIMEOUT,
-                             headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-Brand/1.0)"})
+                             headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-Brand/1.0)"})
         if r.status_code >= 400:
             return None
         return r.text

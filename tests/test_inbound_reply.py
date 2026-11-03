@@ -25,9 +25,9 @@ ROW = {
     # somewhere email cannot reach it (an RSVP, an alert to go and look) is refused here, and
     # a fixture without this would be testing that refusal instead of the draft.
     "answer_by": "reply",
-    "original_from": "customer@acme.com", "original_to": "info@zavorik.com",
+    "original_from": "customer@acme.com", "original_to": "agentra69@gmail.com",
     "original_subject": "Pricing for 40 seats",
-    "reply_from": "info@zavorik.com", "reply_account_ref": "acc-1",
+    "reply_from": "agentra69@gmail.com", "reply_account_ref": "acc-1",
     "asks_for": "a price for 40 seats", "deadline": "by Friday",
     "raw": {"TextBody": "Hi - what would 40 seats cost us? Need to know by Friday."},
 }
@@ -39,7 +39,7 @@ class _Reply(InboundReplyService):
     #: Distinct from None, which is what a failed model call actually returns.
     _DEFAULT = object()
 
-    def __init__(self, *, written=_DEFAULT, facts="Zavorik\nPricing is not published."):
+    def __init__(self, *, written=_DEFAULT, facts="Agentra\nPricing is not published."):
         self._written = {
             "subject": "Re: Pricing for 40 seats",
             "body": "Happy to help - sending numbers across today.",
@@ -287,7 +287,7 @@ def test_the_forwarding_scaffolding_is_stripped_off():
         "From: Priya Nair <priya@northwind.co.uk>\n"
         "Date: Thu, Aug 13, 2026 at 9:12 AM\n"
         "Subject: Pricing\n"
-        "To: <info@zavorik.com>\n\n"
+        "To: <agentra69@gmail.com>\n\n"
         "What does it cost for 12 people?\n"}}
     written = InboundReplyService._customer_wrote(row)
     assert written == "What does it cost for 12 people?"
@@ -416,7 +416,7 @@ def _send(payload, result, monkeypatch):
 _PAYLOAD = {
     "company_id": COMPANY, "email_id": "e-1", "to": "customer@acme.com",
     "subject": "Re: Pricing for 40 seats", "body": "Numbers attached.",
-    "reply_from": "info@zavorik.com", "reply_account_ref": "acc-1",
+    "reply_from": "agentra69@gmail.com", "reply_account_ref": "acc-1",
 }
 
 

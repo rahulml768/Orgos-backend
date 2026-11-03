@@ -8,13 +8,13 @@ from app.agents.marketing.content_writer import ContentWriter
 
 
 def test_social_graphic_prompt_grounds_product_not_payments():
-    """Jordan without company grounding invented 'Simplify Your Payments with Zavorik'."""
+    """Jordan without company grounding invented 'Simplify Your Payments with Agentra'."""
     d = CreativeDesigner.__new__(CreativeDesigner)
     d._company_profile_line = lambda: (  # type: ignore[method-assign]
-        "OUR COMPANY - Zavorik · AI Department-as-a-Service for SMB teams"
+        "OUR COMPANY - Agentra · AI Department-as-a-Service for SMB teams"
     )
     d._brand_prompt_suffix = lambda: ""  # type: ignore[method-assign]
-    d._company_name = lambda: "Zavorik"  # type: ignore[method-assign]
+    d._company_name = lambda: "Agentra"  # type: ignore[method-assign]
 
     prompt = d._product_grounded_prompt("Instagram post about what we do")
     assert "AI Department-as-a-Service" in prompt
@@ -25,9 +25,9 @@ def test_social_graphic_prompt_grounds_product_not_payments():
 
 def test_social_graphic_uses_exact_overlay_only_when_given():
     d = CreativeDesigner.__new__(CreativeDesigner)
-    d._company_profile_line = lambda: "OUR COMPANY - Zavorik"  # type: ignore[method-assign]
+    d._company_profile_line = lambda: "OUR COMPANY - Agentra"  # type: ignore[method-assign]
     d._brand_prompt_suffix = lambda: ""  # type: ignore[method-assign]
-    d._company_name = lambda: "Zavorik"  # type: ignore[method-assign]
+    d._company_name = lambda: "Agentra"  # type: ignore[method-assign]
 
     prompt = d._product_grounded_prompt(
         "team collage", text_overlay="पूरी AI टीम, एक सब्सक्रिप्शन में",
@@ -43,9 +43,9 @@ def test_report_handback_skips_social_posts_table():
         {
             "to": "content_writer",
             "artifacts": [{
-                "title": "Social posts - Zavorik क्या करता है",
+                "title": "Social posts - Agentra क्या करता है",
                 "report_type": "table",
-                "summary_points": ["Instagram - 1. Zavorik क्या करता है?"],
+                "summary_points": ["Instagram - 1. Agentra क्या करता है?"],
             }],
         },
         {

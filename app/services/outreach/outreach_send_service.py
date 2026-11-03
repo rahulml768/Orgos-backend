@@ -6,7 +6,7 @@ Two very different routes, and picking the wrong one is expensive:
   SEQUENCE PLATFORM (Instantly, Lemlist, Reply.io, Apollo) - the right route for cold
   outreach. They own the parts that decide whether mail lands at all: inbox rotation,
   domain warmup, throttling, bounce handling, and stopping a sequence the moment
-  someone replies. Zavorik AI decides WHO to contact and WHAT to say; delivery is a
+  someone replies. Agentra decides WHO to contact and WHAT to say; delivery is a
   specialist problem and doing it ourselves burns the company's sending domain.
 
   GMAIL - correct only for genuinely one-off, personally written mail from an already

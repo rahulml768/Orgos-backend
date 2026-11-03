@@ -15,7 +15,7 @@ if hasattr(sys.stdout, "reconfigure"):
 TASKS = {
     "sales_director": "Inspect Sales readiness and report which installed capabilities work and which are blocked. Read-only. Do not create approvals or contact anyone.",
     "sales_development_rep": "Research PostHog from its public website https://posthog.com using research_prospect. Report only verified evidence and unknowns. This is a labelled runtime test, not a buying lead. Do not build a lead list or contact anyone.",
-    "outreach_specialist": "Write a draft cold email sequence for a founder who asked about Zavorik. Our offer is the AI organization OS described in the company profile, with Alex coordinating Marketing and Sales employees. Use actual company facts only, no numbers, pricing, testimonials or promised integrations. Draft only; do not queue approval or send.",
+    "outreach_specialist": "Write a draft cold email sequence for a founder who asked about Agentra. Our offer is the AI organization OS described in the company profile, with Alex coordinating Marketing and Sales employees. Use actual company facts only, no numbers, pricing, testimonials or promised integrations. Draft only; do not queue approval or send.",
     "account_executive": "Prepare a discovery call plan for the workspace owner who asked to enable and test Sales. Goal: confirm target buyer businesses, sender, offer and what a successful sales test means. Budget and revenue targets are unknown. Use discovery_call_plan. Do not invent a prospect, open a deal or contact anyone.",
     "sales_analyst": "Use pipeline_health_review to inspect the stored workspace pipeline and report actual counts. If empty, say so. Do not invent revenue, leads or conversion rates, and do not contact anyone.",
 }

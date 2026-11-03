@@ -137,7 +137,7 @@ def _approval_edit(company_id: str, question: dict, answer: str) -> dict:
         # silence here reads as the edit having been applied.
         return {"routed": False, "reason": "could not revise",
                 "reply": "I couldn't change that one - it may already have been decided. "
-                         "Open Zavorik AI → Approvals to check."}
+                         "Open Agentra → Approvals to check."}
     body = ((updated.get("payload") or {}).get("body") or "").strip()
     return {"routed": True, "revision": updated.get("revision_number"),
             "reply": f"Updated - you asked me to: {answer.strip()[:120]}\n\n"

@@ -125,7 +125,7 @@ def test_a_digest_smtp_cannot_send_goes_out_through_the_connected_gmail_to_the_f
     wired["email_ok"] = False                        # Render blocks the SMTP ports
     out = dd.deliver("co-1", {"id": "co-1", "owner_id": "u-1"},
                      "Nothing needs you.\n\n*Done*\n- Sent the weekly report", header="h",
-                     subject="Zavorik - morning briefing", kind="daily", save_in_app=False)
+                     subject="Agentra - morning briefing", kind="daily", save_in_app=False)
     assert out["email"] is True
     (provider, action, props, kw), = gmail["calls"]
     assert (provider, action) == ("gmail", "gmail-send-email") and kw == {"account_ref": "acct-1"}

@@ -258,7 +258,7 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
         the URL in its arguments while the sentence names only a brand - "content brief for
         'nucleo analytics'" - and then the task-only check found nothing, our own
         positioning was injected, and the brief for a client's homepage came back pitching
-        an "AI Workforce Platform: The Zavorik Advantage". Whoever knows the target says so.
+        an "AI Workforce Platform: The Agentra Advantage". Whoever knows the target says so.
         """
         try:
             from app.services.content.landing_page_target import hosts_match

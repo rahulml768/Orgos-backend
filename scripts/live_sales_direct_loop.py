@@ -96,9 +96,9 @@ def main():
         # restore them after the new fixture is stopped and its address is archived.
         for row in previous:
             db.table("leads").update({"email": None}).eq("id", row["id"]).eq("company_id", cid).execute()
-        subject = f"Zavorik direct Sales self-test {tag}"
+        subject = f"Agentra direct Sales self-test {tag}"
         lead = db.table("leads").insert({"company_id": cid, "email": email,
-            "name": "Rahul", "company_name": "Zavorik internal Sales delivery test",
+            "name": "Rahul", "company_name": "Agentra internal Sales delivery test",
             "source": "manual", "source_detail": f"sales-direct-self-test:{tag}",
             "status": "researched", "email_verified": True,
             "notes": f"Internal owner-authorized delivery test. Use subject '{subject}'. "
@@ -124,7 +124,7 @@ def main():
             raise RuntimeError("Repeated play did not respect the follow-up cooldown")
 
         reply_subject = f"Sales loop answer check {tag}"
-        reply_body = "Does Zavorik have AI employees for Marketing and Sales?"
+        reply_body = "Does Agentra have AI employees for Marketing and Sales?"
         external = asyncio.run(action.execute(cid, "gmail", "gmail-send-email",
             {"to": email, "subject": reply_subject, "body": reply_body, "bodyType": "plain"},
             account_ref=account.get("account_ref")))

@@ -20,7 +20,7 @@ MSG = (
     "Google Ads pe ek search campaign banao jo leads laaye, "
     "phir un leads se meetings aur revenue generate karo. "
     "Poora flow chalao: ads create → leads → sales follow-up → deal close. "
-    "Landing page zavorik.com, budget $200/month, target India."
+    "Landing page agentra.live, budget $200/month, target India."
 )
 
 

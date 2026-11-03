@@ -56,8 +56,8 @@ def outreach(monkeypatch):
     agent.node = {"name": "Casey", "department_id": "sales"}
     agent._lead_for = lambda *args: state["lead"]
     agent._agents = SimpleNamespace(get_company=lambda cid: {
-        "description": "Zavorik coordinates Marketing and Sales AI employees."})
-    agent._grounded_context = lambda *args, **kwargs: "Zavorik coordinates Marketing and Sales AI employees."
+        "description": "Agentra coordinates Marketing and Sales AI employees."})
+    agent._grounded_context = lambda *args, **kwargs: "Agentra coordinates Marketing and Sales AI employees."
     agent._read_this_run = lambda: ""
     agent._record_outbound = MagicMock(return_value={"id": "draft-not-sent"})
 
@@ -136,7 +136,7 @@ def test_failed_verification_and_optout_prevent_actual_provider_delivery(outreac
 def test_flagged_product_claim_prevents_direct_delivery(outreach):
     _, state = outreach
     state["delivery"].policy["enabled"] = True
-    claim = "Zavorik integrates with HubSpot."
+    claim = "Agentra integrates with HubSpot."
     state["claims"] = [claim]
     result, _ = send(outreach, body=claim)
     assert result["error"].startswith("Rewrite these unsupported product claims")

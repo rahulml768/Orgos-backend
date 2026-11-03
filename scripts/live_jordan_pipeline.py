@@ -54,7 +54,7 @@ def test_director() -> None:
         "7 agents live. Each has a contract id, an endpoint, and a price on-chain.",
         brand_voice=["AI departments for SMB teams", "Not a chatbot. A department."],
         palette=["#6f35b2", "#1a1024"],
-        site_url="https://zavorik.com",
+        site_url="https://agentra.live",
         platform="linkedin",
         llm_json=_llm_json,
     )
@@ -92,7 +92,7 @@ def test_resolver() -> None:
         calls.append("ai")
         return None
 
-    need = {"kind": "site_section", "query": "dashboard", "url": "https://zavorik.com",
+    need = {"kind": "site_section", "query": "dashboard", "url": "https://agentra.live",
             "section_hint": "", "css_style": "", "ai_prompt": ""}
     got = resolve_asset(need, find_existing=existing, capture_site=capture,
                         make_css=css, generate_ai=ai)
@@ -109,7 +109,7 @@ def test_composition() -> None:
         "spotlight",
         headline="7 Agents\nOn-chain",
         subline="Each with a contract id.",
-        kicker="Zavorik",
+        kicker="Agentra",
         composition_params={
             "figure_scale": "hero",
             "figure_align": "center",

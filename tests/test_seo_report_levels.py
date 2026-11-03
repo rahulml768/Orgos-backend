@@ -226,13 +226,13 @@ def test_gsc_site_hint_never_falls_back_to_unrelated_property():
 
     body = {
         "siteEntry": [
-            {"siteUrl": "sc-domain:zavorik.com", "permissionLevel": "siteOwner"},
+            {"siteUrl": "sc-domain:agentra.live", "permissionLevel": "siteOwner"},
             {"siteUrl": "https://example.com/", "permissionLevel": "siteFullUser"},
         ]
     }
     assert AnalyticsReportsService._pick_site(body, "https://example.com/page") == "https://example.com/"
     assert AnalyticsReportsService._pick_site(body, "https://nucleoanalytics.com/") is None
-    assert AnalyticsReportsService._pick_site(body, None) == "sc-domain:zavorik.com"
+    assert AnalyticsReportsService._pick_site(body, None) == "sc-domain:agentra.live"
 
 
 def test_fact_issues_make_deep_dive_evidence_rich():

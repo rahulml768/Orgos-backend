@@ -213,7 +213,7 @@ def test_resolver_matches_capture_site_section_hint():
         return {"success": True, "file_path": "/tmp/section.png", "selector": selector}
 
     got = resolve_asset(
-        {"kind": "site_section", "query": "pricing", "url": "https://zavorik.com",
+        {"kind": "site_section", "query": "pricing", "url": "https://agentra.live",
          "section_hint": "Pricing"},
         find_existing=lambda q: [],
         capture_site=capture,

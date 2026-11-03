@@ -117,3 +117,74 @@ def test_setup_job_claim_and_finish_are_fenced_by_version():
     assert row['stage'] == 'documents'
     repo.finish_job(claimed, 'ready', 'complete')
     assert row['status'] == 'ready' and row['version'] == 3
+
+
+def test_a_sentence_the_evidence_never_stated_is_removed_by_exact_text(monkeypatch):
+    docs = {'brand_voice': 'Tone is calm. Founded by a founder tired of juggling many SaaS tools. Short words.'}
+    monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'remove': {'brand_voice': [
+        'Founded by a founder tired of juggling many SaaS tools.', 'Not in the document at all, so ignored.']}})
+    out = setup.remove_unsupported(docs, {})
+    assert 'juggling' not in out['brand_voice'] and 'Tone is calm.' in out['brand_voice']
+    assert 'Needs your input' in out['brand_voice']
+
+
+def test_a_broken_checker_leaves_the_documents_untouched(monkeypatch):
+    docs = {'brand_voice': 'Tone is calm and clear for everyone reading.'}
+    def boom(*a, **k): raise RuntimeError('model down')
+    monkeypatch.setattr(setup, 'ask_json', boom)
+    assert setup.remove_unsupported(docs, {}) == docs
+
+
+def test_an_overlong_first_answer_gets_a_second_try_that_says_why(monkeypatch):
+    seen = []
+    good = {k: 'Readable content for this document.' for k in setup.DOCUMENTS}
+    bad = {**good, 'brand_voice': 'x' * 7000}
+    def fake(prompt, tokens=6000):
+        seen.append(prompt)
+        return {'documents': bad if len(seen) == 1 else good}
+    monkeypatch.setattr(setup, 'ask_json', fake)
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None)
+    assert len(docs) == 5 and 'REJECTED' in seen[1] and 'over 6000' in seen[1]
+
+
+def test_a_refused_search_is_told_to_the_reader_in_the_competitor_document(monkeypatch):
+    good = {k: 'Readable content for this document.' for k in setup.DOCUMENTS}
+    monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'documents': dict(good)})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    saved = {'company': {'website': 'https://our.example'}, 'competitor_research': [{'name': 'Saved rival'}]}
+    docs = setup.write_documents(saved, [], None, [], 'Web search is unavailable right now (HTTP 432).')
+    competitor = next(d for d in docs if d['document_key'] == 'competitor_analysis')['content']
+    assert competitor.startswith('> **Not re-checked.**') and '432' in competitor
+    assert not next(d for d in docs if d['document_key'] == 'brand_voice')['content'].startswith('>')
+
+
+def test_with_nothing_researched_the_competitor_page_asks_instead_of_guessing(monkeypatch):
+    famous_but_unsourced = {k: 'Readable content for this document.' for k in setup.DOCUMENTS}
+    famous_but_unsourced['competitor_analysis'] = '| HubSpot | https://hubspot.com | marketing automation |'
+    monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'documents': dict(famous_but_unsourced)})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None, [], '')
+    page = next(d for d in docs if d['document_key'] == 'competitor_analysis')['content']
+    assert 'HubSpot' not in page                                    # the model's names never reach the founder
+    assert 'No competitors researched yet' in page and 'Needs your input' in page
+    assert next(d for d in docs if d['document_key'] == 'brand_voice')['content'].startswith('Readable')
+
+
+def test_the_reason_search_was_refused_is_part_of_the_empty_page(monkeypatch):
+    good = {k: 'Readable content for this document.' for k in setup.DOCUMENTS}
+    monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'documents': dict(good)})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None, [],
+                                 'Web search is unavailable right now (HTTP 432).')
+    page = next(d for d in docs if d['document_key'] == 'competitor_analysis')['content']
+    assert '432' in page and 'Needs your input' in page
+
+
+def test_no_note_when_search_worked_or_found_competitors(monkeypatch):
+    monkeypatch.setattr('app.core.tavily_client.unavailable_reason', lambda *a, **k: 'refused')
+    assert setup.search_down_note([{'name': 'Rival'}]) == ''
+    monkeypatch.setattr('app.core.tavily_client.unavailable_reason', lambda *a, **k: '')
+    assert setup.search_down_note([]) == ''
+    monkeypatch.setattr('app.core.tavily_client.unavailable_reason', lambda *a, **k: 'refused')
+    assert setup.search_down_note([]) == 'refused'

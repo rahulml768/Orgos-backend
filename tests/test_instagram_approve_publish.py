@@ -13,7 +13,7 @@ def test_instagram_execute_requires_image():
     out = svc._execute_social_post({
         "company_id": "co-1",
         "platform": "instagram",
-        "post_copy": "Zavorik क्या करता है",
+        "post_copy": "Agentra क्या करता है",
     })
     assert out["status"] == "error"
     assert "image" in out["message"].lower()

@@ -37,9 +37,9 @@ def _wire(agent, role, name):
     agent._task = MSG
     agent._agents = types.SimpleNamespace(
         get_company=lambda cid: {
-            "name": "Zavorik",
+            "name": "Agentra",
             "description": "AI workforce platform for founders",
-            "website": "https://zavorik.com",
+            "website": "https://agentra.live",
         },
         get_children=lambda *a, **k: [],
         get_by_department=lambda *a, **k: [],
@@ -70,7 +70,7 @@ def _wire(agent, role, name):
         "company_category": "AI workforce platform",
         "company_positioning": "AI employees that ship real work",
     }
-    agent._brand_profile_block = lambda: "BRAND: Zavorik — AI employees that ship work."
+    agent._brand_profile_block = lambda: "BRAND: Agentra — AI employees that ship work."
     agent._brand_voice_snippet = lambda: "VOICE: direct, founder-to-founder."
     return agent
 
@@ -98,7 +98,7 @@ def main():
     director.depth = 0
     director._agents = types.SimpleNamespace(
         get_by_department=lambda dept_id: [a for a in AGENTS if "director" not in a["role"]],
-        get_company=lambda cid: {"name": "Zavorik"},
+        get_company=lambda cid: {"name": "Agentra"},
     )
     director._memory = types.SimpleNamespace()
     director._recall_brand_profile = lambda: None

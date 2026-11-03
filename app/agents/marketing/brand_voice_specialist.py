@@ -459,7 +459,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         """Deterministic dictionary check - the whole point of a dictionary over a vibe.
 
         Canonical: any case-insensitive occurrence that is NOT the exact canonical spelling
-        is a capitalization/spelling violation ('orgos', 'Org Os' vs 'Zavorik AI'). Avoid: any
+        is a capitalization/spelling violation ('orgos', 'Org Os' vs 'Agentra'). Avoid: any
         occurrence at all is a banned-term violation. No model judgement, so it cannot drift.
         """
         import re
@@ -499,7 +499,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             from app.services.seo.seo_audit_service import _text as _strip, _NONTEXT
             from app.core.http_client import get_client
             try:
-                r = get_client().get(text, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-Brand/1.0)"},
+                r = get_client().get(text, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-Brand/1.0)"},
                                      follow_redirects=True)
                 text = _strip(_NONTEXT.sub(" ", r.text))[:8000] if r.status_code == 200 else text
             except Exception:

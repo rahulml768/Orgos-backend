@@ -5,7 +5,7 @@ fact it had correctly - which departments are live, that the unshipped ones are 
 for, that every action needs approval - and then wrote "replace the cost of hiring multiple
 specialists with a predictable subscription and activate only the departments you need".
 
-Zavorik's own answer today is "free while in early access, plans not decided". We rewrote
+Agentra's own answer today is "free while in early access, plans not decided". We rewrote
 the pricing page that morning precisely to stop quoting a number nobody had agreed to;
 this one line puts the model back.
 

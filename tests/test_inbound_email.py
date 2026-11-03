@@ -20,9 +20,9 @@ from app.services.inbox.inbound_email_service import (
     InboundEmail, InboundEmailService, Rejected, normalise_address, token_from_address,
 )
 
-COMPANY = {"id": "co-1", "name": "Zavorik AI"}
+COMPANY = {"id": "co-1", "name": "Agentra"}
 TOKEN = "41baf04572a11276"
-FOUNDER = "rahul@zavorik.com"
+FOUNDER = "rahul@agentra.live"
 
 
 class _Service(InboundEmailService):
@@ -55,7 +55,7 @@ class _Service(InboundEmailService):
 
 
 def _email(**kw):
-    base = dict(to_address=f"alex+{TOKEN}@inbound.zavorik.com",
+    base = dict(to_address=f"alex+{TOKEN}@inbound.agentra.live",
                 from_address=FOUNDER, message_id="msg-1", subject="Fwd: Proposal")
     return InboundEmail(**{**base, **kw})
 
@@ -95,7 +95,7 @@ def test_a_stranger_cannot_post_into_a_workspace():
 def test_an_unknown_token_is_refused():
     s = _Service()
     with pytest.raises(Rejected):
-        s.receive(_email(to_address="alex+deadbeef@inbound.zavorik.com"))
+        s.receive(_email(to_address="alex+deadbeef@inbound.agentra.live"))
     assert s.stored == []
 
 
@@ -104,7 +104,7 @@ def test_an_address_with_no_token_is_refused():
     it in "the first company" is how one founder's customer lands in another's inbox."""
     s = _Service()
     with pytest.raises(Rejected):
-        s.receive(_email(to_address="alex@inbound.zavorik.com"))
+        s.receive(_email(to_address="alex@inbound.agentra.live"))
 
 
 def test_a_lookup_that_could_not_run_is_not_a_match():
@@ -146,15 +146,15 @@ def test_a_different_email_still_gets_through_after_a_retry():
 # ── Reading the address ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("addr,expected", [
-    ("alex+abc123@inbound.zavorik.com", "abc123"),
+    ("alex+abc123@inbound.agentra.live", "abc123"),
     # Postmark's own address before the custom domain is wired up - same shape, so the
     # token design survives the switch without a code change.
     ("41baf04572a11276b1623ff7fda0e94c+abc123@inbound.postmarkapp.com", "abc123"),
     # Mail clients routinely send the display form.
-    ("Alex <alex+abc123@inbound.zavorik.com>", "abc123"),
-    ('"Alex" <alex+abc123@inbound.zavorik.com>', "abc123"),
-    ("alex@inbound.zavorik.com", None),
-    ("alex+@inbound.zavorik.com", None),
+    ("Alex <alex+abc123@inbound.agentra.live>", "abc123"),
+    ('"Alex" <alex+abc123@inbound.agentra.live>', "abc123"),
+    ("alex@inbound.agentra.live", None),
+    ("alex+@inbound.agentra.live", None),
     ("", None),
 ])
 def test_token_from_address(addr, expected):
@@ -162,9 +162,9 @@ def test_token_from_address(addr, expected):
 
 
 @pytest.mark.parametrize("addr,expected", [
-    ("Rahul <Rahul@Zavorik.com>", "rahul@zavorik.com"),
-    ("  RAHUL@zavorik.com ", "rahul@zavorik.com"),
-    ('"Rahul Mittal" <rahul@zavorik.com>', "rahul@zavorik.com"),
+    ("Rahul <Rahul@Agentra.live>", "rahul@agentra.live"),
+    ("  RAHUL@agentra.live ", "rahul@agentra.live"),
+    ('"Rahul Mittal" <rahul@agentra.live>', "rahul@agentra.live"),
 ])
 def test_the_founders_own_address_is_recognised_however_it_is_written(addr, expected):
     """A membership check that misses the display form rejects the founder's own mail, and
@@ -214,10 +214,10 @@ def test_postmarks_payload_becomes_our_shape():
     from app.api.v1.inbound_email_controller import _from_postmark
 
     mail = _from_postmark({
-        "To": "Alex <alex@zavorik.com>",
-        "OriginalRecipient": f"alex+{TOKEN}@inbound.zavorik.com",
+        "To": "Alex <alex@agentra.live>",
+        "OriginalRecipient": f"alex+{TOKEN}@inbound.agentra.live",
         "FromFull": {"Email": FOUNDER, "Name": "Rahul"},
-        "From": "Rahul <rahul@zavorik.com>",
+        "From": "Rahul <rahul@agentra.live>",
         "MessageID": "pm-123",
         "Subject": "Fwd: Proposal",
     })

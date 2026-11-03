@@ -51,7 +51,7 @@ def test_infer_adapt_does_not_read_dimensions_as_x():
 def test_posts_for_founder_keeps_asset_id():
     out = posts_for_founder([{
         "platform": "LinkedIn",
-        "copy": "Zavorik AI is live. Hire an AI department.",
+        "copy": "Agentra is live. Hire an AI department.",
         "asset_id": "104b8c87-da46-4f31-9554-5b67a52a2b35",
     }])
     assert out[0]["asset_id"] == "104b8c87-da46-4f31-9554-5b67a52a2b35"
@@ -84,7 +84,7 @@ def test_posts_wrong_publish_language_flags_hinglish_caption():
     hinglish = [{"platform": "LinkedIn",
                  "copy": "Hum lekar aaye hain ek AI operating system jo aapke department ko staff karta hai."}]
     english = [{"platform": "LinkedIn",
-                "copy": "Zavorik AI is live. Hire an AI department on one platform."}]
+                "copy": "Agentra is live. Hire an AI department on one platform."}]
     assert a.posts_wrong_publish_language(hinglish)
     assert not a.posts_wrong_publish_language(english)
 
@@ -103,7 +103,7 @@ def test_harvest_assets_from_social_posts_when_assets_list_empty():
             "type": "adapt_posts_for_platforms",
             "social_posts": [{
                 "platform": "LinkedIn",
-                "copy": "Zavorik AI is live.",
+                "copy": "Agentra is live.",
                 "asset_id": "104b8c87-da46-4f31-9554-5b67a52a2b35",
             }],
         }],

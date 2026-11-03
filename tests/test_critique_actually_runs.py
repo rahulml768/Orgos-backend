@@ -222,7 +222,7 @@ def test_the_loop_has_a_caller_at_all():
 #
 # Found by running this live for a pre-launch company. The critic's fix was "Add a
 # concrete outcome, e.g., a client who cut campaign setup time by 50%" and the writer
-# obliged: "Zavorik's AI Department-as-a-Service cut recruitment time by [] weeks for a
+# obliged: "Agentra's AI Department-as-a-Service cut recruitment time by [] weeks for a
 # fast-growing startup". An invented customer, and a blank where the number should be.
 # It scored 10/10, because the scorer asks whether copy is SPECIFIC, not whether it is
 # TRUE - so wiring the critic in without this gate made the copy worse, not better.
@@ -233,7 +233,7 @@ HONEST = "SMBs spend months recruiting and managing separate experts."
 
 
 def test_the_rewrite_that_actually_shipped_is_rejected():
-    bad = ("SMBs spend months recruiting. Zavorik cut recruitment time by [] weeks for a "
+    bad = ("SMBs spend months recruiting. Agentra cut recruitment time by [] weeks for a "
            "fast-growing startup, letting them deploy a full AI team in minutes.")
     flags = invented_in_rewrite(HONEST, bad, "we staff companies with AI employees")
     assert any("placeholder" in f for f in flags)
@@ -241,7 +241,7 @@ def test_the_rewrite_that_actually_shipped_is_rejected():
 
 
 @pytest.mark.parametrize("bad", [
-    "Zavorik saved a leading SMB 40 hours a month.",
+    "Agentra saved a leading SMB 40 hours a month.",
     "One client cut their campaign setup time in half.",
     "We helped several startups reduce hiring time.",
 ])
@@ -262,8 +262,8 @@ def test_a_blank_left_where_a_fact_belonged_is_rejected(bad):
 
 
 @pytest.mark.parametrize("ok", [
-    "Zavorik deploys a full AI team in minutes.",
-    "See [our docs](https://zavorik.com/docs) for the full list.",
+    "Agentra deploys a full AI team in minutes.",
+    "See [our docs](https://agentra.live/docs) for the full list.",
     "Marketing and HR are live; Sales and Finance are coming soon.",
 ])
 def test_honest_specific_copy_passes(ok):
@@ -294,14 +294,14 @@ def test_the_gate_is_wired_into_the_loop():
 # ── The critic must not ask for proof this company cannot have ──────────────────
 #
 # The rubric's best question - could a stranger have written this from an armchair? - is
-# right for anyone. The FIX it proposed was not. Five rounds running on Zavorik's own
+# right for anyone. The FIX it proposed was not. Five rounds running on Agentra's own
 # pre-launch homepage: "Add a concrete result from a real client, e.g. 'Reduced busy-work
 # by 45% for a retail client in the first month'". There is no retail client. That leaves
 # the writer two moves - invent one, or sit at 4.5 forever - and it took the first.
 
 from app.services.content.content_critic import _proof_available_line
 
-PRE_LAUNCH = ("Zavorik. Software that staffs your company with AI employees. Marketing and "
+PRE_LAUNCH = ("Agentra. Software that staffs your company with AI employees. Marketing and "
               "HR are live; Sales is built but not shipped and you are not charged for it. "
               "Everything is free during early access. Plans and prices are not set yet.")
 

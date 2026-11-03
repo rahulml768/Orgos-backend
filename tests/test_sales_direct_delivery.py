@@ -284,7 +284,7 @@ def test_pause_fails_visibly_when_company_policy_cannot_be_read():
 def test_internal_email_description_is_outside_the_product_claim_check(monkeypatch):
     from app.agents.sales.outreach_specialist import OutreachSpecialist
     casey = OutreachSpecialist.__new__(OutreachSpecialist)
-    casey._grounded_context = lambda *a, **k: "Zavorik coordinates Marketing and Sales employees"
+    casey._grounded_context = lambda *a, **k: "Agentra coordinates Marketing and Sales employees"
     casey._read_this_run = lambda: ""
     text = '{"claims":[{"sentence":"This is an internal email delivery test.","asserts":"email delivery",' \
            '"scope":"this_email","treats_it_as":"states"}]}'

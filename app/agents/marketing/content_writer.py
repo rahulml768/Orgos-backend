@@ -526,7 +526,7 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
         return asked or target, ceiling, keyword_min
 
     # An article is published to be useful first, wherever it sits. "Benefit-led,
-    # conversion-focused" turned a Zavorik post into a product page: 19 integrations
+    # conversion-focused" turned a Agentra post into a product page: 19 integrations
     # stated three times, a section built only to make the product the answer.
     _DEST_BRIEF = {
         "website": "This article is published on the company's website: useful to the "
@@ -610,7 +610,7 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
     # sample (writer_research._voice_sample) 70-85%. Under 30% takes the detector pass.
     #
     # SHOW THE WORK. The NCA post read as written by someone who does the job because its
-    # material was physical - sewer lines, roots, a test pit. A Zavorik post from abstract
+    # material was physical - sewer lines, roots, a test pit. A Agentra post from abstract
     # material came back as concepts (workflow, automation, departments) the founder
     # called "SEO article generated around keywords". Every reader has a week with real
     # tasks in it; that is where the concrete detail comes from when the material has none.

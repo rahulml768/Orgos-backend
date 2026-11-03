@@ -4,8 +4,8 @@ from app.agents.ceo.agent import _strip_leading_machine_json as strip
 def test_leaked_tool_calls_before_report_are_removed():
     raw = ('{"scope":"task_overview","_why":"Get current tasks for weekly review"}{"tasks": [], "total": 0}'
            '{"scope":"okrs","_why":"Get current OKRs for weekly review"}{"objectives": [], "total": 0, "status": "active"}'
-           '1. Company summary\n\nZavorik’s week was quiet.')
-    assert strip(raw) == '1. Company summary\n\nZavorik’s week was quiet.'
+           '1. Company summary\n\nAgentra’s week was quiet.')
+    assert strip(raw) == '1. Company summary\n\nAgentra’s week was quiet.'
 
 
 def test_plain_prose_is_untouched():

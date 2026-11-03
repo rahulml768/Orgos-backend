@@ -1,8 +1,8 @@
 """
 Webhook request signing for outbound calls to third-party (external) agents.
 
-Every call Zavorik AI makes to a vendor's endpoint is signed with a per-agent shared
-secret so the vendor can prove the request really came from Zavorik AI (and reject spoofed
+Every call Agentra makes to a vendor's endpoint is signed with a per-agent shared
+secret so the vendor can prove the request really came from Agentra (and reject spoofed
 or replayed calls) - the same pattern Stripe/monday use.
 
 Contract for vendors:

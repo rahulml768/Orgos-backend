@@ -35,7 +35,7 @@ AGENTS = [
 
 TASK = (
     "Research how AI employee / AI workforce platforms are positioned vs chatbots, "
-    "then write a strong LinkedIn post for Zavorik grounded in that research."
+    "then write a strong LinkedIn post for Agentra grounded in that research."
 )
 
 # What Morgan would typically hand back (short hand-back + headline points).
@@ -47,7 +47,7 @@ Headline points (verbatim from report):
 - Founders complain chatbots answer questions but don't finish work (support tickets, campaigns, hiring screens).
 - Competitors (Motion, Adept-style demos, generic GPT wrappers) sell "AI assistant"; buyers still hire humans for execution.
 - Trust gap: tools that only chat create demo theater; tools that ship artifacts (docs, posts, CRM updates) rebuild credibility.
-- Positioning wedge for Zavorik: AI employees that own outcomes (draft → approve → publish), not another chat box.
+- Positioning wedge for Agentra: AI employees that own outcomes (draft → approve → publish), not another chat box.
 - Cite cautiously: no invented market-share % — use qualitative buyer pain from reviews and G2 themes.
 """.strip()
 
@@ -65,9 +65,9 @@ def _wire_blake(task: str):
     agent._task = task
     agent._agents = types.SimpleNamespace(
         get_company=lambda cid: {
-            "name": "Zavorik",
+            "name": "Agentra",
             "description": "AI workforce platform — hire AI employees that run marketing, sales, ops.",
-            "website": "https://zavorik.com",
+            "website": "https://agentra.live",
             "industry": "B2B SaaS",
         },
         get_children=lambda *a, **k: [],
@@ -100,7 +100,7 @@ def _wire_blake(task: str):
         "company_positioning": "Hire AI teammates that actually ship work, not chatbots.",
     }
     agent._brand_profile_block = lambda: (
-        "BRAND: Zavorik — AI workforce. AI employees that ship real work."
+        "BRAND: Agentra — AI workforce. AI employees that ship real work."
     )
     agent._brand_voice_snippet = lambda: "VOICE: direct, founder-to-founder."
     return agent
@@ -162,7 +162,7 @@ def main():
     director.depth = 0
     director._agents = types.SimpleNamespace(
         get_by_department=lambda dept_id: [a for a in AGENTS if a["role"] != "marketing_director"],
-        get_company=lambda cid: {"name": "Zavorik"},
+        get_company=lambda cid: {"name": "Agentra"},
     )
     director._memory = types.SimpleNamespace()
     director._recall_brand_profile = lambda: None
@@ -209,7 +209,7 @@ def main():
 
         blake.improve_before_showing = trace
         res, _ = blake._write_social_posts({
-            "topic": "AI employees vs chatbots — why Zavorik",
+            "topic": "AI employees vs chatbots — why Agentra",
             "platforms": ["LinkedIn"],
             "posts_per_platform": "1",
             "tone": "founder-direct, evidence-backed",
@@ -223,7 +223,7 @@ def main():
         print(copy[:700] if copy else "(EMPTY)")
         return copy
 
-    bare_task = "Write LinkedIn posts about Zavorik AI employees vs chatbots."
+    bare_task = "Write LinkedIn posts about Agentra employees vs chatbots."
     with_research_task = (
         bare_task
         + "\n\nInput from research_analyst to build on:\n"
@@ -235,13 +235,13 @@ def main():
 
     section("4) ContentCritic scores (same critic Blake/Quinn use)")
     critic = ContentCritic()
-    sources = "Zavorik AI workforce platform for founders. " + MORGAN_HANDOFF[:800]
+    sources = "Agentra workforce platform for founders. " + MORGAN_HANDOFF[:800]
 
     def score(label, copy):
         if not copy:
             print(f"{label}: no copy")
             return None
-        v = critic.review(copy, sources=sources, company_name="Zavorik", channel="linkedin")
+        v = critic.review(copy, sources=sources, company_name="Agentra", channel="linkedin")
         d = v.as_dict()
         print(f"\n{label}")
         print(f"  score={d.get('score')} publishable={d.get('publishable')}")

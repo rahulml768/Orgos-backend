@@ -251,7 +251,7 @@ def build_ga4_report(agent, days: int = 30):
         ],
         "summary": summary,
         "sections": sections,
-        "footer": "Live Google Analytics 4 data · Zavorik AI",
+        "footer": "Live Google Analytics 4 data · Agentra",
     }
     agent._publish_report("Google Analytics 4 report", spec)
 
@@ -348,7 +348,7 @@ def build_gsc_report(agent, days: int = 28):
                                     {"label": "Clicks", "detail": "0", "status": "info"}],
                           "note": "As pages get indexed and shown, clicks, impressions, CTR, "
                                   "average position and top queries will start populating here."}],
-            "footer": "Live Google Search Console data · Zavorik AI",
+            "footer": "Live Google Search Console data · Agentra",
         })
         return (
             {"connected": True, "no_data": True, "site": site, "window_days": days,
@@ -480,7 +480,7 @@ def build_gsc_report(agent, days: int = 28):
         ],
         "summary": summary,
         "sections": sections,
-        "footer": "Live Google Search Console data · Zavorik AI",
+        "footer": "Live Google Search Console data · Agentra",
     }
     agent._publish_report("Google Search Console report", spec)
 

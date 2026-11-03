@@ -31,7 +31,7 @@ def name_no_invented_files(media: str, real_assets: list[dict]) -> str:
 
     A posting queue is a PLAN, and its media column is written by the model as free text.
     Asked for an Instagram post with an image, it filled that column with
-    'zavorik_ai_department_image.jpg' - a filename for a file nobody had made, in a row
+    'agentra_ai_department_image.jpg' - a filename for a file nobody had made, in a row
     marked ready, next to a post that could not be published without it. The founder read
     a queue that looked complete and had no image in it.
 

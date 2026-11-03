@@ -931,7 +931,7 @@ class SocialCopyMixin:
     #: "Not an ad", "useful for founders", "teach" - the founder asking for posts that are
     #: not about us. That outranks the announcement brief, whose first rule is to open
     #: with our news: told "mostly useful for founders, not ads about us" for a launch
-    #: week, all three posts opened "Early-access launch is live: Zavorik...".
+    #: week, all three posts opened "Early-access launch is live: Agentra...".
     _NOT_ABOUT_US_RE = re.compile(
         r"\bnot (?:an? )?(?:ads?|adverts?|advertisements?|pitch\w*|promo\w*|sales\w*)\b"
         r"|\bnot about us\b|\buseful for\b|\bvalue[- ]first\b|\beducational\b"

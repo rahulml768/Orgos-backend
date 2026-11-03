@@ -75,6 +75,7 @@ def _service(created, departments=None, installed_roles=()):
     s._dept_repo.get_by_company.return_value = departments or []
     s._dept_repo.create.return_value = {"id": "d1", "name": "Marketing"}
     s._dept_employee_repo = MagicMock()
+    s._dept_employee_repo.create_many.side_effect = lambda rows: created.extend(r["role"] for r in rows)
     s._dept_employee_repo.create.side_effect = lambda row: created.append(row["role"])
     s._kickoff_brand_voice = MagicMock()
     return s
@@ -87,6 +88,9 @@ def quiet(monkeypatch):
     monkeypatch.setattr("app.services.workflow.workflow_service.WorkflowService",
                         lambda: SimpleNamespace(sync_marketing_templates=lambda: None))
     monkeypatch.setattr("app.services.departments.marketing_setup.enqueue", lambda cid: None)
+    # The wiring runs behind the install in production; here it runs inline so it can be asserted on.
+    monkeypatch.setattr(OnboardingService, "_finish_installs_in_background",
+                        classmethod(lambda cls, cid, finishing: cls._finish_installs(cid, finishing)))
     return wired
 
 

@@ -134,7 +134,7 @@ class WorkflowPlannerService:
         convo = self._format_history(history)
         learnings = self._learnings_block(company_id, department_id)
         system = (
-            "You are the workflow brain for Zavorik AI Marketing. Given the user's goal and "
+            "You are the workflow brain for Agentra Marketing. Given the user's goal and "
             "conversation, pick the BEST matching playbook from the catalog OR design custom.\n\n"
             "Rules:\n"
             "- Prefer an existing catalog slug when it clearly fits (e.g. Meta-only ads → "
@@ -276,7 +276,7 @@ class WorkflowPlannerService:
         reason = (pick or {}).get("reason") or ""
         learnings = self._learnings_block(company_id, department_id)
         system = (
-            "Design a custom marketing pipeline for Zavorik AI when no catalog template fits. "
+            "Design a custom marketing pipeline for Agentra when no catalog template fits. "
             "Return ONLY JSON: slug, name, description, inputs, steps.\n\n"
             f"Allowed roles: {roles}\n"
             "Step kinds:\n"

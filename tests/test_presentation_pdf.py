@@ -284,7 +284,7 @@ def _morgan(storage, monkeypatch, plans, *, connected=False, judge=None, site=No
 
 
 def _plan(n, layout="bullets"):
-    slides = [{"layout": "title", "headline": "Zavorik marketing plan",
+    slides = [{"layout": "title", "headline": "Agentra marketing plan",
                "subtitle": "Who buys first and how we reach them"}]
     slides += [{"layout": layout, "headline": f"Point {k}",
                 "points": [f"Alex routes request {k} to the right team",
@@ -292,7 +292,7 @@ def _plan(n, layout="bullets"):
                for k in range(2, n)]
     slides.append({"layout": "closing", "headline": "This week",
                    "points": ["Approve the first posts"]})
-    return {"title": "Zavorik Marketing Plan", "slides": slides[:n]}
+    return {"title": "Agentra Marketing Plan", "slides": slides[:n]}
 
 
 def test_morgan_delivers_typeset_slides_pdf_and_editable_pptx(storage, monkeypatch):
@@ -415,8 +415,8 @@ def test_the_reply_is_the_deck_that_was_built_and_the_build_is_recorded_as_work(
     result = agent.run("4 slides on our launch")
     assert "I need the team's names" not in result["output"]
     assert result["output"].startswith(
-        "Built **Zavorik Marketing Plan**: 4 slides, set in the company's own colours and "
-        "typeface, with its logo.\n1. Zavorik marketing plan\n2. Point 2")
+        "Built **Agentra Marketing Plan**: 4 slides, set in the company's own colours and "
+        "typeface, with its logo.\n1. Agentra marketing plan\n2. Point 2")
     assert "[Open presentation.pdf]" in result["output"]
     # the same reply is carried by a plan's thread, where no preview sits under it
     assert "scroll down" not in result["output"]
@@ -651,7 +651,7 @@ def test_deck_planning_uses_supplied_evidence_and_neutral_profile_without_brand_
         "and multiple departments. Rollout next month is a proposal, not approved."
     )
     agent._agents = SimpleNamespace(get_company=lambda _: {
-        "name": "Zavorik", "website": "https://zavorik.com",
+        "name": "Agentra", "website": "https://agentra.live",
         "description": "AI Organization OS for Marketing, Sales and Reporting.",
         "knowledge": "The site currently states free early access.",
     })
@@ -678,7 +678,7 @@ def test_deck_planning_uses_supplied_evidence_and_neutral_profile_without_brand_
     monkeypatch.setattr(activity, "team_activity",
                         lambda company_id, days=7: {"as_of": "today", "missions": []})
     neutral = agent._extra_llm_context("slide comparison")
-    assert "name: Zavorik" in neutral and "free early access" in neutral
+    assert "name: Agentra" in neutral and "free early access" in neutral
     assert misleading not in neutral
     title, slides = agent._plan_deck(agent._task, "Earlier generated draft with unsupported claims.")
     assert title == "Sourced comparison" and len(slides) == 1
@@ -726,8 +726,8 @@ def test_a_deck_in_the_language_the_request_was_typed_in_is_sent_back(storage, m
     hinglish = {**_plan(4), "language": {"company_material": "English", "deck": "Hinglish"}}
     english = {**_plan(4), "language": {"company_material": "English", "deck": "English"}}
     agent, prompts, _ = _morgan(storage, monkeypatch, [hinglish, english])
-    result = agent.run("Zavorik ka ek 4-slide deck bana do")
-    assert len(agent.language_asked) == 1 and "Zavorik ka ek 4-slide deck" in agent.language_asked[0]
+    result = agent.run("Agentra ka ek 4-slide deck bana do")
+    assert len(agent.language_asked) == 1 and "Agentra ka ek 4-slide deck" in agent.language_asked[0]
     assert ("Write every slide in English: it is the language the company's own profile is "
             "written in, and the task names no other.") in prompts[0]
     assert len(prompts) == 2
@@ -765,7 +765,7 @@ def test_a_correction_that_fixes_the_language_wins_even_if_it_trips_something_sm
     english["slides"][1]["points"] = ["Only one point here"]          # a small new problem
     english["slides"][2]["points"] = ["And only one here"]            # ...and another
     agent, prompts, _ = _morgan(storage, monkeypatch, [hindi, english])
-    result = agent.run("Zavorik ka ek 4-slide deck bana do")
+    result = agent.run("Agentra ka ek 4-slide deck bana do")
     assert len(prompts) == 2
     assert "Only one point here" in " ".join(a["prompt"] for a in result["assets"])
 
@@ -774,22 +774,22 @@ def test_lines_that_drift_from_the_decks_language_are_put_back_by_code(storage, 
     """The planner, told to write in English, kept two headlines lifted from a Hinglish ask."""
     plan = _plan(4)
     plan["slides"] = [dict(s) for s in plan["slides"]]
-    plan["slides"][1]["headline"] = "Zavorik kya hai?"
+    plan["slides"][1]["headline"] = "Agentra kya hai?"
     plan["slides"][2]["headline"] = "Is hafte ka kaam"
 
     def rewrites(instruction):
         lines = [l for l in instruction.split("LINES:\n", 1)[1].splitlines()]
-        fixed = {"Zavorik kya hai?": "What is Zavorik?", "Is hafte ka kaam": "This week's work"}
+        fixed = {"Agentra kya hai?": "What is Agentra?", "Is hafte ka kaam": "This week's work"}
         return [{"n": int(l.split(". ", 1)[0]), "text": fixed[l.split(". ", 1)[1]]}
                 for l in lines if l.split(". ", 1)[1] in fixed] + [{"n": 999, "text": "ignored"}]
 
     agent, _, _ = _morgan(storage, monkeypatch, [plan], rewrites=rewrites)
-    result = agent.run("Zavorik ka ek 4-slide deck bana do")
+    result = agent.run("Agentra ka ek 4-slide deck bana do")
     assert "must be written in English" in agent.language_pass[0]
     said = result["output"]
-    assert "2. What is Zavorik?" in said and "3. This week's work" in said
+    assert "2. What is Agentra?" in said and "3. This week's work" in said
     assert "kya hai" not in said and "hafte" not in said
     # the judge reads the corrected wording, under the corrected headline
-    assert 'ON THE SLIDE "What is Zavorik?"' in agent.judged[0][0]
+    assert 'ON THE SLIDE "What is Agentra?"' in agent.judged[0][0]
     # values, names and lines already in the language are untouched
     assert "Alex routes request 2 to the right team" in result["assets"][1]["prompt"]

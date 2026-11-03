@@ -33,7 +33,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-_UA = {"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"}
+_UA = {"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"}
 _TIMEOUT = 15
 MAX_PAGES = 20
 #: Child sitemaps to follow from an index. Enough to reach a real spread of the

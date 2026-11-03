@@ -96,6 +96,29 @@ class AuthService:
             "pending_invite_token": pending,
         }
 
+    def sign_in_with_google(self, email: str, first_name: str = "", last_name: str = "") -> dict:
+        """The session for someone Google has vouched for: their account if they have one, a new one if not.
+
+        The email is already verified by Google, so there is no password to check. A new account
+        gets a random password nobody is told - it can be entered through Google until they set one.
+        """
+        import secrets
+        profile = self._user_repo.find_by_email(email)
+        if not profile:
+            return self.signup(email=email, password=secrets.token_urlsafe(32),
+                               first_name=first_name, last_name=last_name)
+        token = create_access_token(user_id=profile["id"], email=profile["email"])
+        session = self._session_repo.get_active_session(profile["id"])
+        pending = None if session else self._pending_invite_token(profile.get("email"))
+        log.info(f"User signed in with Google: {profile['id']}")
+        return {
+            "access_token": token,
+            "user": self._public_profile(profile),
+            "has_workspace": session is not None,
+            "active_workspace": session,
+            "pending_invite_token": pending,
+        }
+
     def me(self, user_id: str) -> dict:
         profile = self._user_repo.get_by_user_id(user_id)
         if not profile:

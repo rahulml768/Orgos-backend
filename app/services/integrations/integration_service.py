@@ -102,7 +102,7 @@ class IntegrationService:
         if own:
             raise AppException(
                 400, "OWN_OAUTH",
-                f"{provider} connects through Zavorik directly - start it from "
+                f"{provider} connects through Agentra directly - start it from "
                 f"/integrations/{own}/authorize, not the integrations backend.")
         backend = registry.default_backend()
         if backend != "pipedream":

@@ -7,7 +7,7 @@ Each rule is a dict with a "check" key; extra keys are check-specific params.
 Supported checks:
   word_count       {"check": "word_count",       "min": 1000}
   contains_cta     {"check": "contains_cta"}
-  contains_keyword {"check": "contains_keyword", "keywords": ["Zavorik AI", "AI"]}
+  contains_keyword {"check": "contains_keyword", "keywords": ["Agentra", "AI"]}
   has_heading      {"check": "has_heading"}
   min_sections     {"check": "min_sections",     "min": 3}
   contains_link    {"check": "contains_link"}

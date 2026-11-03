@@ -610,7 +610,7 @@ class OutreachSpecialist(ContentBaseAgent):
 
         # What it says about OUR product has to be something we have said about it.
         # Measured: asked by a lead whether it works with HubSpot, a follow-up answered
-        # "Zavorik's AI OS can sync with HubSpot's CRM and marketing tools" - in nothing
+        # "Agentra's AI OS can sync with HubSpot's CRM and marketing tools" - in nothing
         # the writer had read.
         #
         # FLAGGED, NOT REFUSED. As a hard gate the judge cost more than it caught: on a
@@ -769,7 +769,7 @@ class OutreachSpecialist(ContentBaseAgent):
         except Exception as e:
             log.warning(f"product claim check skipped: {e}")
             return []
-        # Typography is not wording: a judge that copies "Zavorik’s" back as "Zavorik's"
+        # Typography is not wording: a judge that copies "Agentra’s" back as "Agentra's"
         # quoted the email exactly.
         plain = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"',
                                "—": "-", "–": "-", "‑": "-"})
@@ -785,7 +785,7 @@ class OutreachSpecialist(ContentBaseAgent):
             # And only a sentence that states it: "you asked whether it works with HubSpot -
             # I'll confirm" names the topic and was blocked as if it had answered it. Asked
             # that as a yes/no ("stated as true?", "would the reader believe it?") the judge
-            # listed "Zavorik can sync with HubSpot" as a claim and answered no - 3/3 on a
+            # listed "Agentra can sync with HubSpot" as a claim and answered no - 3/3 on a
             # live draft. Named choices, it does not contradict itself.
             if (len(sentence.split()) >= 3 and len(str(c.get("asserts") or "").split()) >= 2
                     and str(c.get("treats_it_as") or "").strip().lower() == "states"

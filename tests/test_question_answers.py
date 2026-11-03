@@ -48,9 +48,9 @@ def test_each_kind_reaches_the_thing_that_asked(kind, service, method, monkeypat
                         lambda self, cid, ans, *a, **k: seen.update(
                             {"company": cid, "answer": ans}) or {"recorded": True})
 
-    out = route_answer("co-1", {"subject_kind": kind}, "info@zavorik.com")
+    out = route_answer("co-1", {"subject_kind": kind}, "agentra69@gmail.com")
     assert out["routed"] is True
-    assert seen == {"company": "co-1", "answer": "info@zavorik.com"}
+    assert seen == {"company": "co-1", "answer": "agentra69@gmail.com"}
 
 
 def test_a_handler_that_raises_never_breaks_answering(monkeypatch):
@@ -102,7 +102,7 @@ def test_yes_is_not_an_address_and_the_question_comes_back(answer, questions, mo
                         lambda self, *a, **k: pytest.fail("nothing may be recorded"))
 
     q = {"id": "q-1", "subject_kind": "inbound_reply_address",
-         "subject_label": "info@zavorik.com"}
+         "subject_label": "agentra69@gmail.com"}
     out = route_answer("co-1", q, answer)
 
     assert out["routed"] is False
@@ -130,7 +130,7 @@ def test_an_answer_that_names_an_address_is_not_re_asked(questions, monkeypatch)
     monkeypatch.setattr(ReplyIdentityService, "_reresolve_waiting", lambda self, cid: 2)
 
     out = route_answer("co-1", {"id": "q-1", "subject_kind": "inbound_reply_address"},
-                       "haan, info@zavorik.com se bhejo")
+                       "haan, agentra69@gmail.com se bhejo")
     assert out["routed"] is True
     assert questions.reopened == []
 

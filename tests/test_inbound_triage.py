@@ -23,7 +23,7 @@ from app.services.inbox.inbound_triage_service import KINDS, InboundTriageServic
 
 ROW = {
     "id": "e-1",
-    "forwarded_by": "rahul@zavorik.com",
+    "forwarded_by": "rahul@agentra.live",
     "subject": "Fwd: Proposal",
     "raw": {"TextBody": "Hi, can you send pricing by Friday?"},
 }

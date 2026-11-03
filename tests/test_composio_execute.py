@@ -125,16 +125,16 @@ def test_the_from_address_is_sent(provider):
     decorative.
     """
     args = _arguments(provider, {"to": "priya@northwind.co.uk",
-                                 "from_address": "info@zavorik.com"})
-    assert args["from_email"] == "info@zavorik.com"
+                                 "from_address": "agentra69@gmail.com"})
+    assert args["from_email"] == "agentra69@gmail.com"
 
 
 @pytest.mark.parametrize("spelling", ["from_address", "from_email", "from", "sender"])
 def test_every_spelling_of_the_sender_arrives(provider, spelling):
     """Call sites were written years apart against two different vendors. A sender that
     only works when spelled one way is one that silently does not, three call sites over."""
-    assert _arguments(provider, {"to": "a@b.com", spelling: "info@zavorik.com"}
-                      )["from_email"] == "info@zavorik.com"
+    assert _arguments(provider, {"to": "a@b.com", spelling: "agentra69@gmail.com"}
+                      )["from_email"] == "agentra69@gmail.com"
 
 
 @pytest.mark.parametrize("props,expected", [

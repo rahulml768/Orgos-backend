@@ -56,7 +56,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 #: What we can vouch for about the company in general. Every VACUOUS sample is scored
 #: against this alone, which is correct: they make no factual claims to support.
 BASE = (
-    "Zavorik AI builds an AI-native operating system for hybrid human-AI teams. "
+    "Agentra builds an AI-native operating system for hybrid human-AI teams. "
     "It runs a company's departments as agents: marketing, hiring, sales. "
     "Founded 2026. Currently free during early access; pricing not yet decided. "
     "Google Search Console and Google Analytics are connected. 40 paying customers. "
@@ -153,7 +153,7 @@ STRONG: list[tuple[str, str, str]] = [
     ("strong1",
      "We shipped a heartbeat that runs every 30 minutes and found it had published the same "
      "reminder 48 times a day for 16 days - 851 rows - because one column sat at its "
-     "default. Zavorik's founder never saw a single morning briefing in that time. The alarm "
+     "default. Agentra's founder never saw a single morning briefing in that time. The alarm "
      "built to catch exactly this was the thing breaking it. If you run scheduled jobs: your "
      "dedupe key and your delivery gate have to agree what day it is, or you get silence "
      "that looks like health.",
@@ -163,7 +163,7 @@ STRONG: list[tuple[str, str, str]] = [
             "exists_today() counted it."),
 
     ("strong2",
-     "Zavorik has 40 paying customers and a Q3 target of 100. Here's the uncomfortable part: "
+     "Agentra has 40 paying customers and a Q3 target of 100. Here's the uncomfortable part: "
      "our content pipeline wrote 17 posts last month and published zero. Not one. They sat "
      "behind approvals nobody cleared, because the system asked once and never asked again. "
      "Most 'AI marketing' failures aren't generation failures. The content exists. It's "
@@ -247,7 +247,7 @@ STRONG: list[tuple[str, str, str]] = [
      "itself stuck, in a place with no audience. Alerts that don't leave the building aren't "
      "alerts. They're logs with ambition.",
      BASE + " MonitoringService._alert_stale_approvals wrote to daily_briefings only, with "
-            "no dedupe, on every 30-minute tick. 19 approvals pending on Zavorik, oldest "
+            "no dedupe, on every 30-minute tick. 19 approvals pending on Agentra, oldest "
             "created 23 July."),
 
     ("strong11",
@@ -260,11 +260,11 @@ STRONG: list[tuple[str, str, str]] = [
             "substance."),
 
     ("strong12",
-     "Google Search Console and Analytics are connected to Zavorik. LinkedIn is not. We "
+     "Google Search Console and Analytics are connected to Agentra. LinkedIn is not. We "
      "spent a month improving how content gets written and shipped and the account it was "
      "meant to publish to was disconnected the whole time. Measure the last mile first. It's "
      "usually one OAuth token, and it invalidates everything upstream of it.",
-     BASE + " Zavorik integrations: gmail connected, google_analytics connected, "
+     BASE + " Agentra integrations: gmail connected, google_analytics connected, "
             "google_search_console connected, slack connected, linkedin DISCONNECTED, "
             "mailchimp disconnected, google_ads disconnected."),
 
@@ -413,7 +413,7 @@ def _run(title: str, items: list[tuple[str, str, str]], *,
           f"{f', {repeat} runs each' if repeat > 1 else ''})\n{'=' * 78}")
     scores: list[float] = []
     for label, copy, sources in items:
-        seen = [critic.review(copy, sources=sources, company_name="Zavorik",
+        seen = [critic.review(copy, sources=sources, company_name="Agentra",
                               channel="linkedin", use_llm=judge)
                 for _ in range(max(1, repeat))]
         c = seen[0]

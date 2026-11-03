@@ -24,19 +24,19 @@ from app.core.config import callback_url_for_origin
 @pytest.fixture
 def site(monkeypatch):
     """A known production host, so "ours" and "not ours" are both answerable."""
-    monkeypatch.setattr(config, "FRONTEND_URL", "https://zavorik.com")
-    monkeypatch.setattr(config, "COMPOSIO_CALLBACK_URL", "https://zavorik.com/integrations")
-    return "https://zavorik.com"
+    monkeypatch.setattr(config, "FRONTEND_URL", "https://agentra.live")
+    monkeypatch.setattr(config, "COMPOSIO_CALLBACK_URL", "https://agentra.live/integrations")
+    return "https://agentra.live"
 
 
 @pytest.mark.parametrize("origin,expected", [
-    ("https://zavorik.com", "https://zavorik.com/integrations"),
+    ("https://agentra.live", "https://agentra.live/integrations"),
     # The one that was reported.
     ("https://orgos-frontend-vbzf.vercel.app", "https://orgos-frontend-vbzf.vercel.app/integrations"),
     ("http://localhost:3000", "http://localhost:3000/integrations"),
-    ("https://app.zavorik.com", "https://app.zavorik.com/integrations"),
+    ("https://app.agentra.live", "https://app.agentra.live/integrations"),
     # Trailing slash is how a browser may send it; it must not double up.
-    ("https://zavorik.com/", "https://zavorik.com/integrations"),
+    ("https://agentra.live/", "https://agentra.live/integrations"),
 ])
 def test_a_connect_returns_to_where_it_started(site, origin, expected):
     assert callback_url_for_origin(origin) == expected
@@ -46,9 +46,9 @@ def test_a_connect_returns_to_where_it_started(site, origin, expected):
     "https://evil.com",
     # Ends with the site name but is a different domain - the reason the check is on a
     # leading dot rather than a bare endswith.
-    "https://notzavorik.com",
-    "https://zavorik.com.evil.com",
-    "https://evil.com/?x=https://zavorik.com",
+    "https://notagentra.live",
+    "https://agentra.live.evil.com",
+    "https://evil.com/?x=https://agentra.live",
     # Not a browsing scheme at all.
     "javascript:alert(1)",
     "file:///etc/passwd",
@@ -59,7 +59,7 @@ def test_a_connect_returns_to_where_it_started(site, origin, expected):
 ])
 def test_an_origin_we_do_not_recognise_falls_back(site, origin):
     """Falls back to the configured callback - never becomes the redirect target."""
-    assert callback_url_for_origin(origin) == "https://zavorik.com/integrations"
+    assert callback_url_for_origin(origin) == "https://agentra.live/integrations"
 
 
 def test_the_origin_reaches_the_vendor_payload(monkeypatch):
@@ -68,7 +68,7 @@ def test_the_origin_reaches_the_vendor_payload(monkeypatch):
 
     from app.integrations import composio
 
-    monkeypatch.setattr(config, "FRONTEND_URL", "https://zavorik.com")
+    monkeypatch.setattr(config, "FRONTEND_URL", "https://agentra.live")
     seen: dict = {}
 
     async def fake_call(self, method, path, **kwargs):

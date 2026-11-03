@@ -60,7 +60,7 @@ async def google_ads_callback(request: Request, code: str = "", state: str = "",
         response = HTMLResponse(
             f"<html><body style='font-family:system-ui;padding:40px;max-width:32rem'>"
             f"<h2>{escape(title)}</h2><p>{escape(str(detail))}</p>"
-            f"<p><a href='{escape(FRONTEND_URL, quote=True)}/integrations'>Back to Zavorik AI</a></p></body></html>",
+            f"<p><a href='{escape(FRONTEND_URL, quote=True)}/integrations'>Back to Agentra</a></p></body></html>",
             status_code=status_code,
             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"},
@@ -88,7 +88,7 @@ async def google_ads_callback(request: Request, code: str = "", state: str = "",
     if not result.get("success"):
         return page("Google Ads not connected", result.get("error", "Token exchange failed."))
     return page("Google Ads connected ✅",
-                "Zavorik AI can now read campaign performance and pause campaigns that breach "
+                "Agentra can now read campaign performance and pause campaigns that breach "
                 "your safety limits.", 200)
 
 
@@ -138,7 +138,7 @@ async def x_callback(request: Request, code: str = "", state: str = "", error: s
                 f"<html><body style='font-family:system-ui;padding:40px;max-width:32rem'>"
                 f"<h2>X not connected</h2><p>{escape(detail)}</p>"
                 f"<p><a href='{escape(FRONTEND_URL, quote=True)}/integrations'>Back to "
-                f"Zavorik</a></p></body></html>", status_code=400,
+                f"Agentra</a></p></body></html>", status_code=400,
                 headers={**headers, "Content-Security-Policy":
                          "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
                          "frame-ancestors 'none'"})

@@ -488,7 +488,7 @@ def test_nothing_moved_is_said_as_that():
 def test_alex_sees_what_departments_raised_and_what_their_work_led_to():
     from app.agents.ceo.prompt import build_system_prompt
     text = build_system_prompt(
-        company={"name": "Zavorik"}, connected_integrations=[], departments=[],
+        company={"name": "Agentra"}, connected_integrations=[], departments=[],
         department_report={
             "requests": [{"id": "sig-9", "department": "Sales", "created_at": "2026-10-05T09:00:00",
                           "reason": "Recovering these needs a paid contact finder.",
@@ -538,7 +538,7 @@ def _casey(judge_says):
     casey = OutreachSpecialist.__new__(OutreachSpecialist)
     casey.node = {"name": "Casey", "role": "outreach_specialist"}
     casey._run_messages = [{"role": "user", "content": "Lead asked: does it work with HubSpot?"}]
-    casey._grounded_context = lambda *a, **k: "OUR COMPANY - Zavorik. An AI organization OS."
+    casey._grounded_context = lambda *a, **k: "OUR COMPANY - Agentra. An AI organization OS."
     resp = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
         content=json.dumps({"claims": judge_says})))])
     return casey, resp
@@ -546,23 +546,23 @@ def _casey(judge_says):
 
 def test_a_product_claim_nobody_made_is_caught(monkeypatch):
     casey, resp = _casey([
-        {"sentence": "Zavorik's AI OS can sync with HubSpot's CRM and marketing tools.",
-         "asserts": "Zavorik integrates with HubSpot", "treats_it_as": "states"},
+        {"sentence": "Agentra's AI OS can sync with HubSpot's CRM and marketing tools.",
+         "asserts": "Agentra integrates with HubSpot", "treats_it_as": "states"},
         # Names the topic, answers nothing: not blocked.
         {"sentence": "You asked about HubSpot and I will confirm.",
-         "asserts": "Zavorik integrates with HubSpot", "treats_it_as": "checks"},
+         "asserts": "Agentra integrates with HubSpot", "treats_it_as": "checks"},
         # No fact written out: not a claim, whatever it was called.
         {"sentence": "Happy to send the details over.", "asserts": "", "treats_it_as": "states"}])
     monkeypatch.setattr("app.agents.base.llm", lambda *a, **k: resp)
     out = casey._unsupported_product_claims(
-        "HubSpot", "Hi Dev, Zavorik's AI OS can sync with HubSpot's CRM and marketing tools. "
+        "HubSpot", "Hi Dev, Agentra's AI OS can sync with HubSpot's CRM and marketing tools. "
                    "You asked about HubSpot and I will confirm. Happy to send the details over. "
                    "Best, Rahul")
-    assert out == ["Zavorik's AI OS can sync with HubSpot's CRM and marketing tools."]
+    assert out == ["Agentra's AI OS can sync with HubSpot's CRM and marketing tools."]
 
 
 def test_a_judge_that_misquotes_or_fails_cannot_block_a_draft(monkeypatch):
-    casey, resp = _casey([{"sentence": "Zavorik guarantees 3x pipeline growth.",   # not in the email
+    casey, resp = _casey([{"sentence": "Agentra guarantees 3x pipeline growth.",   # not in the email
                            "asserts": "3x growth", "treats_it_as": "states"}])
     monkeypatch.setattr("app.agents.base.llm", lambda *a, **k: resp)
     assert casey._unsupported_product_claims("Hi", "Hi Dev, I'll confirm and come back. Rahul") == []
@@ -576,8 +576,8 @@ def test_a_judge_that_misquotes_or_fails_cannot_block_a_draft(monkeypatch):
 def test_the_writer_is_told_why_its_last_draft_was_not_queued():
     from app.services.departments.loop import refusal_note
     lead = {"id": "p", "company": "Proseware"}
-    claim = refusal_note(lead, {"kind": "claims", "what": ["Zavorik syncs with HubSpot."]})
-    assert 'Proseware: it said "Zavorik syncs with HubSpot."' in claim
+    claim = refusal_note(lead, {"kind": "claims", "what": ["Agentra syncs with HubSpot."]})
+    assert 'Proseware: it said "Agentra syncs with HubSpot."' in claim
     assert "say you will confirm" in claim
     gap = refusal_note(lead, {"kind": "gaps", "what": ["[demo link]"]})
     assert '"[demo link]"' in gap and "without the gap" in gap
@@ -639,11 +639,11 @@ def test_the_work_runs_research_then_writing_and_reports_flagged_claims(monkeypa
     monkeypatch.setattr(loop_mod.DepartmentLoop, "_specialist", staticmethod(
         lambda company, dept, charter, node, task: (
             "queued one", [{"lead_id": "a", "kind": "flagged", "what": ["We integrate with X."]}])))
-    monkeypatch.setattr(loop_mod.DepartmentLoop, "_sender", staticmethod(lambda c: "Rahul, Zavorik"))
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_sender", staticmethod(lambda c: "Rahul, Agentra"))
     monkeypatch.setattr(loop_mod.DepartmentLoop, "_tell", staticmethod(
         lambda *a, **k: told.update(k)))
     status = loop_mod.DepartmentLoop()._work(
-        {"id": "co", "name": "Zavorik"}, {"id": "d", "name": "Sales"}, SALES,
+        {"id": "co", "name": "Agentra"}, {"id": "d", "name": "Sales"}, SALES,
         {"name": "Dana"}, {"acted_on": ["a", "b"], "reason": "worth it"},
         [lead_a, lead_b], {"id": "step-1", "brief": "", "initiative_name": "Recover"},
         {"id": "sig-1"})
@@ -680,7 +680,7 @@ def test_a_lead_the_writer_skipped_gets_a_pass_of_its_own(monkeypatch):
         return "queued", []
 
     monkeypatch.setattr(loop_mod.DepartmentLoop, "_specialist", staticmethod(write))
-    monkeypatch.setattr(loop_mod.DepartmentLoop, "_sender", staticmethod(lambda c: "Rahul, Zavorik"))
+    monkeypatch.setattr(loop_mod.DepartmentLoop, "_sender", staticmethod(lambda c: "Rahul, Agentra"))
     monkeypatch.setattr(loop_mod.DepartmentLoop, "_tell", staticmethod(lambda *a, **k: None))
     status = loop_mod.DepartmentLoop()._work(
         {"id": "co"}, {"id": "d", "name": "Sales"}, SALES, {"name": "Dana"},
@@ -690,12 +690,12 @@ def test_a_lead_the_writer_skipped_gets_a_pass_of_its_own(monkeypatch):
 
 
 def test_curly_typography_in_the_draft_still_matches_the_judges_quote(monkeypatch):
-    casey, resp = _casey([{"sentence": "Zavorik's AI OS can sync with HubSpot's CRM - today.",
-                           "asserts": "Zavorik integrates with HubSpot", "treats_it_as": "states"}])
+    casey, resp = _casey([{"sentence": "Agentra's AI OS can sync with HubSpot's CRM - today.",
+                           "asserts": "Agentra integrates with HubSpot", "treats_it_as": "states"}])
     monkeypatch.setattr("app.agents.base.llm", lambda *a, **k: resp)
     out = casey._unsupported_product_claims(
-        "Re", "Hi Dev, Zavorik’s AI OS can sync with HubSpot’s CRM — today. Rahul")
-    assert out == ["Zavorik's AI OS can sync with HubSpot's CRM - today."]
+        "Re", "Hi Dev, Agentra’s AI OS can sync with HubSpot’s CRM — today. Rahul")
+    assert out == ["Agentra's AI OS can sync with HubSpot's CRM - today."]
 
 
 def test_a_lead_waiting_on_alex_is_not_raised_again(wired, monkeypatch):

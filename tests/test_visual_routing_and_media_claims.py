@@ -1,6 +1,6 @@
 """A post asked for with an image, given to someone who cannot draw.
 
-Reported from the running product. "Instagram ke liye ek post banao - Zavorik kya karta
+Reported from the running product. "Instagram ke liye ek post banao - Agentra kya karta
 hai uspe. Image bhi chahiye." was routed to Quinn, the social media manager, ALONE.
 
 Quinn owns organic social. She has no image tool - `image_generation` is granted from the
@@ -9,7 +9,7 @@ of the words that grant it - and she has no way to ask anyone else for one. So t
 was handed to the one person in the building who could not fulfil it.
 
 Nothing errored. What came back was post copy and a posting queue whose media column read
-`zavorik_ai_department_image.jpg`: a filename, in a row marked ready, for a file nobody had
+`agentra_ai_department_image.jpg`: a filename, in a row marked ready, for a file nobody had
 made. The founder read a queue that looked finished and contained no picture.
 
 Two separate defects, tested separately:
@@ -81,7 +81,7 @@ def test_visual_requested(task, expected):
 
 def test_an_invented_filename_is_not_presented_as_a_real_file():
     """The exact value that shipped to the founder."""
-    out = name_no_invented_files("zavorik_ai_department_image.jpg", [])
+    out = name_no_invented_files("agentra_ai_department_image.jpg", [])
     assert ".jpg" not in out
     assert "still to be created" in out
 
@@ -151,7 +151,7 @@ def test_a_visual_request_is_taken_off_someone_who_cannot_draw(monkeypatch):
     """The reported turn. Dropping the role sends it to the department, where the
     director plans - and the designer backstop there adds Jordan."""
     d = _decide(_router(),
-                "Instagram ke liye ek post banao - Zavorik kya karta hai uspe. "
+                "Instagram ke liye ek post banao - Agentra kya karta hai uspe. "
                 "Image bhi chahiye.",
                 [], [QUINN, JORDAN, BLAKE], monkeypatch,
                 _delegate("social_media_manager", "Create an Instagram post with an image"))
@@ -258,7 +258,7 @@ def test_keyword_comment_reply_goes_to_quinn_not_ask_media():
 def test_keyword_reel_banao_goes_to_the_director_not_chat():
     from app.agents.intent_router import IntentRouter
     out = IntentRouter.__new__(IntentRouter)._route_keyword(
-        "instagram pe reel banao zavorik kya karta hai", [], ["Marketing"])
+        "instagram pe reel banao agentra kya karta hai", [], ["Marketing"])
     assert out.action == "delegate"
     # Still delegated, never left as chat. Who it goes to changed; that it goes did not.
     assert out.role == "social_media_manager"

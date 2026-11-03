@@ -60,7 +60,7 @@ def test_the_time_is_said_in_the_companys_own_zone():
 LEAD = {"id": "L1", "company_name": "Orbit Dental", "target_domain": "orbit.example",
         "name": "Tom Reed", "status": "meeting", "notes": "Asked for a call about onboarding.",
         "captured_at": at(-240)}
-COMPANY = {"id": "co", "name": "Zavorik", "timezone": "Asia/Calcutta",
+COMPANY = {"id": "co", "name": "Agentra", "timezone": "Asia/Calcutta",
            "description": "An AI organization OS."}
 DEPT = {"id": "d", "name": "Sales"}
 

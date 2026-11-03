@@ -19,7 +19,7 @@ from app.services.team_report_service import COLUMNS, TeamReportService
 
 def _post(**over):
     base = dict(slug="content-writer", title="Content Writer", description="Own the blog.",
-                url="https://zavorik.com/careers/acme/content-writer",
+                url="https://agentra.live/careers/acme/content-writer",
                 company_name="Acme", company_slug="acme", location="Remote India",
                 employment_type="Full-time", team="Marketing")
     base.update(over)
@@ -52,7 +52,7 @@ def test_a_bare_page_id_becomes_a_proper_urn():
 def test_the_post_never_invents_pay_or_urgency():
     text = LinkedInPageAdapter.compose(_post())
     assert "Content Writer" in text and "Remote India" in text
-    assert "zavorik.com/careers" in text
+    assert "agentra.live/careers" in text
     for invented in ("competitive", "salary", "urgent", "immediately"):
         assert invented not in text.lower()
 

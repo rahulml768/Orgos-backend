@@ -4108,7 +4108,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         #
         # Why: a homepage rarely states its audience or markets outright, so the
         # extractor fills those fields with whatever list it can see - we watched it
-        # write Zavorik AI's own department names ("Marketing, Sales, HR…") in as the target
+        # write Agentra's own department names ("Marketing, Sales, HR…") in as the target
         # MARKETS. Silently planting a fact the founder never said is exactly what the
         # teams must never do, and profile fields also steer every later web search.
         # Memory is the right home for it: attributed to the site, used as grounding,
@@ -4247,7 +4247,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             ours = self._our_market()
             # The QUERY gets the market, never our own identity. The hint used to be the
             # first words of _our_market(), which open "We are <us>." - so the search for
-            # "Lindy official website We are Zavorik ..." returned Zavorik's own pages, and
+            # "Lindy official website We are Agentra ..." returned Agentra's own pages, and
             # five of seven well-known rivals came back "no official website found". Our
             # name and description stay in the JUDGING step below, where they disambiguate.
             try:
@@ -7693,7 +7693,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             return
 
         # Gated comment draft — stream it as-is. Phase-2 "fixed" a holding line
-        # into "Absolutely! Zavorik integrates natively with Slack via OAuth".
+        # into "Absolutely! Agentra integrates natively with Slack via OAuth".
         cr_card = _community_reply_card_from_actions(
             actions, plain=getattr(self, "_reply_output_only", False))
         if cr_card and not has_clarification and not plan_turn:

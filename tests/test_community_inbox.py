@@ -4,7 +4,7 @@ from app.agents.marketing.community_inbox import (
 )
 
 
-SOURCES = "Zavorik staffs departments with AI employees. LinkedIn and Instagram are channels."
+SOURCES = "Agentra staffs departments with AI employees. LinkedIn and Instagram are channels."
 
 
 def test_safe_waiting_lands_in_safe_not_posted():

@@ -21,7 +21,7 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 _MAX_TRANSCRIPT = 40_000
-_UA = "ZavorikResearchBot/1.0 (research assistant; +https://zavorik.com/bot)"
+_UA = "AgentraResearchBot/1.0 (research assistant; +https://agentra.live/bot)"
 
 
 # ── YouTube ──────────────────────────────────────────────────────────────────

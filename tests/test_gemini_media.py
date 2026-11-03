@@ -172,7 +172,7 @@ def test_a_logo_lost_with_the_disk_is_read_again_once(tmp_path, monkeypatch):
     monkeypatch.setattr(ags, "_STORAGE_ROOT", tmp_path)
     j = CreativeDesigner.__new__(CreativeDesigner)
     j.company_id = "co"
-    j._company_website = lambda: "https://zavorik.com"
+    j._company_website = lambda: "https://agentra.live"
     fetched = []
 
     class _Assets:
@@ -185,7 +185,7 @@ def test_a_logo_lost_with_the_disk_is_read_again_once(tmp_path, monkeypatch):
 
     j._assets = _Assets()
     assert j._brand_logo_path() == str(tmp_path / "co" / "brand" / "logo.png")
-    assert j._brand_logo_path() and fetched == ["https://zavorik.com"]
+    assert j._brand_logo_path() and fetched == ["https://agentra.live"]
 
 
 def test_logo_refetch_is_tried_once_per_run(tmp_path, monkeypatch):
@@ -193,7 +193,7 @@ def test_logo_refetch_is_tried_once_per_run(tmp_path, monkeypatch):
     monkeypatch.setattr(ags, "_STORAGE_ROOT", tmp_path)
     j = CreativeDesigner.__new__(CreativeDesigner)
     j.company_id = "co"
-    j._company_website = lambda: "https://zavorik.com"
+    j._company_website = lambda: "https://agentra.live"
     calls = []
     j._assets = type("A", (), {"fetch_brand_from_site": lambda self, c, u: calls.append(u) or {}})()
     assert j._brand_logo_path() is None and j._brand_logo_path() is None

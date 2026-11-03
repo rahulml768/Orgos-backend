@@ -100,7 +100,7 @@ def test_a_target_date_that_will_not_parse_is_dropped_not_stored():
 
 def test_the_snapshot_shows_what_is_left_not_what_is_finished():
     out = _prompt(initiatives=[{
-        "id": "i1", "name": "Launch Zavorik", "days_left": 7,
+        "id": "i1", "name": "Launch Agentra", "days_left": 7,
         "done_count": 1, "step_count": 3,
         "steps": [{"id": "s1", "title": "Research", "status": "done"},
                   {"id": "s2", "title": "Investor deck", "status": "pending"},

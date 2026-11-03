@@ -18,7 +18,7 @@ from app.services.hiring.interview_invite_service import InterviewInviteService
 BASE = datetime(2026, 9, 1, 4, 30, tzinfo=timezone.utc)     # 10:00 IST
 
 
-def _svc(monkeypatch, *, email="cand@x.com", frontend="https://app.zavorik.com",
+def _svc(monkeypatch, *, email="cand@x.com", frontend="https://app.agentra.live",
          mail_ok=True):
     import app.core.config as config
     import app.core.email as mailer
@@ -40,7 +40,7 @@ def _svc(monkeypatch, *, email="cand@x.com", frontend="https://app.zavorik.com",
     import app.repositories.company_repository as co_mod
     import app.repositories.requisition_repository as req_mod
     monkeypatch.setattr(co_mod.CompanyRepository, "get_by_id",
-                        lambda self, i: {"name": "Zavorik"})
+                        lambda self, i: {"name": "Agentra"})
     monkeypatch.setattr(req_mod.RequisitionRepository, "get_by_id",
                         lambda self, i: {"title": "Backend Engineer"})
 
@@ -59,7 +59,7 @@ def test_the_candidate_is_sent_the_link(monkeypatch):
 
     assert svc._email_invite("co1", cand, row) is True
     assert sent[0]["to"] == "cand@x.com"
-    assert sent[0]["booking_url"] == "https://app.zavorik.com/interview/tok123"
+    assert sent[0]["booking_url"] == "https://app.agentra.live/interview/tok123"
 
 
 def test_the_times_are_in_the_email_not_only_behind_the_link(monkeypatch):
@@ -93,7 +93,7 @@ def test_the_role_and_company_are_named(monkeypatch):
     svc._email_invite("co1", cand, row)
 
     assert sent[0]["role"] == "Backend Engineer"
-    assert sent[0]["company"] == "Zavorik"
+    assert sent[0]["company"] == "Agentra"
     assert sent[0]["name"] == "Priya"
 
 

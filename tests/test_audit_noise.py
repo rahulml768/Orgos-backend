@@ -71,13 +71,13 @@ def test_robots_dollar_anchor_is_respected():
 
 
 def test_a_word_the_page_uses_constantly_is_not_a_spelling_mistake():
-    """"Zavorik" was flagged as a possible spelling error with "Avoid, Favor, Favorite"
+    """"Agentra" was flagged as a possible spelling error with "Avoid, Favor, Favorite"
     offered as fixes. A founder who opens a list of 364 issues and finds their company name
     at the top stops trusting the number."""
     from app.services.content.content_quality import ContentQuality
 
-    text = "Zavorik builds AI teams. Zavorik is fast. We love Zavorik and Zavorik ships."
-    brand = {"offset": text.index("Zavorik"), "length": len("Zavorik"),
+    text = "Agentra builds AI teams. Agentra is fast. We love Agentra and Agentra ships."
+    brand = {"offset": text.index("Agentra"), "length": len("Agentra"),
              "rule": {"issueType": "misspelling", "id": "MORFOLOGIK_RULE_EN_US"}}
     assert ContentQuality._is_own_vocabulary(brand, text)
 

@@ -1317,7 +1317,7 @@ class SeoSpecialist(ContentBaseAgent):
             max_tokens=2800,
             # The site is known from the arguments even when the sentence names only a
             # brand, and our own positioning has no place in a brief for someone else's
-            # page - it came back pitching "AI Workforce Platforms: The Zavorik Advantage"
+            # page - it came back pitching "AI Workforce Platforms: The Agentra Advantage"
             # inside an outline for the client's homepage.
             include_company_context=not self._is_foreign_site(site),
         )
@@ -1477,7 +1477,7 @@ class SeoSpecialist(ContentBaseAgent):
         try:
             target = url if url.lower().startswith("http") else "https://" + url
             r = get_client().get(target, timeout=15,
-                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                  follow_redirects=True)
             if r.status_code != 200:
                 return ""
@@ -2205,7 +2205,7 @@ class SeoSpecialist(ContentBaseAgent):
         Several tools read `args.get("domain") or self._known_domain()` directly, skipping
         _resolve_url's middle step. When the model forgot to pass the domain, those fell
         straight through to our own website - so "content optimization for
-        nucleoanalytics.com" came back containing a content-refresh scan of zavorik.com's
+        nucleoanalytics.com" came back containing a content-refresh scan of agentra.live's
         pages. Mixing another site's data into a report about someone else's site is the
         same failure that put an unrelated competitor's numbers in an audit before.
         """
@@ -2431,7 +2431,7 @@ class SeoSpecialist(ContentBaseAgent):
         internal = external = 0
         page = {}
         try:
-            r = get_client().get(target, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+            r = get_client().get(target, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                  follow_redirects=True)
             if r.status_code == 200:
                 page = svc._page(target)
@@ -2611,7 +2611,7 @@ class SeoSpecialist(ContentBaseAgent):
 
         try:
             r = get_client().get(target, timeout=15,
-                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                  follow_redirects=True)
         except Exception as e:
             return self._err("diagnose_content", f"Could not reach {url}: {str(e)[:100]}")
@@ -2631,7 +2631,7 @@ class SeoSpecialist(ContentBaseAgent):
                 continue
             seen.add(host)
             try:
-                cr = get_client().get(u, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+                cr = get_client().get(u, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                       follow_redirects=True)
                 if cr.status_code != 200:
                     continue
@@ -3534,7 +3534,7 @@ class SeoSpecialist(ContentBaseAgent):
                 continue
             seen.add(host)
             try:
-                r = get_client().get(u, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+                r = get_client().get(u, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                      follow_redirects=True)
                 if r.status_code == 200:
                     ranked.append({"url": u, "word_count": len(_text(_NONTEXT.sub(" ", r.text)).split()),
@@ -3760,7 +3760,7 @@ class SeoSpecialist(ContentBaseAgent):
 
     def _ecommerce_seo_audit(self, args: dict):
         """Store-specific faults, from the fetched page. Built because Reese serves every
-        company, not only this one: Zavorik AI sells no products, but an e-commerce customer's
+        company, not only this one: Agentra sells no products, but an e-commerce customer's
         Reese needs exactly this - and each check reads a real signal off the HTML rather
         than reciting what stores usually get wrong."""
         url = (args.get("url") or "").strip()
@@ -3773,7 +3773,7 @@ class SeoSpecialist(ContentBaseAgent):
         try:
             target = url if url.lower().startswith("http") else "https://" + url
             r = get_client().get(target, timeout=15,
-                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                  follow_redirects=True)
         except Exception as e:
             return self._err("ecommerce_seo_audit", f"Could not reach {url}: {str(e)[:100]}")
@@ -3845,7 +3845,7 @@ class SeoSpecialist(ContentBaseAgent):
         try:
             target = url if url.lower().startswith("http") else "https://" + url
             r = get_client().get(target, timeout=15,
-                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                  follow_redirects=True)
         except Exception as e:
             return self._err("eeat_audit", f"Could not reach {url}: {str(e)[:100]}")
@@ -3898,7 +3898,7 @@ class SeoSpecialist(ContentBaseAgent):
         try:
             target = url if url.lower().startswith("http") else "https://" + url
             r = get_client().get(target, timeout=15,
-                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                  follow_redirects=True)
         except Exception as e:
             return self._err("ai_search_audit", f"Could not reach {url}: {str(e)[:100]}")
@@ -4069,7 +4069,7 @@ class SeoSpecialist(ContentBaseAgent):
         from app.core.http_client import get_client
         try:
             r = get_client().get(base, timeout=15,
-                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                  follow_redirects=True)
             if r.status_code != 200:
                 return []
@@ -4243,7 +4243,7 @@ class SeoSpecialist(ContentBaseAgent):
             try:
                 target = u if u.lower().startswith("http") else "https://" + u
                 r = get_client().get(target, timeout=15,
-                                     headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
+                                     headers={"User-Agent": "Mozilla/5.0 (compatible; Agentra-SEO/1.0)"},
                                      follow_redirects=True)
                 if r.status_code != 200:
                     return ""

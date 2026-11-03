@@ -1561,7 +1561,7 @@ class IntentRouter:
                "answers for the same live Google Ads account.\n"
                if getattr(self, "_connected", None) else "")
             + "  • \"propose_workflow\" - ONE team (Marketing) does multi-step work NOW:\n"
-            "    'run a campaign on meta', 'create linkedin post with image', 'launch ads for Zavorik AI',\n"
+            "    'run a campaign on meta', 'create linkedin post with image', 'launch ads for Agentra',\n"
             "    'do whatever you think to grow marketing', 'go ahead', 'make it happen',\n"
             "    or user confirmed after Alex gave advice. The AI planner will pick the right playbook.\n"
             "    Do NOT ask for budget/forms if user said 'you decide' / 'whatever you want'.\n"

@@ -170,7 +170,7 @@ def _proof_available_line(sources: str) -> str:
 
     The rubric's best question - could a stranger have written this from an armchair? -
     stays right for a company with no customers. The FIX it proposes does not. Measured on
-    Zavorik's own homepage copy, pre-launch, five rounds running: "Add a concrete result
+    Agentra's own homepage copy, pre-launch, five rounds running: "Add a concrete result
     from a real client, e.g. 'Reduced busy-work by 45% for a retail client in the first
     month'". There is no retail client. That leaves the writer two moves - invent one, or
     stay at 4.5 forever - and it took the first, producing "cut recruitment time by []

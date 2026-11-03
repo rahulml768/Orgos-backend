@@ -171,9 +171,9 @@ def _rem(monkeypatch, attendees, *, meta=None, company=None):
     import app.services.social.digest_delivery as dd
 
     monkeypatch.setattr(co_mod.CompanyRepository, "get_by_id",
-                        lambda self, i: company or {"name": "Zavorik",
-                                                    "website": "https://zavorik.com"})
-    monkeypatch.setattr(dd, "owner_email", lambda oid: "rahul@zavorik.com")
+                        lambda self, i: company or {"name": "Agentra",
+                                                    "website": "https://agentra.live"})
+    monkeypatch.setattr(dd, "owner_email", lambda oid: "rahul@agentra.live")
     svc = MeetingReminderService.__new__(MeetingReminderService)
     svc._memory = None
     row = {"id": "m1", "title": "Coffee", "content_type": "event",
@@ -194,7 +194,7 @@ def test_a_group_gets_nobody(monkeypatch):
 
 def test_colleagues_get_nobody(monkeypatch):
     """They share the calendar. This would be noise."""
-    svc, row = _rem(monkeypatch, ["dev@zavorik.com"])
+    svc, row = _rem(monkeypatch, ["dev@agentra.live"])
     assert svc._only_guest("co1", None, row) is None
 
 

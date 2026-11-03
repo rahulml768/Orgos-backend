@@ -2,13 +2,13 @@
 from app.agents.marketing.reply_claims import gate_community_reply, unsourced_tools
 
 
-SOURCES = "Zavorik staffs departments with AI employees. LinkedIn and Instagram are channels."
+SOURCES = "Agentra staffs departments with AI employees. LinkedIn and Instagram are channels."
 
 
 def test_slack_yes_is_rewritten_when_slack_is_not_on_file():
     reply, check, why = gate_community_reply(
         "do you support Slack?",
-        "Yes! Zavorik integrates directly with Slack — just let us know.",
+        "Yes! Agentra integrates directly with Slack — just let us know.",
         SOURCES,
     )
     assert check is True
@@ -31,7 +31,7 @@ def test_slack_yes_is_kept_when_sources_name_slack():
 def test_pricing_comment_cannot_pivot_to_slack():
     reply, check, why = gate_community_reply(
         "kisi ne pricing ke baare mein comment kiya",
-        "Absolutely! Zavorik directly Slack ke saath integrate hota hai.",
+        "Absolutely! Agentra directly Slack ke saath integrate hota hai.",
         SOURCES,
     )
     assert check is True

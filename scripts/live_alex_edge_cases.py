@@ -533,7 +533,7 @@ def run(name, company):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", required=True, help="'all' or a comma-separated list")
-    parser.add_argument("--company", default="Zavorik AI")
+    parser.add_argument("--company", default="Agentra")
     args = parser.parse_args()
     from app.repositories.company_repository import CompanyRepository
     matches = [c for c in CompanyRepository().get_all() if c.get("name") == args.company]

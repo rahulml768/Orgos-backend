@@ -51,20 +51,20 @@ def test_a_name_matches_its_own_domain_either_way_round():
 
 
 def test_our_own_site_is_never_kept_as_a_competitor():
-    """Live: zavorik.com was crawled as a rival and the founder got Zavorik vs Zavorik.com."""
+    """Live: agentra.live was crawled as a rival and the founder got Agentra vs Agentra.live."""
     agent = _agent()
-    agent._brand_site_url = lambda: "https://zavorik.com"
-    agent._company_name = lambda: "Zavorik AI"
+    agent._brand_site_url = lambda: "https://agentra.live"
+    agent._company_name = lambda: "Agentra"
     kept = agent._verified_competitors(
-        _matrix("Zavorik.com", "Mindra"), ["zavorik.com", "Mindra"], {})
+        _matrix("Agentra.live", "Mindra"), ["agentra.live", "Mindra"], {})
     assert _names(kept) == ["Mindra"]
 
 
 def test_own_domain_is_stripped_before_it_is_crawled():
     agent = _agent()
-    agent._brand_site_url = lambda: "https://www.zavorik.com"
-    agent._company_name = lambda: "Zavorik AI"
-    assert agent._strip_own_company(["zavorik.com", "Mindra", "Zavorik AI"]) == ["Mindra"]
+    agent._brand_site_url = lambda: "https://www.agentra.live"
+    agent._company_name = lambda: "Agentra"
+    assert agent._strip_own_company(["agentra.live", "Mindra", "Agentra"]) == ["Mindra"]
 
 
 def test_empty_and_malformed_matrices_are_safe():

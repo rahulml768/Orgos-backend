@@ -2184,7 +2184,7 @@ class CreativeDesigner(ContentBaseAgent):
         # NO BAKED-IN TEXT, EVER. `_product_grounded_prompt` allows the company name to
         # appear when nothing else is specified - sensible for a still, wrong for a clip.
         # Measured on the first real render: a video made for Agentra ended on a frame
-        # reading "Zavorik AI", because this workspace's company lock said the company name
+        # reading "Agentra", because this workspace's company lock said the company name
         # was the safe text to use. Text burned into a video cannot be corrected without
         # regenerating it, and captions belong in the post or an editor.
         prompt = (self._product_grounded_prompt(concept)
@@ -2222,8 +2222,8 @@ class CreativeDesigner(ContentBaseAgent):
     ) -> str:
         """Image models invent plausible-but-wrong product slogans without grounding.
 
-        Measured live: Zavorik (AI Department-as-a-Service) Instagram graphic came back
-        as 'Simplify Your Payments with Zavorik' - classic fintech stock hallucination
+        Measured live: Agentra (AI Department-as-a-Service) Instagram graphic came back
+        as 'Simplify Your Payments with Agentra' - classic fintech stock hallucination
         because the prompt was only a vague concept with no company identity. Also saw
         other brand names appear when the model treated 'startup SaaS' as a free slot.
         """

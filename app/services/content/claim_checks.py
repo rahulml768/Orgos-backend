@@ -40,7 +40,7 @@ def _source_numbers(sources: str) -> set[str]:
 #: price. Measured: with the rule in place, security and guarantee claims disappeared from
 #: a real post and this one survived verbatim.
 #:
-#: It matters because a buyer reads it as the pricing model. Zavorik's own answer today is
+#: It matters because a buyer reads it as the pricing model. Agentra's own answer today is
 #: "free while in early access, plans not decided" - a page we deliberately rewrote rather
 #: than leave a $79 on. Copy that says "predictable subscription" undoes that in one line.
 #: An actual amount of money. Sources that name one are describing real pricing, whatever
@@ -242,7 +242,7 @@ def invented_in_rewrite(before: str, after: str, sources: str) -> list[str]:
     The refine loop asks a critic what is missing and then asks a writer to add it. That
     is sound only while the missing thing EXISTS. Measured on a live run for a pre-launch
     company with no customers, the critic's fix was "Add a concrete outcome, e.g., a client
-    who cut campaign setup time by 50%" - and the writer obliged: "Zavorik's AI
+    who cut campaign setup time by 50%" - and the writer obliged: "Agentra's AI
     Department-as-a-Service cut recruitment time by [] weeks for a fast-growing startup".
     An invented customer, and a blank where the number should have been. It scored 10/10,
     because the scorer asks whether the copy is specific, not whether it is true.

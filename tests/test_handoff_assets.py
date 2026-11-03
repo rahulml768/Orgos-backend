@@ -38,7 +38,7 @@ def test_handoff_collects_from_all_delegations_not_only_direct_prior():
         },
         {
             "to": "content_writer",
-            "output": "Draft caption about Zavorik",
+            "output": "Draft caption about Agentra",
             "actions": [],
             "assets": [],
         },
@@ -73,7 +73,7 @@ def test_handoff_ignores_fake_ids():
 
 
 def test_platform_post_adds_quinn_when_missing():
-    task = "Create an Instagram post about what Zavorik does, including an image"
+    task = "Create an Instagram post about what Agentra does, including an image"
     plan = [
         {"role": "content_writer", "task": "draft copy", "depends_on": None},
         {"role": "creative_designer", "task": "make image", "depends_on": None},

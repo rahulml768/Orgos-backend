@@ -98,7 +98,7 @@ def test_an_edit_that_would_touch_markup_or_a_line_break_is_not_applied():
 # 4 · Names and figures are compared by code.
 
 @pytest.mark.parametrize("before,after", [
-    ("Book a call with Zavorik today.", "Book a call with Zavoric today."),
+    ("Book a call with Agentra today.", "Book a call with Zavoric today."),
     ("Most sites lose 30% of visits.", "Most sites lose 35% of visits."),
     ("Write to hello@acme.io for a quote.", "Write to hi@acme.io for a quote."),
     ("See https://acme.io/pricing first.", "See the pricing page first."),

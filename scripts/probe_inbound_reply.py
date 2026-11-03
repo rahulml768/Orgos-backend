@@ -62,7 +62,7 @@ CASES = {
         subject="Pricing for a team of 12",
         asks_for="what it costs for a team of 12",
         deadline="",
-        body="Hi,\n\nWe're a 12-person agency and we're looking at Zavorik for our "
+        body="Hi,\n\nWe're a 12-person agency and we're looking at Agentra for our "
              "marketing team. What does it cost at that size, and is there a minimum "
              "term?\n\nThanks,\nPriya",
     ),

@@ -76,8 +76,8 @@ _FAILED_TEXT = (
 )
 
 _PENDING_TEXT = (
-    "Welcome in. I'm reading your company now - your site, your competitors and the goals "
-    "you just gave me - and writing your first growth plan: where you stand, the next four "
+    "Welcome in. I'm reading your company now - your site and what is public about your "
+    "market - and writing your first growth plan: where you stand, the next four "
     "weeks, and who on your team does each part.\n\n"
     "It'll appear right here in a couple of minutes. You don't need to do anything."
 )
