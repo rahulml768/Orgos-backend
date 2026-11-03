@@ -68,3 +68,23 @@ def site_preview(request: Request, body: dict = Body(...)):
     if "error" in result:
         return error(result["error"], code="UNREADABLE", status_code=422)
     return success(data=result)
+
+
+@router.post("/prospects")
+def site_preview_prospects(request: Request, body: dict = Body(...)):
+    """{"website", "focus"} -> companies that look like the business's buyers, for a preview
+    already open. Counts against the same limits: it is a search and two model calls."""
+    host = sp.site_host(str(body.get("website") or ""))
+    focus = sp.clean_focus(body.get("focus"))
+    if not host or not sp.cached(host, focus):
+        return error("Open the preview for this site first.", code="BAD_REQUEST", status_code=400)
+    hit = sp.cached_prospects(host, focus)
+    if hit:
+        return success(data=hit)
+    limited = _over_limit(_client_ip(request))
+    if limited:
+        return error(limited, code="RATE_LIMITED", status_code=429)
+    result = sp.prospects(host, focus)
+    if "error" in result:
+        return error(result["error"], code="BAD_REQUEST", status_code=400)
+    return success(data=result)

@@ -435,3 +435,118 @@ def preview(website: str, focus: str = "") -> dict:
     if result["plan"]:
         _cache[_key(host, focus)] = (time.time(), result)
     return result
+
+
+# ── Prospects: real companies that look like the visitor's buyers ────────────────────────
+
+#: Never a prospect: places that list or talk about companies rather than being one.
+_NOT_PROSPECTS = [
+    "linkedin.com", "facebook.com", "instagram.com", "twitter.com", "x.com", "youtube.com",
+    "tiktok.com", "pinterest.com", "reddit.com", "quora.com", "medium.com", "wikipedia.org",
+    "amazon.com", "yelp.com", "tripadvisor.com", "trustpilot.com", "g2.com", "capterra.com",
+    "clutch.co", "goodfirms.co", "designrush.com", "themanifest.com", "crunchbase.com",
+    "glassdoor.com", "indeed.com", "upwork.com", "fiverr.com", "forbes.com", "bloomberg.com",
+    "techcrunch.com", "producthunt.com", "github.com", "google.com", "apple.com",
+    # Job boards and investors: they mention companies, they are not them.
+    "builtin.com", "builtinsf.com", "builtinnyc.com", "startup.jobs", "wellfound.com",
+    "angel.co", "ashbyhq.com", "greenhouse.io", "lever.co", "workable.com", "remotive.com",
+    "remoteleaf.com", "weworkremotely.com", "ycombinator.com", "indexventures.com",
+    "sequoiacap.com", "a16z.com", "shopee.com", "shopify.com", "etsy.com", "ebay.com",
+    "amazon.jobs", "metacareers.com",
+]
+#: A careers or help subdomain is a page about the company, not the company's front door.
+_NOT_FRONT_DOOR = re.compile(r"^(careers|jobs|apply|help|support|docs|blog|investors)\.")
+
+
+def _own_site(name: str, site: str) -> bool:
+    """The website is the company's own: a word of its name is in the domain. 'Anthropic'
+    found through builtinsf.com is not Anthropic's site, so it is not listed with it."""
+    if _NOT_FRONT_DOOR.match(site):
+        return False
+    label = site.split(".")[-2] if site.count(".") >= 1 else site
+    words = [w for w in re.findall(r"[a-z0-9]+", name.lower()) if len(w) >= 3]
+    squashed = re.sub(r"[^a-z0-9]", "", name.lower())
+    return any(w in label for w in words) or (len(squashed) >= 4 and squashed in label.replace("-", ""))
+_prospect_cache: dict[str, tuple[float, dict]] = {}
+
+
+def cached_prospects(host: str, focus: str = "") -> dict | None:
+    hit = _prospect_cache.get(_key(host, clean_focus(focus)))
+    return hit[1] if hit and time.time() - hit[0] < _CACHE_SECONDS else None
+
+
+def _root(url: str) -> str:
+    return (urlparse(url if "://" in url else "https://" + url).hostname or "").lower().removeprefix("www.")
+
+
+def prospects(website: str, focus: str = "") -> dict:
+    """Up to five companies, found by search, that look like this business's buyers - company
+    level only (no people, no emails), each with the search result it came from. Built on the
+    preview already made for this site and goal, so it says what that plan's sales team would
+    go after. {"prospects": [...], "query": ...} or {"error"}."""
+    from app.core.tavily_client import web_search
+    from app.services.departments.marketing_setup import ask_json
+    host = site_host(website)
+    focus = clean_focus(focus)
+    plan = cached(host, focus) if host else None
+    if not plan:
+        return {"error": "Open the preview for this site first."}
+    key = _key(host, focus)
+    hit = _prospect_cache.get(key)
+    if hit and time.time() - hit[0] < _CACHE_SECONDS:
+        return hit[1]
+
+    sales = {a["slug"]: a["task"] for a in plan.get("also") or []}
+    casey = next((p["task"] for p in plan.get("plan") or [] if p["slug"] == "sales-casey"), "")
+    brief = (f"Company: {plan.get('name')} ({host})\nSells: {plan.get('sells')}\n"
+             f"For: {plan.get('audience') or 'not stated'}\nGoal: {plan.get('goal') or ''}\n"
+             f"Sales director: {sales.get('sales-dana', '')}\nOutreach: {casey}")
+    q = ask_json(
+        "Write ONE web search query that finds the websites of companies who would BUY from "
+        "this business: name the TYPE of organisation that buys it, the way such companies "
+        "describe themselves (e.g. 'independent design agency', 'boutique hotel group'). Not "
+        "hiring or job posts. Never a query that finds businesses selling the same thing; "
+        "those are competitors. If it sells only to individual shoppers, look for organisations "
+        "that buy for many people (corporate gifting, teams, offices). Plain words, 6 to 12 of "
+        "them, the way a person types into Google - no site:, quotes or OR - so the results "
+        "are the companies' own websites, not job boards or social networks. "
+        'Return JSON: {"query": "..."}\n\n' + brief, tokens=200) or {}
+    # Operators the model adds anyway would pin the search to job boards and lists.
+    raw = re.sub(r"\bsite:\S+|\bOR\b|[\"()]", " ", str(q.get("query") or ""))
+    query = " ".join(raw.split())[:160]
+    if not query:
+        return {"prospects": [], "query": ""}
+    results = web_search(query, max_results=10, depth="basic",
+                         exclude_domains=_NOT_PROSPECTS + [host]) or []
+    hosts = {_root(r.get("url", "")): r for r in results if r.get("url")}
+    listing = "\n".join(f"- {r.get('title', '')} | {r.get('url', '')} | {str(r.get('content', ''))[:300]}"
+                        for r in results)
+    picked = ask_json(
+        "From these search results, pick up to 5 COMPANIES that could buy from the business "
+        "below. A company qualifies only if the result is its own site or clearly about it. "
+        "Leave out: competitors selling the same thing, directories, lists of companies, news "
+        "articles, blogs and the business itself. Use only what the result says. "
+        'Return JSON: {"prospects": [{"name": "...", "url": "the result url it came from", '
+        '"relation": "buyer | competitor | supplier | listing - what it is to the business", '
+        '"why": "why it fits, under 16 words, from the result"}]}\n\n'
+        f"{brief}\n\nResults:\n{listing}", tokens=700) or {}
+    out, seen = [], set()
+    for p in picked.get("prospects") or []:
+        # The model's own label is a second net for competitors it listed anyway.
+        if not isinstance(p, dict) or str(p.get("relation") or "").strip().lower() != "buyer":
+            continue
+        site = _root(str(p.get("url") or ""))
+        result = hosts.get(site)
+        name = " ".join(str(p.get("name") or "").split())[:60]
+        why = " ".join(str(p.get("why") or "").split())[:140]
+        # It must be one of the results, not the business, not a listing site, not twice.
+        if not (result and name and why) or site in seen or site == host or \
+                any(site == d or site.endswith("." + d) for d in _NOT_PROSPECTS) or \
+                not _own_site(name, site):
+            continue
+        seen.add(site)
+        out.append({"name": name, "website": site, "why": why, "source": result.get("url")})
+    # Two leads read as a search that did not work; fewer than three are not shown at all.
+    data = {"prospects": out[:5] if len(out) >= 3 else [], "query": query}
+    _prospect_cache[key] = (time.time(), data)
+    return data
