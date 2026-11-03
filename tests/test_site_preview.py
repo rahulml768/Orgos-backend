@@ -121,3 +121,22 @@ def test_a_missing_llms_txt_is_shown_as_optional_and_never_handed_to_reese_as_a_
     llms = {c["id"]: c for c in sp.preview("acme.com")["checks"]}["llms_txt"]
     assert llms["optional"] and not llms["ok"] and "Optional" in llms["note"]
     assert "Problems found on the site: none" in prompts[0]
+
+
+def test_with_a_post_drafted_quinns_line_says_it_waits_for_approval_instead_of_asking_again(monkeypatch):
+    _fake_web(monkeypatch, _page())
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: {
+        "plan": {"quinn": "Create a LinkedIn post about invoicing", "reese": "x"},
+        "first_post": {"channel": "LinkedIn", "text": "We send invoices for plumbing businesses. " + "word " * 30}})
+    quinn = next(p for p in sp.preview("acme.com")["plan"] if p["slug"] == "quinn")
+    assert quinn["ready"] and "waiting for your approval" in quinn["task"]
+
+
+def test_the_rest_of_the_team_comes_back_in_roster_order_without_empty_or_runaway_lines(monkeypatch):
+    _fake_web(monkeypatch, _page())
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: {
+        "plan": {"reese": "x"},
+        "also": {"noa": "Track invoice reminders sent", "taylor": "Own the plumbing niche this month",
+                 "jordan": "", "elliot": "word " * 60, "nobody": "ignored"}})
+    also = sp.preview("acme.com")["also"]
+    assert [a["slug"] for a in also] == ["taylor", "noa"]

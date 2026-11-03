@@ -27,6 +27,17 @@ PLAN_PEOPLE = [
     ("sales-casey", "Casey", "Outreach Specialist"),
 ]
 
+#: The rest of the team, shown cycling under the plan so the four are not mistaken for all of
+#: it. Same call, a line each, held to the same rules as the plan.
+ALSO_PEOPLE = [
+    ("taylor", "Taylor", "Marketing Director"),
+    ("jordan", "Jordan", "Creative Designer"),
+    ("elliot", "Elliot", "Email Marketing Manager"),
+    ("noa", "Noa", "Marketing Analyst"),
+    ("sales-dana", "Dana", "Sales Director"),
+    ("sales-sam", "Sam", "Sales Analyst"),
+]
+
 # The engines a visitor has heard of, so a block reads as a consequence and not a bot name.
 _ENGINE_OF = {"GPTBot": "ChatGPT", "OAI-SearchBot": "ChatGPT", "ClaudeBot": "Claude",
               "PerplexityBot": "Perplexity", "Google-Extended": "Gemini"}
@@ -114,6 +125,7 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
     from app.services.departments.marketing_setup import ask_json
     text = "\n".join(page.get("text_blocks") or [])[:3500]
     people = "\n".join(f'- "{slug}": {name}, {role}' for slug, name, role in PLAN_PEOPLE)
+    also = "\n".join(f'- "{slug}": {name}, {role}' for slug, name, role in ALSO_PEOPLE)
     prompt = (
         "You are reading a company's homepage for a short preview. Use ONLY what the page says. "
         "Never invent customers, numbers, results, prices or awards. If the page does not say "
@@ -127,6 +139,7 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         ' "sells": "one plain sentence, under 20 words: what they sell and what it does",\n'
         ' "audience": "who it is for, under 10 words, empty if the page does not say",\n'
         ' "plan": {"<slug>": "what this person starts on this week"},\n'
+        ' "also": {"<slug>": "what this person picks up, under 14 words"},\n'
         ' "first_post": {"channel": "LinkedIn or Instagram, whichever quinn picked", '
         '"text": "the post itself"}}\n\n'
         "first_post is a real post the company could publish today, written as the company "
@@ -146,10 +159,14 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         "Instagram for consumer products).\n"
         "- sales-casey: who to reach and why this product suits them. Never promise a discount, "
         "trial, listing or anything else the page does not offer. For a shop selling to the "
-        "public, reach partners who could stock or feature it, not individual shoppers."
+        "public, reach partners who could stock or feature it, not individual shoppers.\n\n"
+        f"\"also\" has exactly these people, one line each, same rules:\n{also}\n"
+        "- taylor: the one focus for the month. - jordan: the visual to make first. "
+        "- elliot: the first email and who gets it. - noa: what to start measuring. "
+        "- sales-dana: which buyers sales goes after first. - sales-sam: the list to build."
     )
     try:
-        data = ask_json(prompt, tokens=1500) or {}
+        data = ask_json(prompt, tokens=1900) or {}
     except Exception as e:
         log.warning(f"site preview: model call failed for {host}: {e}")
         data = {}
@@ -158,13 +175,32 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
             for slug, name, role in PLAN_PEOPLE]
     page_text = " ".join([page.get("title") or "", page.get("description") or "",
                           *(page.get("headings") or []), text])
+    post = _grounded_post(data.get("first_post"), page_text)
+    if post:
+        # The post is already on the card above the plan - Quinn's line says where it stands
+        # rather than asking for the same post again.
+        for p in plan:
+            if p["slug"] == "quinn":
+                p["task"] = f"First {post['channel']} post drafted - waiting for your approval."
+                p["ready"] = True
     return {
         "name": str(data.get("name") or "").strip()[:80],
         "sells": str(data.get("sells") or "").strip()[:220],
         "audience": str(data.get("audience") or "").strip()[:120],
         "plan": [p for p in plan if p["task"]],
-        "first_post": _grounded_post(data.get("first_post"), page_text),
+        "also": _also(data.get("also")),
+        "first_post": post,
     }
+
+
+def _also(raw) -> list[dict]:
+    lines = raw if isinstance(raw, dict) else {}
+    out = []
+    for slug, name, role in ALSO_PEOPLE:
+        task = " ".join(str(lines.get(slug) or "").split())
+        if task and len(task) <= 140:
+            out.append({"slug": slug, "name": name, "role": role, "task": task})
+    return out
 
 
 def _grounded_post(post, page_text: str) -> dict | None:
