@@ -47,7 +47,7 @@ def _public_http(url: str) -> bool:
         return False
 
 
-def _get_public(url: str, limit: int, *, timeout=15):
+def _get_public(url: str, limit: int, *, timeout=15, headers: dict | None = None):
     """Bound downloads and validate each redirect before contacting its destination."""
     import httpx
     current = url
@@ -55,7 +55,7 @@ def _get_public(url: str, limit: int, *, timeout=15):
         if not _public_http(current):
             raise ValueError("not a public http(s) URL")
         with get_client().stream("GET", current, timeout=timeout, follow_redirects=False,
-                                 headers={"User-Agent": "Mozilla/5.0"}) as r:
+                                 headers=headers or {"User-Agent": "Mozilla/5.0"}) as r:
             if r.status_code in (301, 302, 303, 307, 308):
                 if not r.headers.get("location"):
                     raise ValueError("redirect has no destination")
@@ -76,9 +76,9 @@ def is_public_http(url: str) -> bool:
     return _public_http(url)
 
 
-def get_public(url: str, limit: int, *, timeout=15):
+def get_public(url: str, limit: int, *, timeout=15, headers: dict | None = None):
     """Public name for the bounded, redirect-checked GET."""
-    return _get_public(url, limit, timeout=timeout)
+    return _get_public(url, limit, timeout=timeout, headers=headers)
 
 
 def load_image(url: str):
@@ -166,7 +166,7 @@ class _Page(HTMLParser):
 _MAX_PAGE_BYTES = 8_000_000
 
 
-def read_site(url: str, *, max_blocks: int = 30) -> dict:
+def read_site(url: str, *, max_blocks: int = 30, headers: dict | None = None) -> dict:
     """The page's title, description, headings, same-site links and picture candidates.
     `max_blocks` paragraphs are kept: a site's menus alone can fill the default 30, so a
     reader that needs the article itself asks for more."""
@@ -178,7 +178,7 @@ def read_site(url: str, *, max_blocks: int = 30) -> dict:
     try:
         # Site builders ship big pages: a small Wix business site measured over 1.5 MB of
         # HTML, and at that cap it read as "download is too large" - no facts at all.
-        r = _get_public(u, _MAX_PAGE_BYTES)
+        r = _get_public(u, _MAX_PAGE_BYTES, headers=headers)
     except Exception as e:
         return {"success": False, "error": f"could not load {u} ({str(e)[:80]})"}
     if r.status_code >= 400:

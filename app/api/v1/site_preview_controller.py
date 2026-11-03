@@ -1,0 +1,67 @@
+"""The homepage's "add your website" preview - the one thing a visitor sees before signing up."""
+
+import threading
+import time
+
+from fastapi import APIRouter, Body, Request
+
+from app.core.response import success, error
+from app.services.company import site_preview_service as sp
+
+router = APIRouter(prefix="/site-preview", tags=["site-preview"])
+
+# Anyone on the internet can call this and each fresh site costs a page read and a model
+# call, so two ceilings: per visitor, and for everyone together. The global one is what
+# bounds the bill - a spoofed address gets past the first, never the second. A site
+# already read today comes from the cache and counts against neither.
+_PER_IP_PER_HOUR = 6
+_ALL_PER_HOUR = 300
+_by_ip: dict[str, list[float]] = {}
+_all: list[float] = []
+_lock = threading.Lock()
+
+
+def _client_ip(request: Request) -> str:
+    # Railway's edge appends the real client address last; anything before it is whatever
+    # the client chose to send.
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[-1].strip()
+    return (request.client.host if request.client else "") or "unknown"
+
+
+def _over_limit(ip: str) -> str | None:
+    now = time.time()
+    with _lock:
+        global _all
+        _all = [t for t in _all if now - t < 3600]
+        hits = [t for t in _by_ip.get(ip, []) if now - t < 3600]
+        if len(hits) >= _PER_IP_PER_HOUR:
+            return "You have tried a few sites already. Sign up to keep going, or try again in an hour."
+        if len(_all) >= _ALL_PER_HOUR:
+            return "A lot of people are trying this right now. Sign up and Alex will read your site there."
+        hits.append(now)
+        _by_ip[ip] = hits[-20:]
+        _all.append(now)
+    return None
+
+
+@router.post("")
+def site_preview(request: Request, body: dict = Body(...)):
+    """{"website": "acme.com"} -> what we read, a few checks, and the team's first week."""
+    if body.get("company") or body.get("_hp"):            # honeypot - people never fill it
+        return error("Could not read that site.", code="BAD_REQUEST", status_code=400)
+    host = sp.site_host(str(body.get("website") or ""))
+    if not host:
+        return error("That does not look like a website address - try yourcompany.com",
+                     code="BAD_REQUEST", status_code=400)
+    hit = sp.cached(host)
+    if hit:
+        return success(data=hit)
+    limited = _over_limit(_client_ip(request))
+    if limited:
+        return error(limited, code="RATE_LIMITED", status_code=429)
+    result = sp.preview(host)
+    if "error" in result:
+        return error(result["error"], code="UNREADABLE", status_code=422)
+    return success(data=result)

@@ -1,0 +1,92 @@
+"""The homepage's website preview: what it reads, what it checks, and what it refuses."""
+
+import httpx
+
+from app.api.v1 import site_preview_controller as ctl
+from app.services.company import site_preview_service as sp
+
+
+def _page(**kw):
+    return {"success": True, "url": "https://acme.com/", "title": "Acme - invoicing for plumbers",
+            "description": "Acme sends invoices for plumbing businesses and chases the late ones for you, "
+                           "so you get paid without the phone calls.",
+            "headings": ["Get paid faster"], "text_blocks": ["word " * 200], **kw}
+
+
+def _fake_web(monkeypatch, page, robots="", llms=""):
+    reads = []
+
+    def read_site(url, max_blocks=30, headers=None):
+        reads.append((url, headers))
+        return page
+
+    def get_public(url, limit, timeout=15, headers=None):
+        body = robots if url.endswith("/robots.txt") else llms
+        return httpx.Response(200 if body else 404, text=body)
+
+    monkeypatch.setattr(sp.site_reader, "read_site", read_site)
+    monkeypatch.setattr(sp.site_reader, "get_public", get_public)
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: {
+        "name": "Acme", "sells": "Invoicing for plumbers", "audience": "plumbing businesses",
+        "plan": {"reese": "Add an llms.txt", "blake": '"How plumbers get paid faster"',
+                 "quinn": "Post a payment-day tip on LinkedIn", "sales-casey": "Reach plumbing firms"}})
+    sp._cache.clear()
+    return reads
+
+
+def test_a_site_reads_into_checks_and_a_plan_from_four_named_people(monkeypatch):
+    _fake_web(monkeypatch, _page(), robots="User-agent: GPTBot\nDisallow: /\n\nUser-agent: OAI-SearchBot\nDisallow: /")
+    r = sp.preview("https://www.Acme.com/pricing")
+    assert r["domain"] == "acme.com" and r["name"] == "Acme"
+    checks = {c["id"]: c for c in r["checks"]}
+    assert checks["title"]["ok"] and checks["description"]["ok"] and checks["no_js"]["ok"]
+    # One engine, named once, even though two of its crawlers are blocked.
+    assert not checks["ai_crawlers"]["ok"] and checks["ai_crawlers"]["note"].count("ChatGPT") == 1
+    assert not checks["llms_txt"]["ok"]
+    assert [p["slug"] for p in r["plan"]] == ["reese", "blake", "quinn", "sales-casey"]
+
+
+def test_long_descriptions_and_script_only_pages_are_flagged(monkeypatch):
+    _fake_web(monkeypatch, _page(description="x" * 219, text_blocks=[], headings=[]))
+    checks = {c["id"]: c for c in sp.preview("acme.com")["checks"]}
+    assert not checks["description"]["ok"] and "219" in checks["description"]["note"]
+    assert not checks["no_js"]["ok"]
+
+
+def test_a_refusing_site_is_asked_once_more_by_a_named_bot_and_never_as_a_browser(monkeypatch):
+    reads = _fake_web(monkeypatch, {"success": False, "error": "https://acme.com returned 403"})
+    r = sp.preview("acme.com")
+    assert "could not read acme.com" in r["error"]
+    agents = [(h or {}).get("User-Agent", "") for _, h in reads]
+    assert agents[0] == "" and "AgentraResearchBot" in agents[1]
+    assert not any("Chrome" in a for a in agents)
+
+
+def test_addresses_that_are_not_websites_never_reach_the_network(monkeypatch):
+    reads = _fake_web(monkeypatch, _page())
+    for bad in ("", "localhost", "not a site", "http://localhost:8000"):
+        assert "error" in sp.preview(bad)
+    assert reads == []
+
+
+def test_a_site_read_today_is_served_from_the_cache_but_a_failed_plan_is_not_kept(monkeypatch):
+    reads = _fake_web(monkeypatch, _page())
+    sp.preview("acme.com")
+    sp.preview("acme.com")
+    assert len(reads) == 1
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: {})
+    sp._cache.clear()
+    sp.preview("acme.com")
+    assert "acme.com" not in sp._cache
+
+
+def test_each_visitor_and_everyone_together_have_a_ceiling(monkeypatch):
+    monkeypatch.setattr(ctl, "_by_ip", {})
+    monkeypatch.setattr(ctl, "_all", [])
+    assert all(ctl._over_limit("1.1.1.1") is None for _ in range(ctl._PER_IP_PER_HOUR))
+    assert "Sign up" in ctl._over_limit("1.1.1.1")
+    already = ctl._PER_IP_PER_HOUR
+    monkeypatch.setattr(ctl, "_PER_IP_PER_HOUR", 10_000)
+    for i in range(ctl._ALL_PER_HOUR - already):
+        assert ctl._over_limit(f"10.0.{i // 250}.{i % 250}") is None
+    assert "A lot of people" in ctl._over_limit("2.2.2.2")

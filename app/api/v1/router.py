@@ -32,6 +32,7 @@ from app.api.v1.proactive_controller import router as proactive_router
 from app.api.v1.alex_controller import router as alex_router
 from app.api.v1.playbook_controller import router as playbook_router
 from app.api.v1.lead_controller import router as lead_router
+from app.api.v1.site_preview_controller import router as site_preview_router
 from app.api.v1.sales_webhook_controller import router as sales_webhook_router
 from app.api.v1.google_lead_form_controller import router as google_lead_form_router
 from app.api.v1.blog_controller import router as blog_router, lp_router as landing_page_router
@@ -76,6 +77,7 @@ api_router.include_router(workspace_router)
 api_router.include_router(hiring_router)
 api_router.include_router(marketplace_router)
 api_router.include_router(lead_router)
+api_router.include_router(site_preview_router)
 api_router.include_router(sales_webhook_router)
 api_router.include_router(google_lead_form_router)
 api_router.include_router(blog_router)
