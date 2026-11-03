@@ -214,6 +214,8 @@ def read_site(url: str, *, max_blocks: int = 30, headers: dict | None = None) ->
         "url": final,
         "title": page.title,
         "description": page.meta.get("description") or page.meta.get("og:description") or "",
+        "site_name": page.meta.get("og:site_name") or "",
+        "theme_color": page.meta.get("theme-color") or "",
         "headings": page.headings[:20],
         "text_blocks": page.text_blocks,
         "links": links[:60],

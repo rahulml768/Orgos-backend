@@ -9,6 +9,7 @@ site_reader's public-only, redirect-checked GET.
 
 from __future__ import annotations
 
+import re
 import time
 from urllib.parse import urlparse
 
@@ -94,9 +95,10 @@ def _checks(page: dict, base: str) -> list[dict]:
 
     status, llms = _small_text(base + "/llms.txt")
     has_llms = status == 200 and "<html" not in llms[:500].lower() and len(llms.strip()) > 20
-    out.append({"id": "llms_txt", "label": "llms.txt", "ok": has_llms,
-                "note": "There is a summary for AI engines." if has_llms
-                        else "No llms.txt, so AI engines get no summary of what you do."})
+    # A newer, optional file that only some AI tools read - worth knowing about, never a fault.
+    out.append({"id": "llms_txt", "label": "llms.txt", "ok": has_llms, "optional": True,
+                "note": "There is a summary for AI tools." if has_llms
+                        else "Optional. A short summary file some AI tools read; nice to have, not required."})
 
     # read_site parses the HTML as served, without running scripts - which is what most AI
     # crawlers see too.
@@ -124,7 +126,15 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         '{"name": "the company name as the page writes it",\n'
         ' "sells": "one plain sentence, under 20 words: what they sell and what it does",\n'
         ' "audience": "who it is for, under 10 words, empty if the page does not say",\n'
-        ' "plan": {"<slug>": "what this person starts on this week"}}\n\n'
+        ' "plan": {"<slug>": "what this person starts on this week"},\n'
+        ' "first_post": {"channel": "LinkedIn or Instagram, whichever quinn picked", '
+        '"text": "the post itself"}}\n\n'
+        "first_post is a real post the company could publish today, written as the company "
+        "('we'), 45 to 90 words, short paragraphs. Build it ONLY from what the page says - no "
+        "numbers, customers, results, prices, offers or dates that are not on the page. A hook "
+        "in the first line, one concrete detail from the page, a plain closing line. At most two "
+        "hashtags, no emojis, no exclamation marks, no 'game-changer', 'revolutionize' or "
+        "'unlock'.\n\n"
         f"The plan has exactly these people:\n{people}\n"
         "Each task is one sentence under 18 words, specific to THIS business (name its product, "
         "its buyers or its topic), starting with a verb. No hype words, no exclamation marks.\n"
@@ -139,19 +149,56 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         "public, reach partners who could stock or feature it, not individual shoppers."
     )
     try:
-        data = ask_json(prompt, tokens=900) or {}
+        data = ask_json(prompt, tokens=1500) or {}
     except Exception as e:
         log.warning(f"site preview: model call failed for {host}: {e}")
         data = {}
     plan_text = data.get("plan") if isinstance(data.get("plan"), dict) else {}
     plan = [{"slug": slug, "name": name, "role": role, "task": str(plan_text.get(slug) or "").strip()}
             for slug, name, role in PLAN_PEOPLE]
+    page_text = " ".join([page.get("title") or "", page.get("description") or "",
+                          *(page.get("headings") or []), text])
     return {
         "name": str(data.get("name") or "").strip()[:80],
         "sells": str(data.get("sells") or "").strip()[:220],
         "audience": str(data.get("audience") or "").strip()[:120],
         "plan": [p for p in plan if p["task"]],
+        "first_post": _grounded_post(data.get("first_post"), page_text),
     }
+
+
+def _grounded_post(post, page_text: str) -> dict | None:
+    """The post goes out under the visitor's name if they copy it, so a figure we made up
+    would be ours to answer for: any number in it that is not on their page drops the post."""
+    if not isinstance(post, dict):
+        return None
+    body = str(post.get("text") or "").strip()
+    words = len(body.split())
+    if not 25 <= words <= 140:
+        return None
+    on_page = set(re.findall(r"\d+(?:[.,]\d+)?", page_text))
+    if any(n not in on_page for n in re.findall(r"\d+(?:[.,]\d+)?", body)):
+        return None
+    channel = "Instagram" if "insta" in str(post.get("channel") or "").lower() else "LinkedIn"
+    return {"channel": channel, "text": body}
+
+
+def _brand(page: dict, base: str) -> dict:
+    """Their logo and colour, so the card reads as theirs. Only https pictures (the page is
+    https), and no colour so pale it would vanish on the card."""
+    icons = [i["url"] for i in page.get("image_candidates") or []
+             if i.get("source") == "site icon" and str(i.get("url", "")).startswith("https://")]
+    # Apple touch icons are the big square ones; a plain favicon is often 16px.
+    icons.sort(key=lambda u: ("apple" not in u.lower(), ".ico" in u.lower()))
+    color = (page.get("theme_color") or "").strip().lower()
+    if re.fullmatch(r"#[0-9a-f]{6}", color):
+        r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+        if 0.2126 * r + 0.7152 * g + 0.0722 * b > 225:
+            color = ""
+    else:
+        color = ""
+    return {"logo": icons[0] if icons else base + "/favicon.ico", "color": color,
+            "site_name": (page.get("site_name") or "").strip()[:80]}
 
 
 def _read(host: str) -> dict:
@@ -173,7 +220,8 @@ def _read(host: str) -> dict:
 
 
 def preview(website: str) -> dict:
-    """{"domain", "name", "sells", "audience", "checks", "plan"} or {"error"}."""
+    """{"domain", "name", "sells", "audience", "logo", "color", "checks", "plan", "first_post"}
+    or {"error"}."""
     host = site_host(website)
     if not host:
         return {"error": "That does not look like a website address - try yourcompany.com"}
@@ -189,9 +237,11 @@ def preview(website: str) -> dict:
     final = urlparse(page.get("url") or "https://" + host)
     base = f"{final.scheme}://{final.netloc}"
     checks = _checks(page, base)
-    failing = [c["note"] for c in checks if not c["ok"]]
+    failing = [c["note"] for c in checks if not c["ok"] and not c.get("optional")]
     business = _read_business(page, host, failing)
-    result = {"domain": host, **business, "name": business["name"] or host, "checks": checks}
+    brand = _brand(page, base)
+    result = {"domain": host, **business, "name": business["name"] or brand["site_name"] or host,
+              "logo": brand["logo"], "color": brand["color"], "checks": checks}
     # A failed model call leaves an empty plan - not worth keeping for a day.
     if result["plan"]:
         _cache[host] = (time.time(), result)

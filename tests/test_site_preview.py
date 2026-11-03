@@ -90,3 +90,34 @@ def test_each_visitor_and_everyone_together_have_a_ceiling(monkeypatch):
     for i in range(ctl._ALL_PER_HOUR - already):
         assert ctl._over_limit(f"10.0.{i // 250}.{i % 250}") is None
     assert "A lot of people" in ctl._over_limit("2.2.2.2")
+
+
+def test_the_first_post_never_carries_a_number_their_page_does_not(monkeypatch):
+    page_text = "Acme sends invoices for 2,000 plumbing firms"
+    ok = {"channel": "LinkedIn", "text": "We send invoices for 2,000 plumbing firms. " + "word " * 30}
+    made_up = {"channel": "LinkedIn", "text": "We cut late payments by 40% for plumbers. " + "word " * 30}
+    assert sp._grounded_post(ok, page_text)["text"].startswith("We send")
+    assert sp._grounded_post(made_up, page_text) is None
+    assert sp._grounded_post({"text": "too short"}, page_text) is None
+
+
+def test_the_card_takes_their_logo_and_colour_but_not_a_colour_that_would_vanish():
+    page = {"image_candidates": [
+        {"url": "https://acme.com/favicon.ico", "source": "site icon"},
+        {"url": "https://acme.com/apple-touch-icon.png", "source": "site icon"},
+        {"url": "http://acme.com/insecure.png", "source": "site icon"}],
+        "theme_color": "#1D4ED8", "site_name": "Acme"}
+    b = sp._brand(page, "https://acme.com")
+    assert b["logo"] == "https://acme.com/apple-touch-icon.png" and b["color"] == "#1d4ed8"
+    assert sp._brand({"theme_color": "#ffffff"}, "https://acme.com") == {
+        "logo": "https://acme.com/favicon.ico", "color": "", "site_name": ""}
+
+
+def test_a_missing_llms_txt_is_shown_as_optional_and_never_handed_to_reese_as_a_problem(monkeypatch):
+    prompts = []
+    _fake_web(monkeypatch, _page())
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json",
+                        lambda prompt, tokens=0: prompts.append(prompt) or {"plan": {"reese": "x"}})
+    llms = {c["id"]: c for c in sp.preview("acme.com")["checks"]}["llms_txt"]
+    assert llms["optional"] and not llms["ok"] and "Optional" in llms["note"]
+    assert "Problems found on the site: none" in prompts[0]
