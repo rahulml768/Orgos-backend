@@ -14,7 +14,8 @@ router = APIRouter(prefix="/site-preview", tags=["site-preview"])
 # call, so two ceilings: per visitor, and for everyone together. The global one is what
 # bounds the bill - a spoofed address gets past the first, never the second. A site
 # already read today comes from the cache and counts against neither.
-_PER_IP_PER_HOUR = 6
+# Room for a few sites and a few goals on each - every goal change is its own model call.
+_PER_IP_PER_HOUR = 12
 _ALL_PER_HOUR = 300
 _by_ip: dict[str, list[float]] = {}
 _all: list[float] = []
@@ -22,8 +23,9 @@ _lock = threading.Lock()
 
 
 def _client_ip(request: Request) -> str:
-    # Railway's edge appends the real client address last; anything before it is whatever
-    # the client chose to send.
+    # nginx on the EC2 box appends the address it saw last ($proxy_add_x_forwarded_for);
+    # anything before it is whatever the client chose to send. uvicorn itself only ever sees
+    # nginx (127.0.0.1).
     fwd = request.headers.get("x-forwarded-for", "")
     if fwd:
         return fwd.split(",")[-1].strip()
@@ -55,13 +57,14 @@ def site_preview(request: Request, body: dict = Body(...)):
     if not host:
         return error("That does not look like a website address - try yourcompany.com",
                      code="BAD_REQUEST", status_code=400)
-    hit = sp.cached(host)
+    focus = sp.clean_focus(body.get("focus"))
+    hit = sp.cached(host, focus)
     if hit:
         return success(data=hit)
     limited = _over_limit(_client_ip(request))
     if limited:
         return error(limited, code="RATE_LIMITED", status_code=429)
-    result = sp.preview(host)
+    result = sp.preview(host, focus)
     if "error" in result:
         return error(result["error"], code="UNREADABLE", status_code=422)
     return success(data=result)

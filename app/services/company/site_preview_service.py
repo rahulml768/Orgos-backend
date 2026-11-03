@@ -56,9 +56,17 @@ def site_host(website: str) -> str:
     return host if "." in host else ""
 
 
-def cached(host: str) -> dict | None:
-    hit = _cache.get(host)
+def _key(host: str, focus: str = "") -> str:
+    return f"{host}|{focus.lower()}" if focus else host
+
+
+def cached(host: str, focus: str = "") -> dict | None:
+    hit = _cache.get(_key(host, focus))
     return hit[1] if hit and time.time() - hit[0] < _CACHE_SECONDS else None
+
+
+#: The site as read - so choosing a different goal re-plans without fetching it again.
+_pages: dict[str, tuple[float, dict]] = {}
 
 
 def _small_text(url: str) -> tuple[int, str]:
@@ -121,7 +129,7 @@ def _checks(page: dict, base: str) -> list[dict]:
     return out
 
 
-def _read_business(page: dict, host: str, failing: list[str]) -> dict:
+def _read_business(page: dict, host: str, failing: list[str], focus: str = "") -> dict:
     from app.services.departments.marketing_setup import ask_json
     text = "\n".join(page.get("text_blocks") or [])[:3500]
     people = "\n".join(f'- "{slug}": {name}, {role}' for slug, name, role in PLAN_PEOPLE)
@@ -134,7 +142,10 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         f"Description: {page.get('description') or ''}\n"
         f"Headings: {' | '.join(page.get('headings') or [])[:800]}\nPage text:\n{text}\n\n"
         f"Problems found on the site: {'; '.join(failing) or 'none'}\n\n"
-        "Return JSON:\n"
+        + (f"The founder chose the goal for the team: {focus!r}. Set \"goal\" to it, tidied into "
+           "under 8 words, and make every line below serve it - a founder comparing goals should "
+           "see the plan change, not the same tasks under a new heading.\n\n" if focus else "")
+        + "Return JSON:\n"
         '{"name": "the company name as the page writes it",\n'
         ' "sells": "one plain sentence, under 20 words: what they sell and what it does",\n'
         ' "audience": "who it is for, under 10 words, empty if the page does not say",\n'
@@ -142,6 +153,8 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         ' "also": {"<slug>": "what this person picks up, under 14 words"},\n'
         ' "goal": "what the whole team works toward, under 8 words, no numbers, '
         'e.g. Grow <company>\'s online sales",\n'
+        ' "why": {"marketing": "how this week\'s marketing work moves the goal, under 16 words", '
+        '"sales": "how this week\'s sales work moves the goal, under 16 words"},\n'
         ' "first_post": {"channel": "LinkedIn or Instagram, whichever quinn picked", '
         '"text": "the post itself"},\n'
         ' "facts": [{"claim": "a price, offer, shipping, delivery, returns, discount or guarantee '
@@ -167,11 +180,16 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         "Instagram for consumer products).\n"
         "- sales-casey: who to reach and why this product suits them. Never promise a discount, "
         "trial, listing or anything else the page does not offer. For a shop selling to the "
-        "public, reach partners who could stock or feature it, not individual shoppers.\n\n"
+        "public, reach buyers whose orders land on its own website - corporate or team orders, "
+        "creators whose audience buys online - not stores, unless the goal is stockists.\n\n"
         f"\"also\" has exactly these people, one line each, same rules:\n{also}\n"
         "- taylor: the one focus for the month. - jordan: the visual to make first. "
         "- elliot: the first email and who gets it. - noa: what to start measuring. "
-        "- sales-dana: which buyers sales goes after first. - sales-sam: the list to build."
+        "- sales-dana: which buyers sales goes after first. - sales-sam: the list to build.\n\n"
+        "Every task, in plan and also, must move the goal, and \"why\" says how for each "
+        "department. If a department's usual work does not serve the goal (stores and wholesale "
+        "do not grow online sales), choose the part that does - buyers who order online, at "
+        "volume - instead of drifting to another channel."
     )
     try:
         data = ask_json(prompt, tokens=1900) or {}
@@ -198,10 +216,26 @@ def _read_business(page: dict, host: str, failing: list[str]) -> dict:
         "audience": str(data.get("audience") or "").strip()[:120],
         "plan": [p for p in plan if p["task"]],
         "also": _also(data.get("also")),
-        "goal": re.sub(r"\d", "", str(data.get("goal") or "")).strip(" .")[:80],
+        # No figure in the goal the model made up - only ones the founder typed themselves.
+        "goal": " ".join(re.sub(r"\d+", lambda m: m.group(0) if m.group(0) in focus else "",
+                                str(data.get("goal") or "")).split()).strip(" .")[:80],
+        "why": _why(data.get("why")),
         "first_post": post,
         "images": _creative_images(page),
     }
+
+
+def _why(raw) -> dict:
+    """One line per department on how its work moves the goal; missing ones are left out."""
+    lines = raw if isinstance(raw, dict) else {}
+    return {k: " ".join(str(lines.get(k) or "").split())[:140] for k in ("marketing", "sales")
+            if str(lines.get(k) or "").strip()}
+
+
+def clean_focus(raw) -> str:
+    """A goal the visitor picked or typed: one line, plain text, short."""
+    text = " ".join(re.sub(r"[^\w\s'&,.-]", " ", str(raw or "")).split())
+    return text[:80]
 
 
 def _also(raw) -> list[dict]:
@@ -335,30 +369,37 @@ def _read(host: str) -> dict:
     return page
 
 
-def preview(website: str) -> dict:
-    """{"domain", "name", "sells", "audience", "logo", "color", "checks", "plan", "first_post"}
-    or {"error"}."""
+def preview(website: str, focus: str = "") -> dict:
+    """{"domain", "name", "sells", "audience", "goal", "why", "logo", "color", "checks", "plan",
+    "also", "first_post", "images", "focus"} or {"error"}. A focus re-plans the same read of
+    the site around the goal the visitor chose."""
     host = site_host(website)
     if not host:
         return {"error": "That does not look like a website address - try yourcompany.com"}
-    hit = cached(host)
+    focus = clean_focus(focus)
+    hit = cached(host, focus)
     if hit:
         return hit
-    page = _read(host)
-    if not page.get("success"):
-        # Refused, too big, down or misspelled all leave the visitor with the same two moves.
-        log.info(f"site preview: could not read {host}: {page.get('error')}")
-        return {"error": f"We could not read {host} from here. Check the address, or sign up "
-                         "and Alex will ask you about the business instead."}
-    final = urlparse(page.get("url") or "https://" + host)
-    base = f"{final.scheme}://{final.netloc}"
-    checks = _checks(page, base)
+    read = _pages.get(host)
+    if read and time.time() - read[0] < _CACHE_SECONDS:
+        site = read[1]
+    else:
+        page = _read(host)
+        if not page.get("success"):
+            # Refused, too big, down or misspelled all leave the visitor with the same two moves.
+            log.info(f"site preview: could not read {host}: {page.get('error')}")
+            return {"error": f"We could not read {host} from here. Check the address, or sign up "
+                             "and Alex will ask you about the business instead."}
+        final = urlparse(page.get("url") or "https://" + host)
+        base = f"{final.scheme}://{final.netloc}"
+        site = {"page": page, "checks": _checks(page, base), "brand": _brand(page, base)}
+        _pages[host] = (time.time(), site)
+    page, checks, brand = site["page"], site["checks"], site["brand"]
     failing = [c["note"] for c in checks if not c["ok"] and not c.get("optional")]
-    business = _read_business(page, host, failing)
-    brand = _brand(page, base)
+    business = _read_business(page, host, failing, focus)
     result = {"domain": host, **business, "name": business["name"] or brand["site_name"] or host,
-              "logo": brand["logo"], "color": brand["color"], "checks": checks}
+              "logo": brand["logo"], "color": brand["color"], "checks": checks, "focus": focus}
     # A failed model call leaves an empty plan - not worth keeping for a day.
     if result["plan"]:
-        _cache[host] = (time.time(), result)
+        _cache[_key(host, focus)] = (time.time(), result)
     return result

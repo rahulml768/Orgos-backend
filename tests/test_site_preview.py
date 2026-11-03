@@ -31,6 +31,7 @@ def _fake_web(monkeypatch, page, robots="", llms=""):
         "plan": {"reese": "Add an llms.txt", "blake": '"How plumbers get paid faster"',
                  "quinn": "Post a payment-day tip on LinkedIn", "sales-casey": "Reach plumbing firms"}})
     sp._cache.clear()
+    sp._pages.clear()
     return reads
 
 
@@ -76,6 +77,7 @@ def test_a_site_read_today_is_served_from_the_cache_but_a_failed_plan_is_not_kep
     assert len(reads) == 1
     monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: {})
     sp._cache.clear()
+    sp._pages.clear()
     sp.preview("acme.com")
     assert "acme.com" not in sp._cache
 
@@ -191,3 +193,17 @@ def test_thumbnail_sizes_are_asked_for_large():
                                  {"url": "https://img.com/b.jpg?w=2000", "source": "page image"}]}
     assert sp._creative_images(page) == ["https://shop.com/cdn/shop/files/a.png?v=1&width=1080",
                                          "https://img.com/b.jpg?w=2000"]
+
+
+def test_choosing_a_goal_re_plans_from_the_same_read_of_the_site(monkeypatch):
+    reads = _fake_web(monkeypatch, _page())
+    prompts = []
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: (
+        prompts.append(prompt) or {"goal": "Generate qualified leads", "plan": {"reese": "x"},
+                                   "why": {"marketing": "Guides bring buyers in", "sales": ""}}))
+    first = sp.preview("acme.com")
+    leads = sp.preview("acme.com", focus="Generate qualified leads <script>")
+    assert len(reads) == 1                                   # the site was read once
+    assert "Generate qualified leads script" in prompts[1] and leads["focus"] == "Generate qualified leads script"
+    assert leads["why"] == {"marketing": "Guides bring buyers in"}
+    assert sp.cached("acme.com") is first and sp.cached("acme.com", "Generate qualified leads script") is leads
