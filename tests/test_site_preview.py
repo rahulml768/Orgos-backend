@@ -228,3 +228,31 @@ def test_logos_flat_graphics_and_cutouts_are_not_offered_as_post_photos(monkeypa
     monkeypatch.setattr("app.services.analytics.site_reader.load_image", lambda url: pictures.get(url))
     assert [u for u in pictures if sp._usable_photo(u)] == ["photo"]
     assert not sp._usable_photo("missing")
+
+
+def test_a_photo_is_described_by_its_alt_text_or_else_its_file_name():
+    page = {"image_candidates": [{"url": "https://shop.com/a.jpg?w=300", "alt": "Tata Sierra EV front view"}]}
+    assert sp.photo_hint("https://shop.com/a.jpg?w=1080", page) == "Tata Sierra EV front view"
+    url = ("https://cab.com/_next/image?url=https%3A%2F%2Fimg.cab.com%2Fcms%2F"
+           "RE_Himalayan_750_Specifications_Engine_Weight_3_2b42585ded.png&w=1920&q=90")
+    assert sp.photo_hint(url, {}) == "RE Himalayan Specifications Engine Weight"
+    assert sp.photo_hint("https://x.com/9f5ba943.jpg", {}) == "no description"
+
+
+def test_the_photo_the_post_is_about_goes_first_and_none_means_no_fit(monkeypatch):
+    _fake_web(monkeypatch, _page())
+    pics = ["https://acme.com/van.jpg", "https://acme.com/team-photo.jpg", "https://acme.com/office.jpg"]
+    monkeypatch.setattr(sp, "_photos", lambda page: list(pics))
+    prompts = []
+    post = {"channel": "LinkedIn", "text": "We send invoices for plumbing businesses so they get paid. " + "word " * 20}
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: (
+        prompts.append(prompt) or {"plan": {"reese": "x"}, "first_post": {**post, "photo": 2}}))
+    r = sp.preview("acme.com")
+    assert r["images"][0] == "https://acme.com/office.jpg" and r["image_fits"]
+    assert "2: office" in prompts[0] and "1: team" in prompts[0]
+
+    sp._cache.clear()
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: {
+        "plan": {"reese": "x"}, "first_post": {**post, "photo": -1}})
+    r = sp.preview("acme.com")
+    assert r["images"] == pics and r["image_fits"] is False

@@ -129,7 +129,8 @@ def _checks(page: dict, base: str) -> list[dict]:
     return out
 
 
-def _read_business(page: dict, host: str, failing: list[str], focus: str = "") -> dict:
+def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
+                   photos: list[str] | None = None) -> dict:
     from app.services.departments.marketing_setup import ask_json
     text = "\n".join(page.get("text_blocks") or [])[:3500]
     people = "\n".join(f'- "{slug}": {name}, {role}' for slug, name, role in PLAN_PEOPLE)
@@ -145,6 +146,11 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "") -
         + (f"The founder chose the goal for the team: {focus!r}. Set \"goal\" to it, tidied into "
            "under 8 words, and make every line below serve it - a founder comparing goals should "
            "see the plan change, not the same tasks under a new heading.\n\n" if focus else "")
+        + (("Photos on the site, by number, with what each seems to show:\n"
+            + "\n".join(f"{i}: {h}" for i, h in enumerate(photos)) + "\n"
+            "If a photo shows a specific product, prefer writing the post about that product "
+            "and give its number; never give the number of a photo of something the post does "
+            "not mention.\n\n") if photos else "")
         + "Return JSON:\n"
         '{"name": "the company name as the page writes it",\n'
         ' "sells": "one plain sentence, under 20 words: what they sell and what it does",\n'
@@ -156,7 +162,8 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "") -
         ' "why": {"marketing": "how this week\'s marketing work moves the goal, under 16 words", '
         '"sales": "how this week\'s sales work moves the goal, under 16 words"},\n'
         ' "first_post": {"channel": "LinkedIn or Instagram, whichever quinn picked", '
-        '"text": "the post itself"},\n'
+        '"text": "the post itself", "photo": <number of the photo that shows what the post '
+        'is about, or -1 if none does>},\n'
         ' "facts": [{"claim": "a price, offer, shipping, delivery, returns, discount or guarantee '
         'the post states", "quote": "the exact words on the page that say it, copied character '
         'for character"}]}\n\n'
@@ -203,6 +210,7 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "") -
                           *(page.get("headings") or []), text])
     facts = _verified_facts(data.get("facts"), page_text, page.get("url") or f"https://{host}")
     post = _grounded_post(data.get("first_post"), page_text, facts)
+    photo = _photo_choice(data.get("first_post"), len(photos or [])) if post else None
     if post:
         # The post is already on the card above the plan - Quinn's line says where it stands
         # rather than asking for the same post again.
@@ -221,6 +229,7 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "") -
                                 str(data.get("goal") or "")).split()).strip(" .")[:80],
         "why": _why(data.get("why")),
         "first_post": post,
+        "photo": photo,
     }
 
 
@@ -352,6 +361,34 @@ def _usable_photo(url: str) -> bool:
         return False
 
 
+def _photo_choice(post, count: int) -> int | None:
+    """The photo the model says shows what its post is about; None when it names none."""
+    try:
+        i = int((post or {}).get("photo"))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return i if 0 <= i < count else None
+
+
+_NOT_WORDS = re.compile(r"^(?:\d+x\d+|[0-9a-f]{6,}|\d+|v|w|q|px|width|height|desktop|mobile|"
+                        r"img|image|photo|pdp|left|right|hero|homepage|site|copy|final|large|small)$", re.I)
+
+
+def photo_hint(url: str, page: dict) -> str:
+    """What a photo seems to show, for the model to match a post to: its alt text when the
+    site wrote one, else the words of its file name (RE_Himalayan_750_Specifications.png ->
+    "RE Himalayan Specifications") - never the picture itself, which is not sent anywhere."""
+    from urllib.parse import unquote
+    bare = url.split("?")[0]
+    for c in page.get("image_candidates") or []:
+        if str(c.get("url", "")).split("?")[0] == bare and str(c.get("alt") or "").strip():
+            return " ".join(str(c["alt"]).split())[:80]
+    names = re.findall(r"([^/=?&]+)\.(?:jpe?g|png|webp|avif)", unquote(unquote(url)), re.I)
+    words = [w for w in re.split(r"[\s_\-+.,]+", names[-1] if names else "")
+             if w and not _NOT_WORDS.match(w)]
+    return " ".join(words)[:80] or "no description"
+
+
 def _photos(page: dict) -> list[str]:
     """The candidates that are real photos, checked in parallel, in the site's own order."""
     from concurrent.futures import ThreadPoolExecutor
@@ -427,10 +464,16 @@ def preview(website: str, focus: str = "") -> dict:
         _pages[host] = (time.time(), site)
     page, checks, brand = site["page"], site["checks"], site["brand"]
     failing = [c["note"] for c in checks if not c["ok"] and not c.get("optional")]
-    business = _read_business(page, host, failing, focus)
+    images = list(site.get("images") or [])
+    business = _read_business(page, host, failing, focus, [photo_hint(u, page) for u in images])
+    photo = business.pop("photo", None)
+    # The photo that shows what the post is about goes first. With none, image_fits is false
+    # and the page leads with the design card rather than an unrelated product.
+    if photo is not None:
+        images.insert(0, images.pop(photo))
     result = {"domain": host, **business, "name": business["name"] or brand["site_name"] or host,
               "logo": brand["logo"], "color": brand["color"], "checks": checks, "focus": focus,
-              "images": site.get("images") or []}
+              "images": images, "image_fits": photo is not None}
     # A failed model call leaves an empty plan - not worth keeping for a day.
     if result["plan"]:
         _cache[_key(host, focus)] = (time.time(), result)
