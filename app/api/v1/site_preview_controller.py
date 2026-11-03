@@ -7,6 +7,7 @@ from fastapi import APIRouter, Body, Request
 
 from app.core.response import success, error
 from app.services.company import site_preview_service as sp
+from app.services.company import site_prospects
 
 router = APIRouter(prefix="/site-preview", tags=["site-preview"])
 
@@ -78,13 +79,13 @@ def site_preview_prospects(request: Request, body: dict = Body(...)):
     focus = sp.clean_focus(body.get("focus"))
     if not host or not sp.cached(host, focus):
         return error("Open the preview for this site first.", code="BAD_REQUEST", status_code=400)
-    hit = sp.cached_prospects(host, focus)
+    hit = site_prospects.cached_prospects(host, focus)
     if hit:
         return success(data=hit)
     limited = _over_limit(_client_ip(request))
     if limited:
         return error(limited, code="RATE_LIMITED", status_code=429)
-    result = sp.prospects(host, focus)
+    result = site_prospects.prospects(host, focus)
     if "error" in result:
         return error(result["error"], code="BAD_REQUEST", status_code=400)
     return success(data=result)
