@@ -38,6 +38,14 @@ ALSO_PEOPLE = [
     ("sales-sam", "Sam", "Sales Analyst"),
 ]
 
+#: Marketing's leads, between Taylor and the specialists (orgChart: Sienna over Reese, Cora
+#: over Blake, Sasha over Quinn) - each with a line on what they decide and hand down.
+LEAD_PEOPLE = [
+    ("sienna", "Sienna", "SEO Lead"),
+    ("cora", "Cora", "Content Lead"),
+    ("sasha", "Sasha", "Social Lead"),
+]
+
 # The engines a visitor has heard of, so a block reads as a consequence and not a bot name.
 _ENGINE_OF = {"GPTBot": "ChatGPT", "OAI-SearchBot": "ChatGPT", "ClaudeBot": "Claude",
               "PerplexityBot": "Perplexity", "Google-Extended": "Gemini"}
@@ -157,6 +165,7 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         ' "audience": "who it is for, under 10 words, empty if the page does not say",\n'
         ' "plan": {"<slug>": "what this person starts on this week"},\n'
         ' "also": {"<slug>": "what this person picks up, under 14 words"},\n'
+        ' "leads": {"<slug>": "what this lead decides and hands their specialist, under 12 words"},\n'
         ' "goal": "what the whole team works toward, under 8 words, no numbers, '
         'e.g. Grow <company>\'s online sales",\n'
         ' "why": {"marketing": "how this week\'s marketing work moves the goal, under 16 words", '
@@ -193,6 +202,11 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         "- taylor: the one focus for the month. - jordan: the visual to make first. "
         "- elliot: the first email and who gets it. - noa: what to start measuring. "
         "- sales-dana: which buyers sales goes after first. - sales-sam: the list to build.\n\n"
+        "\"leads\" has exactly these people, one line each, same rules - the decision each makes "
+        "that turns Taylor's focus into their specialist's task above:\n"
+        "- sienna (SEO Lead, over reese): which search intent to win first.\n"
+        "- cora (Content Lead, over blake): the content angle and who it is for.\n"
+        "- sasha (Social Lead, over quinn): the channel and the message to lead with.\n\n"
         "Every task, in plan and also, must move the goal, and \"why\" says how for each "
         "department. If a department's usual work does not serve the goal (stores and wholesale "
         "do not grow online sales), choose the part that does - buyers who order online, at "
@@ -224,6 +238,7 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         "audience": str(data.get("audience") or "").strip()[:120],
         "plan": [p for p in plan if p["task"]],
         "also": _also(data.get("also")),
+        "leads": _lines(data.get("leads"), LEAD_PEOPLE),
         # No figure in the goal the model made up - only ones the founder typed themselves.
         "goal": " ".join(re.sub(r"\d+", lambda m: m.group(0) if m.group(0) in focus else "",
                                 str(data.get("goal") or "")).split()).strip(" .")[:80],
@@ -246,14 +261,20 @@ def clean_focus(raw) -> str:
     return text[:80]
 
 
-def _also(raw) -> list[dict]:
+def _lines(raw, people: list[tuple[str, str, str]]) -> list[dict]:
+    """One line per person the model was asked about, in roster order; empty or runaway
+    lines and anyone it was not asked about are left out."""
     lines = raw if isinstance(raw, dict) else {}
     out = []
-    for slug, name, role in ALSO_PEOPLE:
+    for slug, name, role in people:
         task = " ".join(str(lines.get(slug) or "").split())
         if task and len(task) <= 140:
             out.append({"slug": slug, "name": name, "role": role, "task": task})
     return out
+
+
+def _also(raw) -> list[dict]:
+    return _lines(raw, ALSO_PEOPLE)
 
 
 #: Claims a buyer acts on. In a post they must be backed by the page's own words.

@@ -256,3 +256,13 @@ def test_the_photo_the_post_is_about_goes_first_and_none_means_no_fit(monkeypatc
         "plan": {"reese": "x"}, "first_post": {**post, "photo": -1}})
     r = sp.preview("acme.com")
     assert r["images"] == pics and r["image_fits"] is False
+
+
+def test_marketing_leads_come_back_in_org_chart_order(monkeypatch):
+    _fake_web(monkeypatch, _page())
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: {
+        "plan": {"reese": "x"},
+        "leads": {"sasha": "LinkedIn first, lead with paid-faster", "sienna": "Win 'plumbing invoicing'",
+                  "cora": "", "taylor": "not a lead"}})
+    leads = sp.preview("acme.com")["leads"]
+    assert [l["slug"] for l in leads] == ["sienna", "sasha"]
