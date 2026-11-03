@@ -387,13 +387,39 @@ _NOT_A_PICTURE = re.compile(
     r"logo|icon|sprite|badge|payment|flag|avatar|favicon|pixel|tracking|placeholder|\.svg|\.gif", re.I)
 
 
+_LEGAL_WORDS = re.compile(r"\b(?:llc|inc|ltd|limited|corp|co|pvt|plc|gmbh)\b\.?", re.I)
+
+
+def _squeezed(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _is_brand_mark(alt: str, page: dict) -> bool:
+    """A logo that gave no sign of it in its file name: its alt text says "logo", or is just
+    the company's name - the name on its own in the title ("... | Two Girls Garage"), the site
+    name, or the domain. A photo is described by what it shows, so "Premium auto parts" under
+    the title "Premium Auto Parts Supplier Cincinnati" stays."""
+    alt = str(alt or "")
+    if re.search(r"\blogo\b", alt, re.I):
+        return True
+    name = _squeezed(_LEGAL_WORDS.sub(" ", alt))
+    if not name:
+        return False
+    parts = re.split(r"\s[|\-–—:·]\s|[|:]", str(page.get("title") or ""))
+    names = {_squeezed(p) for p in parts} | {_squeezed(str(page.get("site_name") or ""))}
+    host = _squeezed((urlparse(str(page.get("url") or "")).hostname or "").removeprefix("www.").split(".")[0])
+    # The whole domain only: "Bike" on carandbike.com may well be a photo of a bike.
+    return name in names or name == host
+
+
 def _creative_images(page: dict) -> list[str]:
     """Pictures from their own site a post could use - the share image first, then photos.
     Shown for them to choose from; nothing is downloaded or posted."""
     out = []
     for i in page.get("image_candidates") or []:
         url = str(i.get("url") or "")
-        if not url.startswith("https://") or i.get("source") == "site icon" or _NOT_A_PICTURE.search(url):
+        if not url.startswith("https://") or i.get("source") == "site icon" or _NOT_A_PICTURE.search(url) \
+                or _is_brand_mark(i.get("alt"), page):
             continue
         # Shops serve thumbnails (Shopify's width=300); ask the same CDN for a size a post can use.
         url = re.sub(r"([?&](?:width|w)=)(\d+)(?=&|$)",

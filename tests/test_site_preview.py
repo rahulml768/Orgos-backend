@@ -318,3 +318,23 @@ def test_a_page_built_in_the_browser_borrows_its_own_indexed_words_and_only_its_
 
     full = {"text_blocks": ["word " * 150]}
     assert sp._with_indexed_text(full, "acme.com") is full and len(searched) == 1
+
+
+def test_a_logo_named_only_by_its_alt_text_is_not_offered_as_a_photo():
+    page = {"title": "Premium Auto Parts Supplier Cincinnati, OH | Two Girls Garage",
+            "url": "https://2girlsgarage.com/", "image_candidates": [
+                {"url": "https://2girlsgarage.com/_next/image?url=%2F2ggnano_nobg.png&w=3840", "source": "page image", "alt": "Two Girls Garage LLC"},
+                {"url": "https://2girlsgarage.com/mark.png", "source": "page image", "alt": "Company logo"},
+                {"url": "https://2girlsgarage.com/hero.jpg", "source": "page image", "alt": "Premium auto parts"},
+                {"url": "https://2girlsgarage.com/brakes.jpg", "source": "page image", "alt": "Brake pads on a workbench"},
+                {"url": "https://2girlsgarage.com/shop.jpg", "source": "page image"}]}
+    assert sp._creative_images(page) == ["https://2girlsgarage.com/hero.jpg", "https://2girlsgarage.com/brakes.jpg",
+                                         "https://2girlsgarage.com/shop.jpg"]
+
+
+def test_a_word_that_is_only_part_of_the_domain_does_not_make_a_photo_a_logo():
+    page = {"title": "New Cars and Bikes in India", "url": "https://www.carandbike.com/"}
+    assert not sp._is_brand_mark("Bike", page)
+    assert sp._is_brand_mark("carandbike", page)
+    assert sp._is_brand_mark("Car and Bike", page)
+    assert not sp._is_brand_mark("", page)
