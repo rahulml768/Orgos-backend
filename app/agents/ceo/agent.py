@@ -220,11 +220,13 @@ def script_reminder(user_message: str) -> dict | None:
                 "Hinglish - warm, direct, short. Do NOT answer in English corporate "
                 "('Your report is ready', 'Moving forward', 'Let me know if you'd like "
                 "any tweaks'). Do NOT switch them into देवनागरी. Mirror their register."}
+    # Says what to DO in the language they used, and names no other language: a reminder that
+    # lists Hindi and Devanagari "as things not to do" is itself the nearest thing in the context
+    # to Hindi, and an ordinary English message came back answered in Devanagari.
     return {"role": "system", "content":
-            "The founder wrote to you in Latin script. Reply in Latin script. If their "
-            "words are Hindi, that is Hinglish - its own register, not a request for "
-            "Devanagari - so answer in Roman-script Hinglish. Never move them into a "
-            "script they did not use themselves."}
+            "Reply in the same language and the same script the founder wrote in - if that "
+            "is English, the whole reply is English. Do not switch them into another "
+            "language or script."}
 #: Cache for _report_openers.
 _OPENERS_CACHE: tuple = ()
 

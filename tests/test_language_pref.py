@@ -126,3 +126,11 @@ def test_product_grounded_prompt_uses_profile_lock():
     assert "Brand lock" in prompt or "advertise ONLY" in prompt
     assert "PRODUCT FIDELITY" in prompt
     assert "Agentra" in prompt
+
+
+def test_english_message_gets_a_reminder_that_names_no_other_language():
+    msg = script_reminder("Start on the first-week plan for nucleoanalytics.com and put the post in my approvals")
+    assert msg is not None
+    text = msg["content"].lower()
+    assert "english" in text
+    assert "hindi" not in text and "devanagari" not in text and "hinglish" not in text
