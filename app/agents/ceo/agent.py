@@ -997,6 +997,70 @@ def _stream_chunks(text: str, max_len: int = 12) -> list[str]:
     return parts
 
 
+def _to_english(text: str) -> str:
+    """The same reply, in English. On any failure the original comes back unchanged."""
+    try:
+        resp = _llm_call_resilient(
+            messages=[
+                {"role": "system", "content":
+                    "Translate the message into natural English. Keep every name, number, URL, "
+                    "hashtag and all Markdown formatting exactly as it is. Output only the "
+                    "translation, nothing else."},
+                {"role": "user", "content": text},
+            ],
+            temperature=0,
+            max_tokens=3000,
+        )
+        out = (resp.choices[0].message.content or "").strip()
+        return out if out and not _NON_LATIN_RE.search(out) else text
+    except Exception:
+        return text
+
+
+class _EnglishGate:
+    """Keeps an English-speaking founder's reply in English.
+
+    The reply is streamed as the model writes it, so a reply that turns out to be Devanagari
+    has already been shown by the time anyone could check it - and no instruction to the model
+    made that reliable: it still happened on a plain English message several times in ten.
+    So the first ~80 characters are held back. If they are English the held text is released and
+    the rest streams as before; if they contain Devanagari the whole reply is collected,
+    translated once, and sent as English.
+
+    Only for a founder who wrote English: someone who wrote Hindi or Hinglish gets the register
+    they used, and a gate that is off costs nothing.
+    """
+    HOLD = 80
+
+    def __init__(self, on: bool):
+        self.mode = "hold" if on else "open"
+        self.buf = ""
+
+    def feed(self, delta: str) -> list[str]:
+        if self.mode == "open":
+            return [delta]
+        self.buf += delta
+        if _NON_LATIN_RE.search(self.buf):
+            self.mode = "bad"
+            return []
+        if self.mode == "hold" and len(self.buf) >= self.HOLD:
+            self.mode, out, self.buf = "open", [self.buf], ""
+            return out
+        return []
+
+    async def end(self) -> tuple[list[str], str | None]:
+        """What is still held, and the English text if the reply had to be translated."""
+        if self.mode == "open" or not self.buf:
+            return [], None
+        held, self.buf = self.buf, ""
+        if self.mode == "hold":
+            self.mode = "open"
+            return [held], None
+        english = await asyncio.to_thread(_to_english, held)
+        self.mode = "open"
+        return _stream_chunks(english), english
+
+
 def _strip_leading_machine_json(text: str) -> str:
     """Drop tool-call arguments and tool results a model wrote out as prose.
 
@@ -8024,6 +8088,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             asked_for = {}
             _finish = None
             _chunks = 0
+            from app.agents.language_pref import is_english as _is_english
+            gate = _EnglishGate(_is_english(user_message))
             async for chunk in stream:
                 if not chunk.choices:
                     continue
@@ -8047,7 +8113,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     phase2_reply += delta_content
                     full_reply += delta_content
                     if word_limit is None:
-                        yield {"type": "token", "content": delta_content}
+                        for _t in gate.feed(delta_content):
+                            yield {"type": "token", "content": _t}
                     await asyncio.sleep(0)
 
             log.info(f"chat stream [{provider}]: chunks={_chunks} finish={_finish!r} "
@@ -8137,8 +8204,19 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         phase2_reply += delta_content
                         full_reply += delta_content
                         if word_limit is None:
-                            yield {"type": "token", "content": delta_content}
+                            for _t in gate.feed(delta_content):
+                                yield {"type": "token", "content": _t}
                         await asyncio.sleep(0)
+
+            if word_limit is None:
+                held, english = await gate.end()
+                for _t in held:
+                    yield {"type": "token", "content": _t}
+                if english:
+                    # What was stored and what the founder saw must be the same text.
+                    full_reply = full_reply[:len(full_reply) - len(phase2_reply)] + english
+                    phase2_reply = english
+                    log.info("English founder, Devanagari reply - translated before it was shown")
 
             if not phase2_reply.strip():
                 try:
