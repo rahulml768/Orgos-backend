@@ -97,6 +97,11 @@ def wants_hindi_captions(text: str) -> bool:
     return wants_devanagari_hindi(text)
 
 
+def has_devanagari(text: str) -> bool:
+    """The text itself contains Devanagari letters - not whether anyone ASKED for Hindi."""
+    return bool(_DEVANAGARI_RE.search(text or ""))
+
+
 def is_hinglish_latin(text: str) -> bool:
     """Latin-script message with Hindi words - Alex must not answer in English."""
     t = (text or "").strip()

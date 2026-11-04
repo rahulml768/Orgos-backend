@@ -394,7 +394,7 @@ class SocialCopyMixin:
     def posts_wrong_publish_language(self, posts: list) -> list[dict]:
         """Captions that are not in the language we actually publish in."""
         from app.agents.language_pref import (
-            is_hinglish_latin, publish_register, wants_devanagari_hindi,
+            has_devanagari, is_hinglish_latin, publish_register,
         )
         want = publish_register(getattr(self, "_task", "") or "")
         bad: list[dict] = []
@@ -402,7 +402,9 @@ class SocialCopyMixin:
             if not isinstance(p, dict):
                 continue
             copy = str(p.get("copy") or p.get("caption") or "")
-            if want == "en" and (is_hinglish_latin(copy) or wants_devanagari_hindi(copy)):
+            # The SCRIPT is what is wrong, not a mention of the word Hindi: a caption written in
+            # Devanagari letters for an English publish used to pass this check.
+            if want == "en" and (is_hinglish_latin(copy) or has_devanagari(copy)):
                 bad.append(p)
         return bad
 
