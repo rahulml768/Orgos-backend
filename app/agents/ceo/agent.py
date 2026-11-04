@@ -220,6 +220,13 @@ def script_reminder(user_message: str) -> dict | None:
                 "Hinglish - warm, direct, short. Do NOT answer in English corporate "
                 "('Your report is ready', 'Moving forward', 'Let me know if you'd like "
                 "any tweaks'). Do NOT switch them into देवनागरी. Mirror their register."}
+    from app.agents.language_pref import is_english
+    if is_english(text):
+        # A plain statement of the language, not a rule about avoiding others: a long, structured
+        # English message (a plan with quoted copy in it) was answered in Devanagari about half
+        # the time while the generic reminder was in place.
+        return {"role": "system", "content":
+                "The founder wrote in English. Write your entire reply in English."}
     # Says what to DO in the language they used, and names no other language: a reminder that
     # lists Hindi and Devanagari "as things not to do" is itself the nearest thing in the context
     # to Hindi, and an ordinary English message came back answered in Devanagari.

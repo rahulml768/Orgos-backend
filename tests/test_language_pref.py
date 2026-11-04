@@ -134,3 +134,8 @@ def test_english_message_gets_a_reminder_that_names_no_other_language():
     text = msg["content"].lower()
     assert "english" in text
     assert "hindi" not in text and "devanagari" not in text and "hinglish" not in text
+
+
+def test_a_short_unclear_latin_message_still_gets_the_generic_reminder():
+    msg = script_reminder("ok go")
+    assert msg is not None and "same language" in msg["content"]

@@ -102,6 +102,21 @@ def has_devanagari(text: str) -> bool:
     return bool(_DEVANAGARI_RE.search(text or ""))
 
 
+_ENGLISH_WORDS_RE = re.compile(
+    r"(?i)(the|and|for|with|that|this|you|your|from|before|until|my|our|have|will|what|please|can|about)")
+
+
+def is_english(text: str) -> bool:
+    """Latin-script prose that is English: several common English function words, no Hindi glue.
+
+    Used only to NAME the language to the model; a wrong 'no' just means the generic reminder runs.
+    """
+    t = text or ""
+    if not t.strip() or has_devanagari(t) or is_hinglish_latin(t):
+        return False
+    return len(_ENGLISH_WORDS_RE.findall(t)) >= 3
+
+
 def is_hinglish_latin(text: str) -> bool:
     """Latin-script message with Hindi words - Alex must not answer in English."""
     t = (text or "").strip()
