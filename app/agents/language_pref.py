@@ -103,7 +103,7 @@ def has_devanagari(text: str) -> bool:
 
 
 _ENGLISH_WORDS_RE = re.compile(
-    r"(?i)(the|and|for|with|that|this|you|your|from|before|until|my|our|have|will|what|please|can|about)")
+    r"(?i)\b(the|and|for|with|that|this|you|your|from|before|until|my|our|have|will|what|please|can|about)\b")
 
 
 def is_english(text: str) -> bool:

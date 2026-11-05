@@ -139,3 +139,13 @@ def test_english_message_gets_a_reminder_that_names_no_other_language():
 def test_a_short_unclear_latin_message_still_gets_the_generic_reminder():
     msg = script_reminder("ok go")
     assert msg is not None and "same language" in msg["content"]
+
+
+def test_english_is_recognised_and_named_to_the_model():
+    from app.agents.language_pref import is_english
+    plan = ("Start on the first-week plan from the preview of nucleoanalytics.com. Check with me "
+            "before anything is published, and nothing goes out until I have connected its accounts.")
+    assert is_english(plan)
+    assert "founder wrote in english" in script_reminder(plan)["content"].lower()
+    assert not is_english("ok go") and not is_english("kya haal hai bhai, ye plan for you hai")
+    assert "\x08" not in __import__("app.agents.language_pref", fromlist=["x"])._ENGLISH_WORDS_RE.pattern
