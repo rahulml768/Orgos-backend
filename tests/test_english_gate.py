@@ -41,3 +41,16 @@ def test_a_failed_translation_falls_back_to_the_original_text(monkeypatch):
 def test_a_short_english_reply_is_released_at_the_end():
     out, english = _run(True, ["Done."])
     assert "".join(out) == "Done." and english is None
+
+
+def test_english_with_curly_quotes_and_long_dashes_is_not_mistaken_for_another_script():
+    deltas = ["On it – I’ll get the team on “the plan” and the first‑week ", "post, then report back to you here."]
+    out, english = _run(True, deltas)
+    assert "".join(out) == "".join(deltas) and english is None
+
+
+def test_a_translation_with_typographic_punctuation_is_accepted(monkeypatch):
+    class R:  # shaped like a chat completion
+        choices = [type("C", (), {"message": type("M", (), {"content": "The team will do “the plan” – first‑week."})()})()]
+    monkeypatch.setattr(ceo, "_llm_call_resilient", lambda **kw: R())
+    assert ceo._to_english("पहले हफ्ते") .startswith("The team")

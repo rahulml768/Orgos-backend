@@ -997,6 +997,9 @@ def _stream_chunks(text: str, max_len: int = 12) -> list[str]:
     return parts
 
 
+from app.agents.language_pref import has_devanagari as _has_devanagari  # noqa: E402
+
+
 def _to_english(text: str) -> str:
     """The same reply, in English. On any failure the original comes back unchanged."""
     try:
@@ -1012,7 +1015,7 @@ def _to_english(text: str) -> str:
             max_tokens=3000,
         )
         out = (resp.choices[0].message.content or "").strip()
-        return out if out and not _NON_LATIN_RE.search(out) else text
+        return out if out and not _has_devanagari(out) else text
     except Exception:
         return text
 
@@ -1040,7 +1043,7 @@ class _EnglishGate:
         if self.mode == "open":
             return [delta]
         self.buf += delta
-        if _NON_LATIN_RE.search(self.buf):
+        if _has_devanagari(self.buf):
             self.mode = "bad"
             return []
         if self.mode == "hold" and len(self.buf) >= self.HOLD:
