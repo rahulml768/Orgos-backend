@@ -25,6 +25,7 @@ def list_documents(
 
 class FolderBody(BaseModel):
     name: str
+    parent_id: Optional[str] = None
 
 
 class MoveBody(BaseModel):
@@ -43,7 +44,7 @@ def list_folders(auth: dict = Depends(get_current_user_with_session)):
 @router.post("/folders")
 def create_folder(body: FolderBody, auth: dict = Depends(get_current_user_with_session)):
     try:
-        return success(data=container.document.create_folder(_company(auth), body.name, auth.get("user_id")))
+        return success(data=container.document.create_folder(_company(auth), body.name, auth.get("user_id"), body.parent_id))
     except AppException as e:
         return error(e.message, code=e.code, status_code=e.status_code)
 

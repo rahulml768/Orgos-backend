@@ -95,7 +95,7 @@ class DocumentFolderRepository(BaseRepository):
 
     def list(self, company_id: str) -> list[dict]:
         try:
-            folders = (self._db.table(self._table).select("id, name, created_at")
+            folders = (self._db.table(self._table).select("id, name, parent_id, created_at")
                        .eq("company_id", company_id).order("name").execute().data or [])
             files = (self._db.table("company_documents").select("folder_id")
                      .eq("company_id", company_id).not_.is_("folder_id", "null").execute().data or [])
@@ -108,13 +108,13 @@ class DocumentFolderRepository(BaseRepository):
         return [{**f, "count": counts.get(f["id"], 0)} for f in folders]
 
     def get(self, company_id: str, folder_id: str) -> dict | None:
-        rows = (self._db.table(self._table).select("id, name")
+        rows = (self._db.table(self._table).select("id, name, parent_id")
                 .eq("company_id", company_id).eq("id", folder_id).limit(1).execute().data or [])
         return rows[0] if rows else None
 
-    def create(self, company_id: str, name: str, user_id: str | None) -> dict:
+    def create(self, company_id: str, name: str, user_id: str | None, parent_id: str | None = None) -> dict:
         res = self._db.table(self._table).insert(
-            {"company_id": company_id, "name": name, "created_by": user_id}).execute()
+            {"company_id": company_id, "name": name, "created_by": user_id, "parent_id": parent_id}).execute()
         return res.data[0]
 
     def rename(self, company_id: str, folder_id: str, name: str) -> dict | None:
@@ -123,5 +123,24 @@ class DocumentFolderRepository(BaseRepository):
         return res.data[0] if res.data else None
 
     def delete(self, company_id: str, folder_id: str) -> bool:
+        """Remove the folder; what was inside it moves up to the folder's own parent."""
+        folder = self.get(company_id, folder_id)
+        if not folder:
+            return False
+        up = folder.get("parent_id")
+        self._db.table(self._table).update({"parent_id": up}).eq("company_id", company_id).eq("parent_id", folder_id).execute()
+        self._db.table("company_documents").update({"folder_id": up}).eq("company_id", company_id).eq("folder_id", folder_id).execute()
         res = self._db.table(self._table).delete().eq("company_id", company_id).eq("id", folder_id).execute()
         return bool(res.data)
+
+    def depth(self, company_id: str, folder_id: str | None) -> int:
+        """How many folders deep this one sits (a top-level folder is 1)."""
+        seen, depth = set(), 0
+        while folder_id and folder_id not in seen and depth < 20:
+            seen.add(folder_id)
+            row = self.get(company_id, folder_id)
+            if not row:
+                break
+            depth += 1
+            folder_id = row.get("parent_id")
+        return depth

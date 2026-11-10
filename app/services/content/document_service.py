@@ -109,10 +109,18 @@ class DocumentService:
     def list_folders(self, company_id: str) -> list[dict]:
         return self._folders.list(company_id)
 
-    def create_folder(self, company_id: str, name: str | None, user_id: str | None) -> dict:
+    MAX_FOLDER_DEPTH = 6
+
+    def create_folder(self, company_id: str, name: str | None, user_id: str | None,
+                      parent_id: str | None = None) -> dict:
         clean = self._folder_name(name)
+        if parent_id:
+            if not self._folders.get(company_id, parent_id):
+                raise AppException(404, "FOLDER_NOT_FOUND", "Folder not found.")
+            if self._folders.depth(company_id, parent_id) >= self.MAX_FOLDER_DEPTH:
+                raise AppException(400, "FOLDER_TOO_DEEP", "Folders can only go six levels deep.")
         try:
-            return {**self._folders.create(company_id, clean, user_id), "count": 0}
+            return {**self._folders.create(company_id, clean, user_id, parent_id), "count": 0}
         except Exception as e:
             raise self._taken(e) or e
 
