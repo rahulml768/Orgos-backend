@@ -1,6 +1,7 @@
 """Company documents - central registry of generated deliverables + uploads."""
 
-from app.repositories.document_repository import DocumentRepository
+from app.repositories.document_repository import DocumentFolderRepository, DocumentRepository
+from app.core.exceptions import AppException
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -10,6 +11,7 @@ class DocumentService:
 
     def __init__(self):
         self._docs = DocumentRepository()
+        self._folders = DocumentFolderRepository()
 
     def list_documents(
         self, company_id: str, *, category: str | None = None, limit: int = 100
@@ -88,3 +90,49 @@ class DocumentService:
         if row:
             log.info(f"Registered external doc: {name} → {url[:80]}")
         return row
+
+    # ── Folders ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _folder_name(name: str | None) -> str:
+        cleaned = " ".join((name or "").split())
+        if not 1 <= len(cleaned) <= 60:
+            raise AppException(400, "FOLDER_NAME", "A folder name is 1 to 60 characters.")
+        return cleaned
+
+    @staticmethod
+    def _taken(error: Exception) -> AppException | None:
+        if "duplicate" in str(error).lower() or "unique" in str(error).lower():
+            return AppException(409, "FOLDER_EXISTS", "You already have a folder with that name.")
+        return None
+
+    def list_folders(self, company_id: str) -> list[dict]:
+        return self._folders.list(company_id)
+
+    def create_folder(self, company_id: str, name: str | None, user_id: str | None) -> dict:
+        clean = self._folder_name(name)
+        try:
+            return {**self._folders.create(company_id, clean, user_id), "count": 0}
+        except Exception as e:
+            raise self._taken(e) or e
+
+    def rename_folder(self, company_id: str, folder_id: str, name: str | None) -> dict:
+        clean = self._folder_name(name)
+        try:
+            row = self._folders.rename(company_id, folder_id, clean)
+        except Exception as e:
+            raise self._taken(e) or e
+        if not row:
+            raise AppException(404, "FOLDER_NOT_FOUND", "Folder not found.")
+        return row
+
+    def delete_folder(self, company_id: str, folder_id: str) -> None:
+        """Its files go back to the top level; nothing is deleted but the folder."""
+        if not self._folders.delete(company_id, folder_id):
+            raise AppException(404, "FOLDER_NOT_FOUND", "Folder not found.")
+
+    def move_document(self, company_id: str, doc_id: str, folder_id: str | None) -> None:
+        if folder_id and not self._folders.get(company_id, folder_id):
+            raise AppException(404, "FOLDER_NOT_FOUND", "Folder not found.")
+        if not self._docs.set_folder(company_id, doc_id, folder_id):
+            raise AppException(404, "DOCUMENT_NOT_FOUND", "Document not found.")

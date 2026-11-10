@@ -16,6 +16,9 @@ _LIST_COLS = (
     "id, company_id, department_id, name, file_type, file_url, file_size, "
     "category, summary, status, created_at"
 )
+# Before migration 136 has run there is no folder_id column, and asking for it would fail the
+# whole list. The list falls back to the columns it always had.
+_LIST_COLS_WITH_FOLDER = _LIST_COLS + ", folder_id"
 
 
 class DocumentRepository(BaseRepository):
@@ -57,10 +60,10 @@ class DocumentRepository(BaseRepository):
     def list_by_company(
         self, company_id: str, *, category: str | None = None, limit: int = 100
     ) -> list[dict]:
-        try:
+        def read(cols: str) -> list[dict]:
             q = (
                 self._db.table(self._table)
-                .select(_LIST_COLS)
+                .select(cols)
                 .eq("company_id", company_id)
                 .order("created_at", desc=True)
                 .limit(limit)
@@ -68,6 +71,57 @@ class DocumentRepository(BaseRepository):
             if category:
                 q = q.eq("category", category)
             return q.execute().data or []
+
+        try:
+            return read(_LIST_COLS_WITH_FOLDER)
+        except Exception:
+            try:
+                return read(_LIST_COLS)
+            except Exception as e:
+                log.warning(f"document list failed: {e}")
+                return []
+
+    def set_folder(self, company_id: str, doc_id: str, folder_id: str | None) -> bool:
+        res = (self._db.table(self._table).update({"folder_id": folder_id})
+               .eq("id", doc_id).eq("company_id", company_id).execute())
+        return bool(res.data)
+
+
+class DocumentFolderRepository(BaseRepository):
+    """Folders on the Documents page. Flat, one level, names unique per workspace."""
+
+    def __init__(self):
+        super().__init__("document_folders")
+
+    def list(self, company_id: str) -> list[dict]:
+        try:
+            folders = (self._db.table(self._table).select("id, name, created_at")
+                       .eq("company_id", company_id).order("name").execute().data or [])
+            files = (self._db.table("company_documents").select("folder_id")
+                     .eq("company_id", company_id).not_.is_("folder_id", "null").execute().data or [])
         except Exception as e:
-            log.warning(f"document list failed: {e}")
+            log.warning(f"folder list failed: {e}")
             return []
+        counts: dict[str, int] = {}
+        for f in files:
+            counts[f["folder_id"]] = counts.get(f["folder_id"], 0) + 1
+        return [{**f, "count": counts.get(f["id"], 0)} for f in folders]
+
+    def get(self, company_id: str, folder_id: str) -> dict | None:
+        rows = (self._db.table(self._table).select("id, name")
+                .eq("company_id", company_id).eq("id", folder_id).limit(1).execute().data or [])
+        return rows[0] if rows else None
+
+    def create(self, company_id: str, name: str, user_id: str | None) -> dict:
+        res = self._db.table(self._table).insert(
+            {"company_id": company_id, "name": name, "created_by": user_id}).execute()
+        return res.data[0]
+
+    def rename(self, company_id: str, folder_id: str, name: str) -> dict | None:
+        res = (self._db.table(self._table).update({"name": name})
+               .eq("company_id", company_id).eq("id", folder_id).execute())
+        return res.data[0] if res.data else None
+
+    def delete(self, company_id: str, folder_id: str) -> bool:
+        res = self._db.table(self._table).delete().eq("company_id", company_id).eq("id", folder_id).execute()
+        return bool(res.data)

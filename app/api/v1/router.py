@@ -16,6 +16,7 @@ from app.api.v1.asset_controller import router as asset_router
 from app.api.v1.deliverable_controller import router as deliverable_router
 from app.api.v1.document_controller import router as document_router
 from app.api.v1.audit_controller import router as audit_router
+from app.api.v1.team_controller import router as team_router
 from app.api.v1.employee_controller import router as employee_router
 from app.api.v1.calendar_controller import router as calendar_router
 from app.api.v1.discussion_controller import router as discussion_router
@@ -57,6 +58,7 @@ api_router.include_router(asset_router)
 api_router.include_router(deliverable_router)
 api_router.include_router(document_router)
 api_router.include_router(audit_router)
+api_router.include_router(team_router)
 api_router.include_router(employee_router)
 api_router.include_router(calendar_router)
 api_router.include_router(discussion_router)
