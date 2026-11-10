@@ -31,6 +31,8 @@ from app.utils.provider_utils import is_provider_connected, resolve_connected_in
 log = get_logger(__name__)
 
 _PD = "https://api.pipedream.com/v1"
+#: Stands in for a Pipedream account id on a connection we authorised ourselves.
+_DIRECT = "direct"
 
 
 def _u64(url: str) -> str:
@@ -45,7 +47,9 @@ class AnalyticsReportsService:
 
     # ── Pipedream Connect plumbing ─────────────────────────────────────────────
 
-    async def _token(self, client) -> str:
+    async def _token(self, client, account_id: str | None = None) -> str:
+        if account_id == _DIRECT:
+            return ""          # our own connection: the Google token is fetched per request
         r = await client.post(f"{_PD}/oauth/token", data={
             "grant_type": "client_credentials",
             "client_id": PIPEDREAM_CLIENT_ID, "client_secret": PIPEDREAM_CLIENT_SECRET,
@@ -54,10 +58,14 @@ class AnalyticsReportsService:
         return r.json()["access_token"]
 
     def _account(self, company_id: str, provider: str) -> tuple[str | None, str]:
-        """(pipedream account id, external_user_id) for a connected provider."""
-        _, integ = resolve_connected_integration(self._integrations, company_id, provider)
+        """(pipedream account id, external_user_id) for a connected provider - or
+        (_DIRECT, "<company>|<provider>") for a connection we authorised ourselves."""
+        from app.services.analytics.google_site_data_oauth_service import is_direct
+        name, integ = resolve_connected_integration(self._integrations, company_id, provider)
         if not integ:
             return None, company_id
+        if is_direct(integ):
+            return _DIRECT, f"{company_id}|{name or provider}"
         cfg = integ.get("config") or {}
         eu = cfg.get("pipedream_external_user_id") or company_id
         return integ.get("connection_id"), eu
@@ -65,7 +73,21 @@ class AnalyticsReportsService:
     async def _proxy(self, client, token: str, account_id: str, external_user_id: str,
                      method: str, target_url: str, json_body: dict | None = None) -> tuple[int, dict]:
         """One request to a Google API through Pipedream's Connect Proxy - Pipedream
-        injects the connection's OAuth token. Returns (status, parsed_json)."""
+        injects the connection's OAuth token. Returns (status, parsed_json). A connection
+        we authorised ourselves goes straight to Google with our own token instead."""
+        if account_id == _DIRECT:
+            from app.services.analytics.google_site_data_oauth_service import GoogleSiteDataOAuthService
+            company_id, _, provider = external_user_id.partition("|")
+            google = await GoogleSiteDataOAuthService().access_token(company_id, provider)
+            if not google:
+                return 401, {"error": {"message": "Google connection expired - connect again."}}
+            resp = await client.request(method, target_url, json=json_body,
+                                        headers={"Authorization": f"Bearer {google}"})
+            try:
+                body = resp.json() if resp.content else {}
+            except Exception:
+                body = {"_raw": resp.text[:500]}
+            return resp.status_code, (body if isinstance(body, dict) else {"_list": body})
         url = f"{_PD}/connect/{PIPEDREAM_PROJECT_ID}/proxy/{_u64(target_url)}"
         headers = {"Authorization": f"Bearer {token}", "x-pd-environment": PIPEDREAM_ENVIRONMENT}
         params = {"external_user_id": external_user_id, "account_id": account_id}
@@ -96,7 +118,7 @@ class AnalyticsReportsService:
 
         async with httpx.AsyncClient(timeout=45) as c:
             try:
-                token = await self._token(c)
+                token = await self._token(c, account_id)
             except Exception as e:
                 log.warning(f"GA4: pipedream token failed: {e}")
                 return {"connected": True, "provider": provider, "resolved": False,
@@ -178,7 +200,7 @@ class AnalyticsReportsService:
         ]
         async with httpx.AsyncClient(timeout=45) as c:
             try:
-                token = await self._token(c)
+                token = await self._token(c, account_id)
             except Exception as e:
                 log.warning(f"GA4 funnel: pipedream token failed: {e}")
                 return {"connected": True, "provider": provider, "resolved": False,
@@ -266,7 +288,7 @@ class AnalyticsReportsService:
 
         async with httpx.AsyncClient(timeout=45) as c:
             try:
-                token = await self._token(c)
+                token = await self._token(c, account_id)
             except Exception as e:
                 log.warning(f"GSC: pipedream token failed: {e}")
                 return {"connected": True, "provider": provider, "resolved": False,

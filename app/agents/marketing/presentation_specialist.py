@@ -1,4 +1,4 @@
-"""Morgan - Presentation Specialist.
+"""Piper - Presentation Specialist.
 
 Writes the deck, then has it laid out slide by slide (app/services/content/slide_deck.py)
 in the company's own colours and type: PNG previews in the chat, a PDF, and an editable

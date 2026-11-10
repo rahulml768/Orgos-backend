@@ -92,6 +92,78 @@ async def google_ads_callback(request: Request, code: str = "", state: str = "",
                 "your safety limits.", 200)
 
 
+@router.get("/google-site-data/authorize")
+async def google_site_data_authorize(auth: dict = Depends(get_current_user_with_session)):
+    """Start Google consent for Analytics and Search Console together, on our own client."""
+    from app.services.analytics import google_site_data_oauth_service as sd
+    company_id = auth["session"]["active_company_id"]
+    if not company_id:
+        raise AppException(400, "NO_WORKSPACE", "No active workspace")
+    if not sd.configured():
+        raise AppException(400, "NOT_CONFIGURED",
+                           "Google Analytics / Search Console OAuth is not switched on "
+                           "(GOOGLE_SITE_DATA_REDIRECT_URI).")
+    url, verifier = sd.GoogleSiteDataOAuthService().begin_authorization(company_id)
+    response = success(data={"authorize_url": url})
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie(sd.STATE_COOKIE, verifier, max_age=sd.STATE_TTL, path=sd.COOKIE_PATH,
+                        secure=sd.COOKIE_SECURE, httponly=True, samesite=sd.COOKIE_SAMESITE)
+    return response
+
+
+@router.get("/google-site-data/callback")
+async def google_site_data_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    """Verify the signed workspace and the browser that started it, exchange the code, and
+    send the founder back to the app."""
+    from html import escape
+    from fastapi.responses import HTMLResponse, RedirectResponse
+    from app.services.analytics import google_site_data_oauth_service as sd
+    from app.core.config import FRONTEND_URL
+
+    def back(ok: bool, detail: str = ""):
+        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+        if ok:
+            # Straight back into the app, which re-reads connections and returns them to
+            # the chat or page they started from.
+            response = RedirectResponse(f"{FRONTEND_URL}/integrations", status_code=302, headers=headers)
+        else:
+            response = HTMLResponse(
+                f"<html><body style='font-family:system-ui;padding:40px;max-width:32rem'>"
+                f"<h2>Google not connected</h2><p>{escape(detail)}</p>"
+                f"<p><a href='{escape(FRONTEND_URL, quote=True)}/integrations'>Back to "
+                f"Agentra</a></p></body></html>", status_code=400,
+                headers={**headers, "Content-Security-Policy":
+                         "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                         "frame-ancestors 'none'"})
+        response.delete_cookie(sd.STATE_COOKIE, path=sd.COOKIE_PATH, secure=sd.COOKIE_SECURE,
+                               httponly=True, samesite=sd.COOKIE_SAMESITE)
+        return response
+
+    svc = sd.GoogleSiteDataOAuthService()
+    verifier = request.cookies.get(sd.STATE_COOKIE, "")
+    try:
+        company_id = svc.validate_state(state, verifier)
+    except ValueError as exc:
+        return back(False, str(exc))
+    if error:
+        return back(False, f"Google returned: {error}")
+    if not code:
+        return back(False, "Missing authorisation code.")
+    try:
+        result = await svc.exchange_code(company_id, code, code_verifier=verifier)
+    except Exception:
+        log.warning("Google Analytics / Search Console connection could not be saved")
+        return back(False, "Could not save the connection. Please try again.")
+    if not result.get("success"):
+        return back(False, result.get("error", "Token exchange failed."))
+    try:
+        from app.services.integrations.integration_service import _forget_prompt_snapshot
+        _forget_prompt_snapshot(company_id)
+    except Exception:
+        pass
+    return back(True)
+
+
 @router.get("/x/authorize")
 async def x_authorize(auth: dict = Depends(get_current_user_with_session)):
     """Start X consent. X is authorised by us and called directly - see XService."""

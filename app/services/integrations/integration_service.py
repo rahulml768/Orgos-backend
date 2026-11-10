@@ -1,9 +1,13 @@
+import re
+
 import httpx
 from app.core.config import (
     PIPEDREAM_CLIENT_ID,
     PIPEDREAM_CLIENT_SECRET,
     PIPEDREAM_PROJECT_ID,
     PIPEDREAM_ENVIRONMENT,
+    FRONTEND_URL,
+    is_our_origin,
 )
 from app.data.integration_catalog import (
     CONNECTOR_CATALOG,
@@ -21,6 +25,12 @@ log = get_logger(__name__)
 #: frontend's lib/integrations/connect.ts; these never get a backend connection.
 _OWN_OAUTH = {"google_calendar": "google-calendar", "google_ads": "google-ads",
               "twitter": "x", "x": "x"}
+
+#: Config keys that hold a credential and never leave the server.
+_SECRET_KEY = re.compile(r"token|secret|verifier|password|api_key", re.I)
+
+#: Providers whose data is read only through Pipedream's proxy.
+_PIPEDREAM_ONLY = {"google_analytics", "google_search_console"}
 
 PIPEDREAM_API = "https://api.pipedream.com/v1"
 
@@ -104,15 +114,24 @@ class IntegrationService:
                 400, "OWN_OAUTH",
                 f"{provider} connects through Agentra directly - start it from "
                 f"/integrations/{own}/authorize, not the integrations backend.")
+        # Analytics and Search Console: our own Google consent once it is switched on.
+        from app.services.analytics import google_site_data_oauth_service as site_data
+        if (provider or "").strip().lower() in site_data.SCOPES and site_data.configured():
+            return {"backend": "own", "own_path": site_data.PATH, "provider": provider}
         backend = registry.default_backend()
+        # Otherwise read through Pipedream's proxy and nothing else (analytics_reports_service), so a
+        # connection made anywhere else is one the reports cannot use. Connected where they
+        # are read, whenever Pipedream has keys - whatever new connections default to.
+        if (provider or "").strip().lower() in _PIPEDREAM_ONLY and "pipedream" in registry.available():
+            backend = "pipedream"
         if backend != "pipedream":
             result = await registry.get(backend).begin_connect(
                 company_id, provider, origin=origin, return_to=return_to)
             return {**result, "backend": backend}
-        return {**await self.create_connect_token(company_id, provider),
+        return {**await self.create_connect_token(company_id, provider, origin=origin),
                 "backend": "pipedream"}
 
-    async def create_connect_token(self, company_id: str, provider: str) -> dict:
+    async def create_connect_token(self, company_id: str, provider: str, *, origin: str = "") -> dict:
         """Create a short-lived Pipedream Connect token for the frontend SDK."""
         token = await self._get_pipedream_token()
         async with httpx.AsyncClient(timeout=20) as client:
@@ -121,10 +140,14 @@ class IntegrationService:
                 headers=self._pd_headers(token),
                 json={
                     "external_user_id": company_id,
-                    "allowed_origins": [
+                    # The page the pop-up opens from has to be listed, or Pipedream refuses
+                    # it: this was localhost only, so the flow could not run on the live site.
+                    "allowed_origins": list(dict.fromkeys([
+                        *([origin.rstrip("/")] if is_our_origin(origin) else []),
+                        FRONTEND_URL.rstrip("/"),
                         "http://localhost:3000",
                         "http://127.0.0.1:3000",
-                    ],
+                    ])),
                     "app": provider,
                 },
             )
@@ -493,7 +516,12 @@ class IntegrationService:
         )
 
     def get_company_integrations(self, company_id: str) -> list:
-        return self._repo.get_by_company(company_id)
+        """What the browser is shown. Stored credentials stay on the server: `config` holds
+        refresh tokens for the connections we authorise ourselves, and this list was
+        returning the rows whole."""
+        rows = self._repo.get_by_company(company_id) or []
+        return [{**r, "config": {k: v for k, v in (r.get("config") or {}).items()
+                                 if not _SECRET_KEY.search(k)}} for r in rows]
 
     def get_integration_row(self, company_id: str, provider: str) -> dict | None:
         from app.utils.provider_utils import normalize_provider

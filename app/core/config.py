@@ -181,6 +181,34 @@ COMPOSIO_CALLBACK_URL = (
 )
 
 
+def is_our_origin(origin: str) -> bool:
+    """True for an origin the product itself is served from - the allowlist behind every
+    place a browser origin becomes part of a redirect or an OAuth pop-up's allowed origins."""
+    from urllib.parse import urlparse
+
+    origin = (origin or "").strip().rstrip("/")
+    if not origin:
+        return False
+    try:
+        parsed = urlparse(origin)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    allowed_host = (urlparse(FRONTEND_URL).hostname or "").lower()
+    return bool(
+        host == allowed_host
+        or host in ("localhost", "127.0.0.1")
+        # Preview deployments, which is where this was found. They are ours, they are
+        # short-lived, and connecting from one is a normal part of testing.
+        or host.endswith(".vercel.app")
+        # Subdomains of the configured site (app.agentra.live and friends), never a host
+        # that merely ENDS with the name - "notagentra.live" must not match.
+        or (allowed_host and host.endswith(f".{allowed_host}"))
+    )
+
+
 def callback_url_for_origin(origin: str, return_to: str = "") -> str:
     """The callback for someone who started on `origin`, or the configured default.
 
@@ -198,31 +226,10 @@ def callback_url_for_origin(origin: str, return_to: str = "") -> str:
     to the configured default rather than being refused: a connect that lands on the
     wrong tab is a nuisance, a connect that will not start is a dead product.
     """
-    from urllib.parse import quote, urlparse
+    from urllib.parse import quote
 
     origin = (origin or "").strip().rstrip("/")
-    if not origin:
-        return COMPOSIO_CALLBACK_URL
-    try:
-        parsed = urlparse(origin)
-    except Exception:
-        return COMPOSIO_CALLBACK_URL
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return COMPOSIO_CALLBACK_URL
-
-    host = parsed.hostname.lower()
-    allowed_host = urlparse(FRONTEND_URL).hostname or ""
-    ok = (
-        host == allowed_host.lower()
-        or host in ("localhost", "127.0.0.1")
-        # Preview deployments, which is where this was found. They are ours, they are
-        # short-lived, and connecting from one is a normal part of testing.
-        or host.endswith(".vercel.app")
-        # Subdomains of the configured site (app.agentra.live and friends), never a host
-        # that merely ENDS with the name - "notagentra.live" must not match.
-        or (allowed_host and host.endswith(f".{allowed_host.lower()}"))
-    )
-    base = f"{origin}/integrations" if ok else COMPOSIO_CALLBACK_URL
+    base = f"{origin}/integrations" if is_our_origin(origin) else COMPOSIO_CALLBACK_URL
     nxt = _safe_return_path(return_to)
     return f"{base}?next={quote(nxt, safe='/?&=')}" if nxt else base
 
@@ -310,6 +317,18 @@ def _callback_url(provider: str) -> str:
 GOOGLE_ADS_REDIRECT_URI = (
     os.getenv("GOOGLE_ADS_REDIRECT_URI") or _callback_url("google-ads")
 ).strip()
+
+# Google Analytics and Search Console, authorised by us (google_site_data_oauth_service) on
+# the same Cloud OAuth client as Ads and Calendar. The redirect has NO default on purpose:
+# it must be registered on the client in Google Cloud first, so the flow stays off - and
+# connecting keeps going through the connector platform - until this is set.
+GOOGLE_SITE_DATA_CLIENT_ID = (
+    os.getenv("GOOGLE_SITE_DATA_CLIENT_ID") or os.getenv("GOOGLE_CLIENT_ID") or ""
+).strip()
+GOOGLE_SITE_DATA_CLIENT_SECRET = (
+    os.getenv("GOOGLE_SITE_DATA_CLIENT_SECRET") or os.getenv("GOOGLE_CLIENT_SECRET") or ""
+).strip()
+GOOGLE_SITE_DATA_REDIRECT_URI = (os.getenv("GOOGLE_SITE_DATA_REDIRECT_URI") or "").strip()
 
 # X (Twitter), authorised by us and called directly - not through an integrations
 # backend. An OAuth 2.0 client from developer.x.com (type: Web App, confidential), with

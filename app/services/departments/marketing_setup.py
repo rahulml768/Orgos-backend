@@ -153,8 +153,16 @@ def team_lines(company_id: str) -> list[str]:
     except Exception:
         return []
     names = {n['id']: n.get('name') for n in nodes}
+    # What each role actually owns, from the director's catalogue - a bare "presentation
+    # specialist" was given a WordPress landing page to build, which is demand gen's job.
+    try:
+        from app.agents.marketing.director import MarketingDirector
+        owns = MarketingDirector._ROLE_OWNERSHIP
+    except Exception:
+        owns = {}
     return [f"{n.get('name')} - {str(n.get('role') or '').replace('_', ' ')}"
             + (f" (reports to {names[n['parent_id']]})" if n.get('parent_id') in names else '')
+            + (f": {owns[n.get('role')]}" if owns.get(n.get('role')) else '')
             for n in nodes if n.get('is_active', True)]
 
 
