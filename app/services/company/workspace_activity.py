@@ -151,8 +151,10 @@ def build_feed(*, tasks: list[dict], approvals: list[dict], invitations: list[di
     return events[:limit]
 
 
-def feed(company_id: str, *, limit: int = 40, before: str | None = None,
-         department_id: str | None = None, kind: str | None = None) -> dict:
+def _derived_feed(company_id: str, *, limit: int = 40, before: str | None = None,
+                  department_id: str | None = None, kind: str | None = None) -> dict:
+    """The feed assembled from tasks, approvals and invitations: what there was before the
+    activity log existed, and what still answers until migration 137 has been run."""
     cutoff = _at(before)
     stamp = cutoff.isoformat() if cutoff else None
     pull = min(limit * 2, 200)
@@ -177,4 +179,25 @@ def feed(company_id: str, *, limit: int = 40, before: str | None = None,
         audit=recent("action_audit_log", "created_at") if kind in (None, "action") else [],
         departments=_departments(company_id), people=people, limit=limit, before=cutoff,
     )
+    return {"events": events, "next_before": events[-1]["at"] if len(events) >= limit else None}
+
+
+def feed(company_id: str, *, limit: int = 40, before: str | None = None,
+         department_id: str | None = None, kind: str | None = None) -> dict:
+    """What happened, newest first, from the activity log."""
+    from app.services.company import activity_log
+    cutoff = _at(before)
+    try:
+        q = (supabase.table("activity_log").select("*").eq("company_id", company_id)
+             .in_("action", activity_log.actions_for(kind)))
+        if department_id:
+            q = q.eq("department_id", department_id)
+        if cutoff:
+            q = q.lt("created_at", cutoff.isoformat())
+        rows = q.order("created_at", desc=True).limit(limit).execute().data or []
+    except Exception as e:  # the table does not exist until the migration has been run
+        log.info(f"activity_log unavailable, using the assembled feed: {e}")
+        return _derived_feed(company_id, limit=limit, before=before, department_id=department_id, kind=kind)
+    departments = _departments(company_id)
+    events = [activity_log.to_event(r, departments) for r in rows]
     return {"events": events, "next_before": events[-1]["at"] if len(events) >= limit else None}

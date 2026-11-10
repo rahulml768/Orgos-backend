@@ -115,6 +115,11 @@ class ApprovalService:
             self._route_new_approval(company_id, department_id, row)
             row = self._approvals.get_by_id(row["id"], company_id) or row
             log.info(f"Approval requested: {type} '{title}' risk={risk_level} company={company_id}")
+            from app.services.company import activity_log
+            activity_log.record(
+                company_id, "approval_requested", actor_type="agent", actor_name=created_by or "Your team",
+                entity_type="approval", entity_id=row["id"], entity_title=title, department_id=department_id,
+            )
             # An approval is the one thing that actually needs the founder, so surface it in
             # Slack. Preferred: an interactive card they can approve/reject in place. If the
             # bot can't post it (no token / not this workspace), fall back to a plain nudge
@@ -501,6 +506,14 @@ class ApprovalService:
         log.info(f"Approval {approval_id} -> {status}")
 
         reviewer_name = self._reviewer_name(reviewer_id)
+        if status in ("approved", "rejected"):
+            from app.services.company import activity_log
+            activity_log.record(
+                company_id, "approval_approved" if status == "approved" else "approval_rejected",
+                actor_type="human", actor_id=reviewer_id, actor_name=reviewer_name or "A teammate",
+                entity_type="approval", entity_id=approval_id, entity_title=approval.get("title"),
+                department_id=approval.get("department_id"),
+            )
         stage = (approval.get("approval_stage") or "ceo").lower()
 
         # Department authority approved → final if it sits inside the authority their

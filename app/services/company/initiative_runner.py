@@ -817,6 +817,12 @@ class InitiativeRunner:
 
         body, chat_body = message(step, result, approvals, all_steps)
         name = step.get("initiative_name") or "Plan"
+        from app.services.company import activity_log
+        activity_log.record(
+            company.get("id"), "step_completed" if result.get("status") == "done" else "step_blocked",
+            actor_type="agent", actor_name=step.get("team") or "Your team",
+            entity_type="step", entity_id=step.get("id"), entity_title=step.get("title"),
+        )
         return deliver(
             company["id"], company, body, header="",
             subject=titled(company, f"{name}: {step.get('title')}"),

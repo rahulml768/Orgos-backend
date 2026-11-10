@@ -724,6 +724,12 @@ class OnboardingService:
                 "name": template["name"],
                 "status": "active",
             })
+            from app.services.company import activity_log
+            activity_log.record(
+                company_id, "department_installed", actor_type="system", actor_name="Agentra",
+                entity_type="department", entity_id=dept["id"], entity_title=template["name"],
+                department_id=dept["id"],
+            )
 
             from app.services.departments.modules import keep
             self._dept_employee_repo.create_many([

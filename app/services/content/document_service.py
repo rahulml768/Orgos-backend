@@ -51,6 +51,12 @@ class DocumentService:
             )
             if row:
                 registered += 1
+                from app.services.company import activity_log
+                activity_log.record(
+                    company_id, "document_created", actor_type="agent", actor_name="Your team",
+                    entity_type="document", entity_id=row.get("id"), entity_title=title,
+                    department_id=department_id,
+                )
         if registered:
             log.info(f"Registered {registered} deliverable(s) for company {company_id}")
         return registered
@@ -120,7 +126,13 @@ class DocumentService:
             if self._folders.depth(company_id, parent_id) >= self.MAX_FOLDER_DEPTH:
                 raise AppException(400, "FOLDER_TOO_DEEP", "Folders can only go six levels deep.")
         try:
-            return {**self._folders.create(company_id, clean, user_id, parent_id), "count": 0}
+            made = {**self._folders.create(company_id, clean, user_id, parent_id), "count": 0}
+            from app.services.company import activity_log
+            activity_log.record(
+                company_id, "folder_created", actor_type="human", actor_id=user_id, actor_name="A teammate",
+                entity_type="folder", entity_id=made.get("id"), entity_title=clean,
+            )
+            return made
         except Exception as e:
             raise self._taken(e) or e
 

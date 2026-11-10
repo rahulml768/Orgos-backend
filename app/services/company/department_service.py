@@ -133,6 +133,11 @@ class DepartmentService:
             raise ValueError("Department not found")
         name = dept.get("name") or "a department"
         supabase.table("departments").delete().eq("id", department_id).execute()
+        from app.services.company import activity_log
+        activity_log.record(
+            company_id, "department_removed", actor_type="system", actor_name="Agentra",
+            entity_type="department", entity_id=department_id, entity_title=name,
+        )
         # Alex caches the company snapshot (which teams exist) with a 120s TTL and
         # only busts it on his OWN mutations. Installing/uninstalling from the UI
         # bypasses him, so bust it here or he keeps seeing the old team list.

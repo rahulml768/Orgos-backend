@@ -158,7 +158,15 @@ class TaskRepository(BaseRepository):
     def create(self, company_id: str, data: dict) -> dict:
         payload = {"company_id": company_id, **data}
         result = self._db.table(self._table).insert(payload).execute()
-        return result.data[0]
+        row = result.data[0]
+        from app.services.company import activity_log
+        activity_log.record(
+            company_id, "task_created", actor_type="agent",
+            actor_name=row.get("created_by") or row.get("assigned_to") or "Your team",
+            entity_type="task", entity_id=row.get("id"), entity_title=row.get("title"),
+            department_id=row.get("department_id"),
+        )
+        return row
 
     def update(self, task_id: str, company_id: str, data: dict) -> dict | None:
         result = (
@@ -168,7 +176,17 @@ class TaskRepository(BaseRepository):
             .eq("company_id", company_id)
             .execute()
         )
-        return result.data[0] if result.data else None
+        row = result.data[0] if result.data else None
+        if row and "status" in data:
+            from app.services.company import activity_log
+            status = str(data.get("status") or "")
+            activity_log.record(
+                company_id, "task_completed" if status in ("done", "completed") else "task_status_changed",
+                actor_type="agent", actor_name=row.get("assigned_to") or row.get("created_by") or "Your team",
+                entity_type="task", entity_id=task_id, entity_title=row.get("title"),
+                department_id=row.get("department_id"), metadata={"to": status},
+            )
+        return row
 
     def get_by_id(self, task_id: str, company_id: str) -> dict | None:
         result = (

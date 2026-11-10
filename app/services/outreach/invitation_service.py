@@ -226,6 +226,11 @@ class InvitationService:
         except Exception as e:
             log.warning(f"invite email failed: {e}")
 
+        from app.services.company import activity_log
+        activity_log.record(
+            company_id, "member_invited", actor_type="human", actor_id=invited_by, actor_name=inviter_name,
+            entity_type="invitation", entity_id=row.get("id"), entity_title=email, department_id=department_id,
+        )
         return {**row, "invite_url": invite_url, "email_sent": email_sent}
 
     def accept_invitation(
@@ -302,6 +307,12 @@ class InvitationService:
 
         self._invites.mark_accepted(inv["id"])
         log.info(f"Invitation accepted: {invite_email} → company {company_id}")
+        from app.services.company import activity_log
+        activity_log.record(
+            company_id, "member_joined", actor_type="human", actor_id=user_id, actor_name=invite_email,
+            entity_type="invitation", entity_id=inv["id"], entity_title=invite_email,
+            department_id=inv.get("department_id"),
+        )
 
         from app.core.jwt_utils import create_access_token
         token_jwt = create_access_token(user_id=user_id, email=invite_email)
@@ -316,7 +327,16 @@ class InvitationService:
         }
 
     def cancel_invitation(self, company_id: str, invitation_id: str) -> bool:
-        return self._invites.cancel(invitation_id, company_id)
+        invite = self._invites.get_by_id(invitation_id, company_id) or {}
+        done = self._invites.cancel(invitation_id, company_id)
+        if done:
+            from app.services.company import activity_log
+            activity_log.record(
+                company_id, "invitation_cancelled", actor_type="human", actor_name="A teammate",
+                entity_type="invitation", entity_id=invitation_id, entity_title=invite.get("email"),
+                department_id=invite.get("department_id"),
+            )
+        return done
 
     async def resend_invitation(self, company_id: str, invitation_id: str) -> dict:
         """Resend invite email. Blocked if the invite is still pending and not yet expired
