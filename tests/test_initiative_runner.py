@@ -455,3 +455,20 @@ def test_the_check_offers_stopped_short_beside_could_not(monkeypatch):
     assert "out of the team's reach" in seen["system"]
     assert "something it can get or do itself" in seen["system"]
 
+
+
+def test_the_teams_files_become_links_to_the_app_file_page():
+    from app.services.company.initiative_runner import file_links_markdown
+    out = file_links_markdown([
+        {"report_id": "r1", "name": "ad copy.html", "title": "Ad copy [v2]", "format": "html"},
+        {"report_id": "r1", "name": "ad copy.html", "title": "Ad copy", "format": "html"},   # same file again
+        {"report_id": "r2", "name": "table.xlsx", "title": None, "format": "xlsx"},
+        {"name": "no-report.txt"},
+    ])
+    lines = out.splitlines()
+    assert lines[0] == "**Open the files**"
+    assert len(lines) == 3
+    assert "/deliverable?report=r1&name=ad+copy.html" in lines[1]
+    assert "Ad copy (v2) (HTML)" in lines[1]
+    assert "(XLSX)" in lines[2]
+    assert file_links_markdown([]) == ""

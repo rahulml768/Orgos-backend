@@ -854,7 +854,38 @@ def message(step: dict, result: dict, approvals: list[dict],
         lines += ["", f"Next: \"{upcoming.get('title')}\"{when} ({who})."]
     short = "\n".join(lines)
     full = short + ("\n\n" + team["sections"] if team.get("sections") else "")
+    links = file_links_markdown(team.get("files") or [])
+    if links:
+        full += "\n\n" + links
     return short, full
+
+
+def file_links_markdown(files: list) -> str:
+    """The team's files as links the founder can open, from the chat.
+
+    The team writes "Files: a.html, b.xlsx" into its own text, which is only names: the
+    files sit behind the founder's login, so there was nothing to click. These go to the
+    app's own file page, which fetches the file with the founder's session. One link per
+    file, newest copy only, at most eight.
+    """
+    from urllib.parse import urlencode
+    from app.core.config import FRONTEND_URL
+    seen: set[tuple[str, str]] = set()
+    lines: list[str] = []
+    for f in files:
+        if not isinstance(f, dict):
+            continue
+        report, name = str(f.get("report_id") or ""), str(f.get("name") or "")
+        if not report or not name or (report, name) in seen:
+            continue
+        seen.add((report, name))
+        label = str(f.get("title") or name).replace("[", "(").replace("]", ")")
+        kind = str(f.get("format") or name.rsplit(".", 1)[-1]).upper()
+        url = f"{FRONTEND_URL}/deliverable?{urlencode({'report': report, 'name': name})}"
+        lines.append(f"- [{label} ({kind})]({url})")
+        if len(lines) >= 8:
+            break
+    return ("**Open the files**\n" + "\n".join(lines)) if lines else ""
 
 
 def _next_step(step: dict, all_steps: list[dict]) -> dict | None:
