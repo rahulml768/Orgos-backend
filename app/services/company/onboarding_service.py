@@ -903,6 +903,14 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
         return updated
 
     def _after_complete(self, company_id: str) -> None:
+        # The workspace should wear the company's own mark from the first day: take the logo
+        # from its website when nobody has uploaded one. Quiet - a site with no usable logo
+        # just keeps Agentra's.
+        try:
+            from app.services.company import logo_from_website
+            logo_from_website.set_from_website(company_id)
+        except Exception as e:  # noqa: BLE001
+            log.debug(f"website logo skipped for {company_id}: {e}")
         # THE NET UNDER THE SIGNUP THREAD. create_company kicks the research off in a
         # daemon thread, and a deploy or a restart landing in the minute that thread is
         # running used to leave the company permanently without its knowledge sheet, its

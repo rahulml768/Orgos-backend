@@ -90,3 +90,52 @@ def test_the_feed_falls_back_to_the_assembled_one_until_the_table_exists(monkeyp
                         lambda company_id, **kw: called.setdefault("ok", {"events": [], "next_before": None}))
     assert workspace_activity.feed("c1") == {"events": [], "next_before": None}
     assert called["ok"]
+
+
+class Chain:
+    """Just enough of the query builder: select/eq/lt/order/limit/execute over fixed rows."""
+
+    def __init__(self, rows):
+        self.rows, self._limit = list(rows), None
+
+    def select(self, *_a, **_k): return self
+    def eq(self, col, val):
+        self.rows = [r for r in self.rows if r.get(col) == val]
+        return self
+    def lt(self, col, val):
+        self.rows = [r for r in self.rows if str(r.get(col)) < str(val)]
+        return self
+    def order(self, col, desc=False):
+        self.rows.sort(key=lambda r: str(r.get(col)), reverse=desc)
+        return self
+    def limit(self, n):
+        self._limit = n
+        return self
+    def execute(self):
+        class R: pass
+        r = R()
+        r.data = self.rows[: self._limit] if self._limit else self.rows
+        return r
+
+
+def test_the_feed_reads_the_log_newest_first_and_filters_by_tab(monkeypatch):
+    log_rows = [
+        {"id": "1", "company_id": "c1", "action": "task_created", "actor_name": "Blake", "actor_type": "agent",
+         "entity_title": "Post", "department_id": None, "metadata": {}, "created_at": "2026-11-10T10:00:00+00:00"},
+        {"id": "2", "company_id": "c1", "action": "onboarding_completed", "actor_name": "You", "actor_type": "human",
+         "entity_title": "Acme", "department_id": None, "metadata": {}, "created_at": "2026-11-10T12:00:00+00:00"},
+        {"id": "3", "company_id": "other", "action": "task_created", "actor_name": "X", "actor_type": "agent",
+         "entity_title": "Not mine", "department_id": None, "metadata": {}, "created_at": "2026-11-10T13:00:00+00:00"},
+    ]
+
+    class Db:
+        def table(self, name):
+            return Chain(log_rows if name == "activity_log" else [])
+
+    monkeypatch.setattr(workspace_activity, "supabase", Db())
+    everything = workspace_activity.feed("c1")
+    assert [e["id"] for e in everything["events"]] == ["2", "1"]          # newest first, own company only
+    assert everything["events"][0]["verb"] == "finished setting up"
+    tasks = workspace_activity.feed("c1", kind="task")
+    assert [e["id"] for e in tasks["events"]] == ["1"]
+    assert workspace_activity.feed("c1", before="2026-11-10T11:00:00+00:00")["events"][0]["id"] == "1"

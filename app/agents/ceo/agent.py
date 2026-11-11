@@ -29,6 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 if TYPE_CHECKING:  # avoids a runtime circular import (intent_router imports from this module)
     from app.agents.intent_router import RouteDecision
+from app.agents.ceo.empty_reply import empty_turn_reply
 from app.core.groq_client import get_groq, get_async_groq
 from app.core.gemini_client import get_gemini, get_async_gemini, GEMINI_MODEL
 from app.core.deepseek_client import get_deepseek, get_async_deepseek, DEEPSEEK_MODEL, prepare_deepseek_messages
@@ -8260,7 +8261,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         f"{(phase2_reply or '')[:300]!r}")
             fallback = (
                 self._fallback_reply_from_actions(actions)
-                or "Done - see the details below."
+                or empty_turn_reply(actions)
             )
             full_reply = ((lead_in + "\n\n") if lead_in else "") + fallback
             for part in _stream_chunks(fallback):
