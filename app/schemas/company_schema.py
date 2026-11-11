@@ -1,3 +1,6 @@
+import re
+from urllib.parse import urlparse
+
 from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List
 
@@ -33,7 +36,87 @@ def _valid_zone(v):
     return zone
 
 
-class CompanyProfileFields(BaseModel):
+_X_HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+_X_LINK = re.compile(r"^(?:https?://)?(?:www\.|mobile\.)?(?:x|twitter)\.com/([^/?#\s]+)", re.I)
+
+
+def _linkedin_url(v):
+    """A LinkedIn page as one canonical address. "" clears it; anything else is refused.
+
+    Typed by hand, so every usual shape is taken: with or without https://, www., a country
+    subdomain, a trailing slash or tracking query."""
+    if v is None:
+        return None
+    raw = str(v).strip()
+    if not raw:
+        return ""
+    url = urlparse(raw if re.match(r"^https?://", raw, re.I) else f"https://{raw}")
+    host = (url.hostname or "").lower()
+    path = url.path.rstrip("/")
+    if not (host == "linkedin.com" or host.endswith(".linkedin.com")) or not path:
+        raise ValueError("That is not a LinkedIn page - it should look like "
+                         "linkedin.com/company/your-company")
+    return f"https://www.linkedin.com{path}"[:300]
+
+
+def _x_handle(v):
+    """An X handle without the @, from "@acme", "acme" or an x.com / twitter.com link."""
+    if v is None:
+        return None
+    raw = str(v).strip()
+    if not raw:
+        return ""
+    link = _X_LINK.match(raw)
+    handle = (link.group(1) if link else raw).lstrip("@")
+    if not _X_HANDLE.match(handle):
+        raise ValueError("That is not an X handle - it should look like @yourcompany")
+    return handle
+
+
+def _clean_tools(v):
+    """What they use today: trimmed, each short, no repeats, at most twenty."""
+    if v is None:
+        return None
+    out: List[str] = []
+    for tool in _clean_tags(v):
+        tool = tool[:40]
+        if tool.lower() not in (t.lower() for t in out):
+            out.append(tool)
+    return out[:20]
+
+
+class _PresenceFields(BaseModel):
+    """Where the company already posts, and two answers from signup (migration 145).
+
+    All optional. An empty value clears one. Saved in their own update (see
+    company_service.save_presence), so a database a migration behind still saves the rest."""
+    linkedin_url: Optional[str] = None
+    x_handle: Optional[str] = None
+    heard_about: Optional[str] = Field(default=None, max_length=80)
+    marketing_tools: Optional[List[str]] = None
+
+    @field_validator("linkedin_url", mode="before")
+    @classmethod
+    def check_linkedin(cls, v):
+        return _linkedin_url(v)
+
+    @field_validator("x_handle", mode="before")
+    @classmethod
+    def check_x(cls, v):
+        return _x_handle(v)
+
+    @field_validator("heard_about", mode="before")
+    @classmethod
+    def trim_heard(cls, v):
+        return None if v is None else str(v).strip()
+
+    @field_validator("marketing_tools", mode="before")
+    @classmethod
+    def check_tools(cls, v):
+        return _clean_tools(v)
+
+
+class CompanyProfileFields(_PresenceFields):
     website: Optional[str] = None
     industry: Optional[str] = None
     description: Optional[str] = None
@@ -62,7 +145,7 @@ class CompanyProfileFields(BaseModel):
         return _clean_tags(v)
 
 
-class CreateCompanyRequest(BaseModel):
+class CreateCompanyRequest(_PresenceFields):
     name: str
     website: Optional[str] = None
     industry: Optional[str] = None

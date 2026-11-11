@@ -30,6 +30,26 @@ def clean_logo(value) -> str | None:
         raise BadRequestException("That logo is too large. Use a smaller image.")
     return raw
 
+#: Where the company already posts, and two answers from signup (migration 145).
+PRESENCE_FIELDS = ("linkedin_url", "x_handle", "heard_about", "marketing_tools")
+
+
+def save_presence(repo, company_id: str, data: dict) -> dict | None:
+    """Write the presence fields that were sent; an empty value clears one.
+
+    Its own update, like the logo's: until migration 145 has run these columns do not exist,
+    and optional answers must not take the name and the rest of the profile - or a new
+    company - down with them. Returns the updated row, or None when nothing was written."""
+    fields = {k: (data[k] or None) for k in PRESENCE_FIELDS if k in data and data[k] is not None}
+    if not fields:
+        return None
+    try:
+        return repo.update(UUID(company_id), fields)
+    except Exception as e:
+        log.warning(f"presence fields not saved for {company_id} (migration 145 run?): {e}")
+        return None
+
+
 class CompanyService:
 
     def __init__(self):
@@ -62,6 +82,10 @@ class CompanyService:
             # was never offered.
             "timezone": company.get("timezone"),
             "logo_url": company.get("logo_url"),
+            "linkedin_url": company.get("linkedin_url"),
+            "x_handle": company.get("x_handle"),
+            "heard_about": company.get("heard_about"),
+            "marketing_tools": company.get("marketing_tools") or [],
             "onboarding_completed": company.get("onboarding_completed"),
             "created_at": company.get("created_at"),
             "target_audience": cfg.get("target_audience") or [],
@@ -93,6 +117,8 @@ class CompanyService:
 
         if company_update:
             company = self._company_repo.update(UUID(company_id), company_update)
+
+        company = save_presence(self._company_repo, company_id, data) or company
 
         if "logo_url" in data:
             # Its own update: until migration 139 has run the column does not exist, and that

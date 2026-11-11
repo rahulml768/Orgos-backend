@@ -174,6 +174,13 @@ def build_system_prompt(
         profile_lines.append(f"About: {company.get('description')[:400]}")
     if company.get("company_size"):
         profile_lines.append(f"Team size: {company.get('company_size')}")
+    if company.get("linkedin_url"):
+        profile_lines.append(f"LinkedIn page: {company.get('linkedin_url')}")
+    if company.get("x_handle"):
+        profile_lines.append(f"X account: @{company.get('x_handle')}")
+    if company.get("marketing_tools"):
+        profile_lines.append("Uses for marketing today (founder's answer at signup): "
+                             + ", ".join(company.get("marketing_tools")[:12]))
     competitors = cfg.get("competitors") or []
     if competitors:
         profile_lines.append(f"Competitors: {', '.join(competitors[:8])}")

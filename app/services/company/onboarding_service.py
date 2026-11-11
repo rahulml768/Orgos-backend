@@ -142,6 +142,10 @@ class OnboardingService:
             "timezone": data.get("timezone"),
             "onboarding_completed": False,
         })
+        # LinkedIn, X and the signup answers: their own write, so a database one migration
+        # behind still creates the company.
+        from app.services.company.company_service import save_presence
+        company = save_presence(self._company_repo, company["id"], data) or company
 
         search_fields = {}
         for k in ("target_audience", "target_markets", "competitors", "goals"):
