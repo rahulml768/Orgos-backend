@@ -852,12 +852,18 @@ class EmployeeChatService:
         recent_audit = self._recent_audit(company_id, role, name, limit=12)
         tasks = self._related_tasks(company_id, name, role)
         memories = self._memory.get_agent_memory(company_id, employee_id, limit=5)
+        is_director = "director" in role or emp.get("node_type") == "director"
+        this_week = self._mission_steps(company_id, name, dept.get("name") or "", is_director)
+        recent_activity = self._recent_activity(company_id, name)
 
         summary = "idle"
         if active_workflows:
             summary = "active"
-        elif any(t.get("status") in ("pending", "in_progress") for t in tasks):
+        elif (any(t.get("status") in ("pending", "in_progress") for t in tasks)
+              or any(s.get("status") in ("pending", "in_progress") for s in this_week)):
             summary = "has_tasks"
+        elif any(s.get("status") == "done" for s in this_week) or recent_activity:
+            summary = "delivered"
 
         return {
             "employee_id": employee_id,
@@ -867,6 +873,11 @@ class EmployeeChatService:
             "availability": summary,
             "active_workflows": active_workflows,
             "tasks": tasks[:8],
+            # This week's plan: a director answers for the whole team's week, anyone else for
+            # the parts of it named as theirs. Without this a director whose team had finished
+            # three steps that morning reported "idle - no work queued".
+            "this_week": this_week,
+            "recent_activity": recent_activity,
             "recent_actions": recent_audit,
             "recent_memory": [
                 {"content": (m.get("content") or "")[:200], "at": m.get("created_at")}
@@ -903,6 +914,50 @@ class EmployeeChatService:
                     "steps": hits[:5],
                 })
         return out[:5]
+
+    @staticmethod
+    def _mission_steps(company_id: str, name: str, department: str, is_director: bool) -> list[dict]:
+        """This week's plan steps for this employee - or, for a director, for their team."""
+        try:
+            from app.repositories.initiative_repository import InitiativeRepository
+            repo = InitiativeRepository()
+            initiatives = repo.active(company_id, limit=20) or []
+            steps_by = repo.steps_for([str(i["id"]) for i in initiatives]) if initiatives else {}
+        except Exception as e:
+            log.debug(f"plan steps unavailable for the report: {e}")
+            return []
+        names = {str(i["id"]): i.get("name") for i in initiatives}
+        owner_line = re.compile(r"^This part of the week is (?P<who>[^\n()]+?)['’]s ", re.IGNORECASE)
+        out: list[dict] = []
+        for initiative_id, steps in (steps_by or {}).items():
+            for s in steps or []:
+                if department and str(s.get("owner") or "").casefold() != department.casefold():
+                    continue
+                m = owner_line.match(str(s.get("brief") or "").strip())
+                who = m.group("who").strip() if m else None
+                if not is_director and (not who or who.casefold() != (name or "").casefold()):
+                    continue
+                out.append({"plan": names.get(str(initiative_id)), "step": s.get("title"),
+                            "status": s.get("status"), "due_date": s.get("due_date"), "done_by": who})
+        out.sort(key=lambda s: str(s.get("due_date") or ""))
+        return out[:12]
+
+    @staticmethod
+    def _recent_activity(company_id: str, name: str, limit: int = 10) -> list[dict]:
+        """What the Activity page records this employee doing."""
+        if not name:
+            return []
+        try:
+            from app.db.client import supabase
+            from app.services.company.activity_log import ACTIONS
+            rows = (supabase.table("activity_log").select("action,entity_title,created_at")
+                    .eq("company_id", company_id).eq("actor_name", name)
+                    .order("created_at", desc=True).limit(limit).execute().data or [])
+        except Exception as e:      # before migration 137 there is no table
+            log.debug(f"activity for the report unavailable: {e}")
+            return []
+        return [{"did": ACTIONS.get(r.get("action"), (r.get("action"), ""))[0],
+                 "what": r.get("entity_title"), "at": r.get("created_at")} for r in rows]
 
     def _recent_audit(self, company_id: str, role: str, name: str, *, limit: int) -> list[dict]:
         rows = self._audit.list_for_company(company_id, limit=40)

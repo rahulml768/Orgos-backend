@@ -65,7 +65,8 @@ def test_named_part_executes_one_leaf_preserves_files_and_excludes_other_pending
     args, kwargs = runtime.work_item.call_args
     assert args[0] == COMPANY["id"] and args[2]["name"] == "Marketing" and args[3] == "Morgan"
     assert kwargs["output"] == "The actual deck is attached."
-    runtime.register.assert_called_once_with(COMPANY["id"], result["team"]["files"], department_id="marketing")
+    runtime.register.assert_called_once_with(COMPANY["id"], result["team"]["files"], department_id="marketing",
+                                             made_by="Morgan", role="presentation_specialist")
 
 
 @pytest.mark.parametrize("change", [

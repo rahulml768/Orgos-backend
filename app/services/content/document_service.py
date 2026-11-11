@@ -24,11 +24,14 @@ class DocumentService:
         artifacts: list[dict],
         *,
         department_id: str | None = None,
+        made_by: str | None = None,
+        role: str | None = None,
     ) -> int:
         """Register each harvested deliverable file in the documents registry.
         `artifacts` are the dicts from _harvest_artifacts (report_id, name, format,
         size_bytes, url, optional title). Best-effort; returns count registered."""
         registered = 0
+        announced: set[str] = set()      # one Activity entry per piece of work, not per format
         for f in artifacts or []:
             name = f.get("name")
             url = f.get("url")
@@ -51,12 +54,16 @@ class DocumentService:
             )
             if row:
                 registered += 1
-                from app.services.company import activity_log
-                activity_log.record(
-                    company_id, "document_created", actor_type="agent", actor_name="Your team",
-                    entity_type="document", entity_id=row.get("id"), entity_title=title,
-                    department_id=department_id,
-                )
+                if str(title).lower() not in announced:
+                    announced.add(str(title).lower())
+                    from app.services.company import activity_log
+                    activity_log.record(
+                        company_id, "document_created", actor_type="agent",
+                        actor_name=made_by or "Your team",
+                        entity_type="document", entity_id=row.get("id"), entity_title=title,
+                        department_id=department_id,
+                        metadata={"role": (role or "").replace("_", " ")} if role else None,
+                    )
         if registered:
             log.info(f"Registered {registered} deliverable(s) for company {company_id}")
         return registered

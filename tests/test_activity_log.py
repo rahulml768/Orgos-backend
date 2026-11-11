@@ -139,3 +139,39 @@ def test_the_feed_reads_the_log_newest_first_and_filters_by_tab(monkeypatch):
     tasks = workspace_activity.feed("c1", kind="task")
     assert [e["id"] for e in tasks["events"]] == ["1"]
     assert workspace_activity.feed("c1", before="2026-11-10T11:00:00+00:00")["events"][0]["id"] == "1"
+
+
+def test_an_entry_names_the_person_and_knows_where_it_leads():
+    from app.services.company.initiative_runner import first_maker
+    assert first_maker(["Cora (content lead), Marketing"]) == ("Cora", "content lead")
+    assert first_maker(["Marketing"]) == ("Marketing", None) and first_maker([]) == (None, None)
+    step = activity_log.to_event({
+        "id": "e", "created_at": "2026-11-11T10:00:00+00:00", "action": "step_completed",
+        "actor_name": "Cora", "actor_type": "agent", "entity_type": "step", "entity_id": "s1",
+        "entity_title": "Write the CTA", "department_id": None,
+        "metadata": {"role": "content lead", "department": "Marketing", "work_task_id": "t9"},
+    }, {})
+    assert (step["actor"], step["role"], step["department"], step["link"]) == \
+        ("Cora", "content lead", "Marketing", "/work/t9")
+    assert activity_log.link_for("step", "s", {"session_id": "chat1"}) == "/chat/chat1"
+    assert activity_log.link_for("task", "t1", {}) == "/work/t1"
+    assert activity_log.link_for("document", "d", {}) == "/documents"
+    assert activity_log.link_for("nothing", None, {}) is None
+
+
+def test_one_piece_of_work_in_two_formats_is_one_activity_entry(monkeypatch):
+    from app.services.content.document_service import DocumentService
+    recorded = []
+    monkeypatch.setattr(activity_log, "record", lambda *a, **k: recorded.append(k))
+
+    class Docs:
+        def create_generated(self, *a, **k):
+            return {"id": f"d{len(recorded)}"}
+
+    svc = DocumentService.__new__(DocumentService)
+    svc._docs = Docs()
+    files = [{"name": "copy.html", "url": "/x/copy.html", "title": "Ad copy", "format": "html"},
+             {"name": "copy.xlsx", "url": "/x/copy.xlsx", "title": "Ad copy", "format": "xlsx"}]
+    assert svc.register_deliverables("c1", files, made_by="Cody", role="copywriter") == 2
+    assert len(recorded) == 1
+    assert recorded[0]["actor_name"] == "Cody" and recorded[0]["metadata"] == {"role": "copywriter"}

@@ -160,11 +160,13 @@ class TaskRepository(BaseRepository):
         result = self._db.table(self._table).insert(payload).execute()
         row = result.data[0]
         from app.services.company import activity_log
+        role = ((row.get("output") or {}) if isinstance(row.get("output"), dict) else {}).get("role")
         activity_log.record(
             company_id, "task_created", actor_type="agent",
-            actor_name=row.get("created_by") or row.get("assigned_to") or "Your team",
+            actor_name=row.get("assigned_to") or row.get("created_by") or "Your team",
             entity_type="task", entity_id=row.get("id"), entity_title=row.get("title"),
             department_id=row.get("department_id"),
+            metadata={"role": str(role).replace("_", " ")} if role else None,
         )
         return row
 

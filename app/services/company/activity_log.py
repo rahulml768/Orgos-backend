@@ -80,11 +80,30 @@ def record(
         log.debug(f"activity not recorded ({action}): {e}")
 
 
+def link_for(entity_type: str | None, entity_id: str | None, meta: dict) -> str | None:
+    """Where clicking an entry takes the founder: the thing itself when it has a page."""
+    if entity_type == "task" and entity_id:
+        return f"/work/{entity_id}"
+    if entity_type == "step":
+        if meta.get("work_task_id"):
+            return f"/work/{meta['work_task_id']}"
+        if meta.get("session_id"):
+            return f"/chat/{meta['session_id']}"
+        return "/work"
+    return {
+        "approval": "/approvals", "document": "/documents", "folder": "/documents",
+        "playbook": "/documents", "invitation": "/team", "department": "/departments",
+        "company": "/dashboard",
+    }.get(entity_type or "")
+
+
 def to_event(row: dict, departments: dict[str, str]) -> dict:
     """A stored row as the feed shows it."""
     verb, kind = ACTIONS.get(row.get("action"), (str(row.get("action") or ""), "action"))
     meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
     event = {
+        "role": meta.get("role"),
+        "link": link_for(row.get("entity_type"), row.get("entity_id"), meta),
         "id": row["id"],
         "at": row["created_at"],
         "actor": row.get("actor_name") or "Someone",
@@ -92,7 +111,8 @@ def to_event(row: dict, departments: dict[str, str]) -> dict:
         "verb": verb,
         "subject": row.get("entity_title") or "",
         "kind": kind,
-        "department": departments.get(row.get("department_id")) if row.get("department_id") else None,
+        "department": (departments.get(row.get("department_id")) if row.get("department_id") else None)
+                      or meta.get("department"),
         "detail": meta.get("detail"),
     }
     if meta.get("to"):

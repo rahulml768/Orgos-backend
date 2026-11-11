@@ -780,13 +780,16 @@ class InitiativeRunner:
         if files:
             try:
                 from app.core.container import container
-                container.document.register_deliverables(company_id, files, department_id=department["id"])
+                container.document.register_deliverables(
+                    company_id, files, department_id=department["id"],
+                    made_by=members[0].get("name"), role=normalized_role)
             except Exception as exc:
                 log.warning(f"named mission deliverable registration failed: {exc}")
         if output or files:
-            record_work_task(company_id, step, department, members[0].get("name"), normalized_role,
-                             output=output, files=files, assets=_harvest_assets(result),
-                             delegations=delegations or [])
+            team["work_task_id"] = record_work_task(
+                company_id, step, department, members[0].get("name"), normalized_role,
+                output=output, files=files, assets=_harvest_assets(result),
+                delegations=delegations or [])
         if result.get("failed"):
             return {"status": "blocked", "team": team, "needs_founder": "",
                     "summary": f"{name}'s run failed; any returned work is preserved for recovery."}
@@ -821,13 +824,7 @@ class InitiativeRunner:
 
         body, chat_body = message(step, result, approvals, all_steps)
         name = step.get("initiative_name") or "Plan"
-        from app.services.company import activity_log
-        activity_log.record(
-            company.get("id"), "step_completed" if result.get("status") == "done" else "step_blocked",
-            actor_type="agent", actor_name=step.get("team") or "Your team",
-            entity_type="step", entity_id=step.get("id"), entity_title=step.get("title"),
-        )
-        return deliver(
+        sent = deliver(
             company["id"], company, body, header="",
             subject=titled(company, f"{name}: {step.get('title')}"),
             # One conversation per initiative - the one it was started in, when it was
@@ -839,6 +836,20 @@ class InitiativeRunner:
             # the founder - a yes to give, something to answer, work that got stuck - earns
             # an email of its own.
             email=bool(approvals) or bool(result.get("needs_founder")) or result.get("status") != "done")
+        team = result.get("team") or {}
+        maker, role = first_maker(team.get("makers") or [])
+        from app.services.company import activity_log
+        activity_log.record(
+            company.get("id"), "step_completed" if result.get("status") == "done" else "step_blocked",
+            actor_type="agent", actor_name=maker or step.get("team") or "Your team",
+            entity_type="step", entity_id=step.get("id"), entity_title=step.get("title"),
+            metadata={k: v for k, v in {
+                "role": role, "department": step.get("team"),
+                "work_task_id": team.get("work_task_id"),
+                "session_id": ((sent or {}).get("refs") or {}).get("chat", {}).get("session_id"),
+            }.items() if v},
+        )
+        return sent
 
 
 def message(step: dict, result: dict, approvals: list[dict],
@@ -872,6 +883,18 @@ def message(step: dict, result: dict, approvals: list[dict],
     if links:
         full += "\n\n" + links
     return short, full
+
+
+def first_maker(makers: list) -> tuple[str | None, str | None]:
+    """("Cora", "content lead") from "Cora (content lead), Marketing"."""
+    for raw in makers or []:
+        m = re.match(r"^\s*([^(,]+?)\s*\(([^)]+)\)", str(raw))
+        if m:
+            return m.group(1).strip(), m.group(2).strip()
+        name = str(raw).split(",")[0].strip()
+        if name:
+            return name, None
+    return None, None
 
 
 def record_work_task(company_id: str, step: dict, department: dict, agent: str | None, role: str, *,

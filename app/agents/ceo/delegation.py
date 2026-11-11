@@ -480,7 +480,8 @@ class DelegationMixin:
             try:
                 from app.core.container import container
                 container.document.register_deliverables(
-                    self.company_id, artifacts, department_id=dept["id"])
+                    self.company_id, artifacts, department_id=dept["id"],
+                    made_by=result.get("agent"), role=result.get("role"))
             except Exception as e:
                 log.warning(f"deliverable registration failed: {e}")
         # Nudge Slack when real work landed (not a connect-prompt stub). Fire-and-forget.
@@ -955,7 +956,8 @@ class DelegationMixin:
             try:
                 from app.core.container import container
                 container.document.register_deliverables(
-                    self.company_id, artifacts, department_id=dept["id"])
+                    self.company_id, artifacts, department_id=dept["id"],
+                    made_by=result.get("agent"), role=result.get("role"))
             except Exception as e:
                 log.warning(f"deliverable registration failed: {e}")
         # Nudge Slack when a department's real work landed. Fire-and-forget.
