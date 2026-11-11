@@ -166,3 +166,35 @@ def test_named_step_still_passes_delivery_verification_before_receipt(runtime, m
     assert runtime.runner._work(COMPANY, step, []) == "done"
     assert len(checks) == 1 and checks[0][1]["files"][0]["name"] == "marketing_plan.pdf"
     assert commit.call_args.args[2]["team"]["files"][0]["name"] == "marketing_plan.pdf"
+
+
+def test_a_step_planned_for_a_retired_lead_goes_to_the_department_not_nowhere(runtime, monkeypatch):
+    # Weeks planned before the leads were retired name them; such a step must still run.
+    step = {**deepcopy(STEP), "brief": "This part of the week is Cora's (content lead) - hand it to them.\n"
+                                      "What: Write the CTA"}
+
+    def named(*a, **k):
+        raise AssertionError("a retired lead must not be run by name")
+
+    class FakeCeo:
+        def __init__(self, company_id):
+            pass
+
+        def run(self, company, history, user_message):
+            return ('{"status": "done", "summary": "Blake wrote it"}',
+                    [{"type": "department_delegated", "department": "Marketing", "agent": "Blake",
+                      "role": "content_writer", "deliverable": "Headline: Get paid faster"}])
+
+    import app.agents.ceo.agent as ceo
+    monkeypatch.setattr(initiative_runner.InitiativeRunner, "_run_named_owner", named)
+    monkeypatch.setattr(ceo, "CeoAgent", FakeCeo)
+    result = runtime.runner._run_team(COMPANY, step, [])
+    assert result["status"] == "done"
+    assert result["team"]["makers"] == ["Blake (content writer), Marketing"]
+
+
+def test_the_routers_fallback_roles_never_offer_a_retired_lead():
+    from app.agents.intent_router import _roles_from_agents
+    offered = _roles_from_agents([])
+    assert not {"content_lead", "seo_lead", "social_lead"} & set(offered)
+    assert "seo_specialist" in offered and "social_media_manager" in offered

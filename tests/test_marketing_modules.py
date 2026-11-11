@@ -16,15 +16,18 @@ from app.services.departments import modules as mods
 
 EVERYONE = [
     "marketing_director", "brand_strategist", "research_analyst", "marketing_analyst",
-    "content_lead", "content_writer", "longform_writer", "copywriter", "creative_designer",
+    "content_writer", "longform_writer", "copywriter", "creative_designer",
     "presentation_specialist", "brand_voice_specialist",
-    "seo_lead", "seo_specialist", "technical_seo_specialist", "keyword_seo_specialist",
+    "seo_specialist", "technical_seo_specialist", "keyword_seo_specialist",
     "geo_specialist",
-    "social_lead", "social_media_manager", "linkedin_specialist", "twitter_specialist",
+    "social_media_manager", "linkedin_specialist", "twitter_specialist",
     "instagram_specialist", "reddit_specialist",
     "campaign_manager", "meta_ads_manager", "google_ads_manager", "demand_gen_specialist",
     "email_marketing_manager", "account_manager"]
-TEMPLATE = [{"name": r.title(), "role": r, "system_prompt": f"You are {r}."} for r in EVERYONE]
+#: The team leads are retired (modules.RETIRED) but the catalog template still lists them, as
+#: an older database does. They must never be installed from it.
+LEADS = ["content_lead", "seo_lead", "social_lead"]
+TEMPLATE = [{"name": r.title(), "role": r, "system_prompt": f"You are {r}."} for r in EVERYONE + LEADS]
 
 
 def test_every_marketing_role_is_in_exactly_one_module():
@@ -43,22 +46,24 @@ def test_core_is_always_installed_and_a_choice_adds_only_what_was_picked():
 def test_a_choice_keeps_core_plus_the_picked_modules_and_anyone_the_map_does_not_know():
     extra = {"name": "New", "role": "brand_new_role", "system_prompt": "x"}
     kept = {e["role"] for e in mods.keep("Marketing", TEMPLATE + [extra], ["seo"])}
-    assert {"marketing_director", "seo_lead", "technical_seo_specialist", "brand_new_role"} <= kept
-    assert not kept & {"social_lead", "content_lead", "campaign_manager", "reddit_specialist"}
+    assert {"marketing_director", "seo_specialist", "technical_seo_specialist", "brand_new_role"} <= kept
+    assert not kept & {"social_lead", "content_lead", "seo_lead", "campaign_manager", "reddit_specialist"}
     kept_default = {e["role"] for e in mods.keep("Marketing", TEMPLATE, None)}
     assert kept_default == set(mods.wanted_roles("Marketing", ["content"]))      # not everyone
-    assert len(mods.keep("Sales", TEMPLATE, ["seo"])) == len(TEMPLATE)
+    # A department that does not come in parts installs whole - never a retired lead.
+    assert len(mods.keep("Sales", TEMPLATE, ["seo"])) == len(TEMPLATE) - len(LEADS)
     assert mods.module_of("Marketing", "reddit_specialist") == "social"
     assert mods.module_of("Marketing", "brand_new_role") == "core"
 
 
 def test_the_owner_is_shown_each_module_with_its_people_and_whether_it_is_installed():
-    shown = mods.describe("Marketing", TEMPLATE, {"marketing_director", "seo_lead"})
+    shown = mods.describe("Marketing", TEMPLATE, {"marketing_director", "seo_specialist"})
     by = {m["key"]: m for m in shown}
     assert [m["key"] for m in shown] == ["core", "content", "seo", "social", "paid"]
     assert by["core"]["always"] and by["core"]["installed"]
     assert by["seo"]["installed"] and not by["social"]["installed"]
-    assert [p["role"] for p in by["social"]["people"]][0] == "social_lead"
+    assert [p["role"] for p in by["social"]["people"]][0] == "social_media_manager"
+    assert not any(p["role"] in LEADS for m in shown for p in m["people"])     # never offered
     assert mods.describe("Sales", TEMPLATE) is None
 
 
@@ -97,9 +102,9 @@ def quiet(monkeypatch):
 def test_installing_marketing_with_a_choice_installs_core_plus_what_was_picked(quiet):
     created = []
     _service(created).install_departments("co", ["t1"], modules=["seo"])
-    assert "marketing_director" in created and "seo_lead" in created
-    assert not set(created) & {"social_lead", "content_lead", "campaign_manager"}
-    assert len(created) == 4 + 5                                  # core + seo
+    assert "marketing_director" in created and "seo_specialist" in created
+    assert not set(created) & {"social_lead", "content_lead", "seo_lead", "campaign_manager"}
+    assert len(created) == 4 + 4                                  # core + seo, no lead
     assert quiet == ["d1"]
 
 
@@ -107,7 +112,7 @@ def test_installing_without_a_choice_installs_core_and_content_not_everyone(quie
     created = []
     _service(created).install_departments("co", ["t1"])
     assert sorted(created) == sorted(mods.wanted_roles("Marketing", ["content"]))
-    assert len(created) == 4 + 7 and "social_lead" not in created
+    assert len(created) == 4 + 6 and "content_lead" not in created
 
 
 def test_adding_a_module_later_adds_only_the_people_the_team_does_not_have(quiet, monkeypatch):

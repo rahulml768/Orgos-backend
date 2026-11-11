@@ -13,6 +13,14 @@ wires a team under its lead when the lead is there and under the director when i
 
 from __future__ import annotations
 
+#: Roles that are no longer installed. The content, SEO and social leads stood between the
+#: director and the people who do the work and only passed it on: one more model call per piece
+#: of work, one more place for it to drift, and three more names a founder had to understand.
+#: The director hands work to the specialists directly (the graph already wires a team under
+#: the director when its lead is absent). Kept here, not deleted from the catalog, so an older
+#: workspace that still has them can be recognised and moved over (migration 140).
+RETIRED: frozenset[str] = frozenset({"content_lead", "seo_lead", "social_lead"})
+
 #: department name -> its modules. Only Marketing is split today; any other department
 #: installs whole.
 MODULES: dict[str, list[dict]] = {
@@ -22,15 +30,15 @@ MODULES: dict[str, list[dict]] = {
          "roles": ["marketing_director", "brand_strategist", "research_analyst", "marketing_analyst"]},
         {"key": "content", "label": "Content",
          "about": "Articles, blog posts, ad and email copy, design, slide decks and the brand voice.",
-         "roles": ["content_lead", "content_writer", "longform_writer", "copywriter",
+         "roles": ["content_writer", "longform_writer", "copywriter",
                    "creative_designer", "presentation_specialist", "brand_voice_specialist"]},
         {"key": "seo", "label": "SEO",
          "about": "Technical SEO, keyword research, being cited by AI search (GEO) and the briefs articles are written from.",
-         "roles": ["seo_lead", "seo_specialist", "technical_seo_specialist",
+         "roles": ["seo_specialist", "technical_seo_specialist",
                    "keyword_seo_specialist", "geo_specialist"]},
         {"key": "social", "label": "Social media",
          "about": "LinkedIn, X, Instagram and Reddit - posts, replies and the calendar.",
-         "roles": ["social_lead", "social_media_manager", "linkedin_specialist",
+         "roles": ["social_media_manager", "linkedin_specialist",
                    "twitter_specialist", "instagram_specialist", "reddit_specialist"]},
         {"key": "paid", "label": "Paid and campaigns",
          "about": "Meta and Google ads, landing pages, email programmes and key accounts.",
@@ -84,6 +92,7 @@ def wanted_roles(department: str, selected: list[str] | None) -> set[str] | None
 def keep(department: str, employees: list[dict], selected: list[str] | None) -> list[dict]:
     """The template employees a choice of modules installs (all of them for a department that
     does not come in parts)."""
+    employees = [e for e in employees if e.get("role") not in RETIRED]
     roles = wanted_roles(department, selected)
     if roles is None:
         return list(employees)
@@ -97,7 +106,7 @@ def describe(department: str, template_employees: list[dict],
     mods = MODULES.get(department)
     if mods is None:
         return None
-    by_role = {e.get("role"): e for e in template_employees or []}
+    by_role = {e.get("role"): e for e in template_employees or [] if e.get("role") not in RETIRED}
     out = []
     for m in mods:
         people = [{"name": by_role[r].get("name"), "role": r, "avatar": by_role[r].get("avatar")}

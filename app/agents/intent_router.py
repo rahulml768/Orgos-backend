@@ -529,6 +529,12 @@ ROLE_CATALOG: dict[str, str] = {
 # dossier was offered to HR: research_analyst had no entry, so nothing tied it to Marketing.
 
 
+#: Where work for a retired lead goes instead. None: the department, planned by the director.
+_RETIRED_LEAD_STANDIN: dict[str, str | None] = {
+    "social_lead": "social_media_manager", "seo_lead": None, "content_lead": None,
+}
+
+
 def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
     """Build role→capability from live DB agent nodes. Directors are excluded
     (they coordinate; they're never a direct delegate target). Falls back to
@@ -559,7 +565,7 @@ def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
         # founder who should do it. They already told us: Blake.
         name = (node.get("name") or "").strip()
         roles[role] = f"{name} - {desc}" if name else desc
-    return roles if roles else ROLE_CATALOG
+    return roles if roles else {r: d for r, d in ROLE_CATALOG.items() if r not in _RETIRED_LEAD_STANDIN}
 
 
 def _role_departments(agents: list[dict]) -> dict[str, set[str]]:
@@ -1290,6 +1296,12 @@ class IntentRouter:
             decision = RouteDecision(action="chat", source=decision.source,
                                      department=decision.department, ask_report_window=True,
                                      reason="report needs a time window - Alex asks first")
+
+        # A retired team lead is never a delegate (see modules.RETIRED): multi-channel social
+        # goes to the social media manager, who runs organic social end to end; work that spans
+        # a whole team goes to the department, where the director splits it.
+        if (decision.role or "").strip().lower() in _RETIRED_LEAD_STANDIN:
+            decision = replace(decision, role=_RETIRED_LEAD_STANDIN[decision.role.strip().lower()])
 
         log.info(
             f"IntentRouter[{decision.source}] action={decision.action} "
@@ -2473,7 +2485,7 @@ class IntentRouter:
             "brand_clarity": "brand_strategist",
             "research": "research_analyst",
             "campaign_plan": "campaign_manager",
-            "discoverability": "seo_lead",
+            "discoverability": "seo_specialist",
         }
         new_role = mapping.get(kind)
         if not new_role or new_role == role:

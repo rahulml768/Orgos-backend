@@ -635,10 +635,15 @@ class InitiativeRunner:
         """Alex hands the step to its team. Returns {status, summary, needs_founder, team}."""
         first_line = str(step.get("brief") or "").strip().split("\n", 1)[0].strip()
         owner = _MISSION_OWNER.fullmatch(first_line)
-        if owner:
+        from app.services.departments.modules import RETIRED
+        retired = bool(owner) and re.sub(r"[\s-]+", "_", owner.group("role").strip().casefold()) in RETIRED
+        if owner and not retired:
             return self._run_named_owner(company, step, all_steps, owner.group("name"),
                                          owner.group("role"), correction=correction)
-        if first_line.lower().startswith("this part of the week is "):
+        # A week planned while the team still had leads names one of them; leads are no longer
+        # installed, so the step goes to the department through Alex, and the director hands
+        # it to the people who do it.
+        if not retired and first_line.lower().startswith("this part of the week is "):
             raise RuntimeError("The mission's named owner could not be read; no employee was run.")
 
         from app.agents.ceo.agent import CeoAgent
