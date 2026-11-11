@@ -3117,13 +3117,27 @@ class EmployeeAgent:
                  f"{chosen} -> {other.get('role')} for '{subtask[:60]}'")
         return other
 
+    def _team_for_retry(self) -> list[str]:
+        """Who is on the team now, as "role (Name)" - read from the live rows, so a hand-off
+        to someone who has left (or a name from an older prompt) is retried against the people
+        who are actually there."""
+        try:
+            nodes = self._agents.get_by_department(self.node.get("department_id"))
+        except Exception:
+            return []
+        me = self.node.get("id")
+        return [f"{n.get('role')} ({n.get('name')})" if n.get("name") else str(n.get("role"))
+                for n in nodes or [] if n.get("role") and n.get("id") != me]
+
     def _delegate(self, args: dict, delegations: list) -> tuple[dict, dict]:
         from app.agents.registry import agent_for
         target = args.get("target") or ""
         subtask = args.get("subtask") or ""
         child = self._agents.find_in_department(self.node.get("department_id"), target)
         if not child:
-            return ({"error": f"no team member matching '{target}'"},
+            return ({"error": f"no team member matching '{target}'",
+                     "team": self._team_for_retry(),
+                     "instruction": "Hand it to one of the people listed in 'team', by role."},
                     {"type": "error", "tool": "delegate_to", "message": "target not found"})
         owner = self._owner_on_second_look(child, subtask)
         if owner:

@@ -80,9 +80,10 @@ class AgentRepository(BaseRepository):
             return None
         # A role is exact. A name can belong to a person AND their skills (Jordan makes images
         # and, as Piper's pipeline, decks): the name means the person; their skills are reached
-        # by role. See modules.ABSORBED.
-        from app.services.departments.modules import ABSORBED, FORMER_NAMES
-        needle = FORMER_NAMES.get(needle, needle)
+        # by role. See modules.ABSORBED. A name that matches nobody (a person who has left the
+        # team) finds nobody: the caller says who is on the team, and the model picks again
+        # from the people who are actually there.
+        from app.services.departments.modules import ABSORBED
         for n in nodes:
             if (n.get("role") or "").lower() == needle:
                 return n

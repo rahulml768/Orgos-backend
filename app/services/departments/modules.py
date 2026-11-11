@@ -54,14 +54,6 @@ ABSORBED: dict[str, str] = {
 }
 
 
-#: The names those skills had as people. Prompts written before the merge still hand work to
-#: "Sage" or "Kai"; the name now means the role, so the work still lands.
-FORMER_NAMES: dict[str, str] = {
-    "skylar": "brand_voice_specialist", "piper": "presentation_specialist",
-    "kai": "meta_ads_manager", "logan": "google_ads_manager", "sage": "demand_gen_specialist",
-}
-
-
 def shown(employees: list[dict]) -> list[dict]:
     """The people a founder sees: everyone but a skill whose host is on the same team."""
     roles = {str(e.get("role") or "").lower() for e in employees or []}

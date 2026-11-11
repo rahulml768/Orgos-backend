@@ -25,19 +25,46 @@ def test_the_module_picker_never_lists_a_skill_as_a_person():
     assert not set(people) & set(mods.ABSORBED) and len(people) == 12
 
 
-def test_naming_a_person_finds_the_person_and_an_old_name_finds_the_skill(monkeypatch):
+def _repo(monkeypatch, nodes):
     from app.repositories.agent_repository import AgentRepository
-    nodes = [{"id": "a", "role": "presentation_specialist", "name": "Jordan"},
-             {"id": "b", "role": "creative_designer", "name": "Jordan"},
-             {"id": "c", "role": "demand_gen_specialist", "name": "Parker"},
-             {"id": "d", "role": "campaign_manager", "name": "Parker"}]
     repo = AgentRepository.__new__(AgentRepository)
     monkeypatch.setattr(AgentRepository, "get_by_department", lambda self, d, active_only=True: nodes)
+    return repo
+
+
+def test_naming_a_person_finds_the_person_and_their_skills_by_role(monkeypatch):
+    repo = _repo(monkeypatch, [{"id": "a", "role": "presentation_specialist", "name": "Jordan"},
+                               {"id": "b", "role": "creative_designer", "name": "Jordan"},
+                               {"id": "c", "role": "demand_gen_specialist", "name": "Parker"},
+                               {"id": "d", "role": "campaign_manager", "name": "Parker"}])
     assert repo.find_in_department("d1", "Jordan")["role"] == "creative_designer"
     assert repo.find_in_department("d1", "presentation_specialist")["id"] == "a"
     assert repo.find_in_department("d1", "Parker")["role"] == "campaign_manager"
-    assert repo.find_in_department("d1", "Sage")["role"] == "demand_gen_specialist"   # an old prompt's name
-    assert repo.find_in_department("d1", "Piper")["role"] == "presentation_specialist"
+    assert repo.find_in_department("d1", "demand_gen_specialist")["id"] == "c"
+    # Nobody is called Sage any more: no guess from a list of old names.
+    assert repo.find_in_department("d1", "Sage") is None
+
+
+def test_a_name_another_team_still_uses_finds_that_person(monkeypatch):
+    # Marketing's voice guide was once "Skylar"; HR's onboarding specialist still is.
+    repo = _repo(monkeypatch, [{"id": "h1", "role": "hr_director", "name": "Harper"},
+                               {"id": "h2", "role": "onboarding_specialist", "name": "Skylar"}])
+    assert repo.find_in_department("hr", "Skylar")["id"] == "h2"
+
+
+def test_a_hand_off_to_someone_who_left_lists_who_is_there():
+    from types import SimpleNamespace
+    from app.agents.base import EmployeeAgent
+    team = [{"id": "t", "role": "marketing_director", "name": "Taylor"},
+            {"id": "b", "role": "content_writer", "name": "Blake"},
+            {"id": "q", "role": "social_media_manager", "name": "Quinn"}]
+    agent = EmployeeAgent.__new__(EmployeeAgent)
+    agent.node = {"id": "t", "role": "marketing_director", "department_id": "m"}
+    agent._agents = SimpleNamespace(find_in_department=lambda d, t: None,
+                                    get_by_department=lambda d: team)
+    result, event = agent._delegate({"target": "Cody", "subtask": "Write the ad copy"}, [])
+    assert event["type"] == "error"
+    assert result["team"] == ["content_writer (Blake)", "social_media_manager (Quinn)"]
 
 
 def test_a_skill_wears_its_hosts_face():
