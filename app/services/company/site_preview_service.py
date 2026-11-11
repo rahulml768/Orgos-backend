@@ -38,13 +38,9 @@ ALSO_PEOPLE = [
     ("sales-sam", "Sam", "Sales Analyst"),
 ]
 
-#: Marketing's leads, between Taylor and the specialists (orgChart: Sienna over Reese, Cora
-#: over Blake, Sasha over Quinn) - each with a line on what they decide and hand down.
-LEAD_PEOPLE = [
-    ("sienna", "Sienna", "SEO Lead"),
-    ("cora", "Cora", "Content Lead"),
-    ("sasha", "Sasha", "Social Lead"),
-]
+#: Marketing no longer has team leads (modules.RETIRED): Taylor hands work to the
+#: specialists directly, so the preview draws no layer between them.
+LEAD_PEOPLE: list[tuple[str, str, str]] = []
 
 # The engines a visitor has heard of, so a block reads as a consequence and not a bot name.
 _ENGINE_OF = {"GPTBot": "ChatGPT", "OAI-SearchBot": "ChatGPT", "ClaudeBot": "Claude",
@@ -165,7 +161,6 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         ' "audience": "who it is for, under 10 words, empty if the page does not say",\n'
         ' "plan": {"<slug>": "what this person starts on this week"},\n'
         ' "also": {"<slug>": "what this person picks up, under 14 words"},\n'
-        ' "leads": {"<slug>": "what this lead decides and hands their specialist, under 12 words"},\n'
         ' "goal": "what the whole team works toward, under 8 words, no numbers, '
         'e.g. Grow <company>\'s online sales",\n'
         ' "target": {"number": <a whole number a small team could reach in a month>, '
@@ -211,11 +206,6 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         "- taylor: the one focus for the month. - jordan: the visual to make first. "
         "- elliot: the first email and who gets it. - noa: what to start measuring. "
         "- sales-dana: which buyers sales goes after first. - sales-sam: the list to build.\n\n"
-        "\"leads\" has exactly these people, one line each, same rules - the decision each makes "
-        "that turns Taylor's focus into their specialist's task above:\n"
-        "- sienna (SEO Lead, over reese): which search intent to win first.\n"
-        "- cora (Content Lead, over blake): the content angle and who it is for.\n"
-        "- sasha (Social Lead, over quinn): the channel and the message to lead with.\n\n"
         "Every task, in plan and also, must move the goal, and \"why\" says how for each "
         "department. If a department's usual work does not serve the goal (stores and wholesale "
         "do not grow online sales), choose the part that does - buyers who order online, at "

@@ -258,14 +258,14 @@ def test_the_photo_the_post_is_about_goes_first_and_none_means_no_fit(monkeypatc
     assert r["images"] == pics and r["image_fits"] is False
 
 
-def test_marketing_leads_come_back_in_org_chart_order(monkeypatch):
+def test_the_preview_draws_no_team_leads_and_never_asks_for_them(monkeypatch):
+    # Marketing has no team leads now: Taylor hands work to the specialists directly.
     _fake_web(monkeypatch, _page())
-    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: {
-        "plan": {"reese": "x"},
-        "leads": {"sasha": "LinkedIn first, lead with paid-faster", "sienna": "Win 'plumbing invoicing'",
-                  "cora": "", "taylor": "not a lead"}})
-    leads = sp.preview("acme.com")["leads"]
-    assert [l["slug"] for l in leads] == ["sienna", "sasha"]
+    prompts = []
+    monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: (
+        prompts.append(prompt) or {"plan": {"reese": "x"}, "leads": {"sienna": "Win 'plumbing invoicing'"}}))
+    assert sp.preview("acme.com")["leads"] == []
+    assert not any("sienna" in p.lower() or '"leads"' in p for p in prompts)
 
 
 def test_the_goal_comes_with_a_sane_monthly_target_or_none():
