@@ -10,70 +10,62 @@
   their own category, their own facts and the names of their real competitors in it, so
   the first thing the product ever sends is evidence that it paid attention.
 
+  Written as a letter from Alex: plain paragraphs on a white card, one button in the
+  product's violet, his name at the end. It used to open on a black block with a purple
+  pill and coloured panels, which read as a dashboard shouting, not as someone writing.
+
   It also asks for exactly the things their site does not say. That is the cheapest moment
   to ask: the founder has just signed up, they are already thinking about their company,
   and every gap they fill is one the whole team writes with from then on.
 #}
 
-{% block hero_extra %}
-  {% if fact_count %}
-  <div style="margin-top:16px;display:inline-block;background:#7C3AED;border-radius:999px;padding:6px 14px;">
-    <span style="color:#ffffff;font-size:12.5px;font-weight:700;">
-      {{ fact_count }} thing{{ 's' if fact_count != 1 else '' }} read off {{ site_label }}
-    </span>
-  </div>
-  {% endif %}
+{% block hero %}
+<p style="margin:0;color:#5B3DF5;font-size:15px;font-weight:800;letter-spacing:-0.2px;">Agentra</p>
 {% endblock %}
 
 {% block content %}
+{% set p = "margin:0 0 16px;color:#26272B;font-size:15px;line-height:1.7;" %}
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
   <tr>
-    <td class="gutter" style="padding:28px 34px 0;">
-      <p class="t-primary" style="margin:0 0 18px;color:#26272B;font-size:15.5px;line-height:1.65;">
-        {{ first_name }}, your team is set up{% if company_name %} for {{ company_name }}{% endif %}.
-        Before anyone writes a word for you, they read your site — so the copy sounds like
-        you rather than like a template.
-      </p>
-    </td>
-  </tr>
+    <td class="gutter" style="padding:26px 34px 0;">
+      <p class="t-primary" style="{{ p }}">Hi {{ first_name }},</p>
 
-  {% if category %}
-  <tr>
-    <td class="gutter" style="padding:0 34px;">
-      <table role="presentation" class="panel" cellpadding="0" cellspacing="0" border="0" width="100%"
-             style="background:#F7F7F9;border-radius:12px;">
-        <tr>
-          <td style="padding:16px 18px;">
-            <p style="margin:0 0 4px;color:#9CA3AF;font-size:10.5px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
-              What you are
-            </p>
-            <p class="t-primary" style="margin:0;color:#0F0F12;font-size:15px;font-weight:700;">{{ category }}</p>
-            {% if primary_message %}
-            <p class="t-muted" style="margin:10px 0 0;color:#6B7280;font-size:13.5px;line-height:1.6;">
-              &ldquo;{{ primary_message }}&rdquo;
-            </p>
-            {% endif %}
-          </td>
-        </tr>
-      </table>
+      <p class="t-primary" style="{{ p }}">
+        I'm Alex, your Chief of Staff at Agentra{% if company_name %}, and your team for
+        {{ company_name }} has already started{% endif %}.
+      </p>
+
+      {% if site_label %}
+      <p class="t-primary" style="{{ p }}">
+        Since you signed up, we have read {{ site_label }}{% if category %} and worked out what
+        you are: <strong>{{ category }}</strong>{% endif %}. Nobody writes a word for you before
+        reading your site, so the copy sounds like you rather than like a template.
+      </p>
+      {% else %}
+      <p class="t-primary" style="{{ p }}">
+        Nobody writes a word for you before knowing the company, so the copy sounds like you
+        rather than like a template. Tell me about it in the app and the team writes from that.
+      </p>
+      {% endif %}
+
+      {% if primary_message %}
+      <p class="t-primary" style="{{ p }}">
+        How we would put it: &ldquo;{{ primary_message }}&rdquo;
+      </p>
+      {% endif %}
     </td>
   </tr>
-  {% endif %}
 
   {% if facts %}
   <tr>
-    <td class="gutter" style="padding:20px 34px 0;">
-      <p style="margin:0 0 10px;color:#9CA3AF;font-size:10.5px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
-        What we took from your site
-      </p>
+    <td class="gutter" style="padding:4px 34px 8px;">
+      <p class="t-primary" style="margin:0 0 6px;color:#26272B;font-size:15px;font-weight:700;">What I took from your site</p>
       <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
         {% for f in facts %}
         <tr>
-          <td class="rule" style="padding:9px 0;border-bottom:1px solid #F1F1F3;">
-            <p style="margin:0 0 2px;color:#9CA3AF;font-size:11px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;">
-              {{ f.label }}
-            </p>
-            <p class="t-primary" style="margin:0;color:#26272B;font-size:14px;line-height:1.6;">{{ f.value }}</p>
+          <td class="rule" style="padding:9px 0;border-bottom:1px solid #F1F0F5;">
+            <p class="t-muted" style="margin:0 0 1px;color:#7A7589;font-size:12.5px;">{{ f.label }}</p>
+            <p class="t-primary" style="margin:0;color:#26272B;font-size:14.5px;line-height:1.6;">{{ f.value }}</p>
           </td>
         </tr>
         {% endfor %}
@@ -82,61 +74,56 @@
   </tr>
   {% endif %}
 
-  {% if gaps %}
   <tr>
-    <td class="gutter" style="padding:22px 34px 0;">
+    <td class="gutter" style="padding:16px 34px 0;">
+      {% if gaps %}
       {#
         The ask, and the reason this email is worth opening. These are the questions a
         buyer asks that nothing on their site answers, so nothing the team writes can
         answer them either - and a founder can close the whole list in one reply.
       #}
-      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"
-             style="background:#FDF8EC;border:1px solid #F0E3BE;border-radius:12px;">
-        <tr>
-          <td style="padding:16px 18px;">
-            <p style="margin:0 0 6px;color:#8A6D1F;font-size:10.5px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
-              Your site does not say
-            </p>
-            <p style="margin:0 0 8px;color:#5F4D1A;font-size:14px;line-height:1.65;">{{ gaps }}</p>
-            <p style="margin:0;color:#8A6D1F;font-size:13px;line-height:1.6;">
-              Reply with any of these and the whole team writes with them from then on.
-            </p>
-          </td>
-        </tr>
-      </table>
-    </td>
-  </tr>
-  {% endif %}
-
-  {% if competitors %}
-  <tr>
-    <td class="gutter" style="padding:22px 34px 0;">
-      <p style="margin:0 0 8px;color:#9CA3AF;font-size:10.5px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
-        Who we are watching
+      <p class="t-primary" style="{{ p }}">
+        <strong>What your site does not say:</strong> {{ gaps }}. Reply with any of these and
+        the whole team writes with them from then on.
       </p>
-      <p class="t-primary" style="margin:0;color:#26272B;font-size:14px;line-height:1.6;">{{ competitors }}</p>
+      {% endif %}
+
+      {% if competitors %}
+      <p class="t-primary" style="{{ p }}">
+        <strong>Who we are watching:</strong> {{ competitors }}.
+      </p>
+      {% endif %}
     </td>
   </tr>
-  {% endif %}
 
   <tr>
-    <td class="gutter" style="padding:26px 34px 30px;">
+    <td align="center" style="padding:10px 34px 26px;">
       {#
         A single button. Two calls to action in a welcome email means neither is the one
         thing to do next, and the one thing to do next is to say something to Alex.
       #}
       <table role="presentation" cellpadding="0" cellspacing="0" border="0">
         <tr>
-          <td style="background:#0F0F12;border-radius:10px;">
-            <a href="{{ app_url }}" style="display:inline-block;padding:13px 26px;color:#ffffff;font-size:15px;font-weight:600;text-decoration:none;">
+          <td style="background:#5B3DF5;border-radius:10px;">
+            <a href="{{ app_url }}" style="display:inline-block;padding:13px 28px;color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;">
               Open your workspace
             </a>
           </td>
         </tr>
       </table>
-      <p class="t-muted" style="margin:14px 0 0;color:#9CA3AF;font-size:13px;line-height:1.6;">
-        Anything above wrong? Tell Alex and it is corrected everywhere at once.
+    </td>
+  </tr>
+
+  <tr>
+    <td class="gutter" style="padding:0 34px 30px;">
+      <p class="t-primary" style="{{ p }}">
+        Anything above wrong? Tell me and it is corrected everywhere at once.
       </p>
+      <p class="t-primary" style="margin:0;color:#26272B;font-size:15px;line-height:1.5;">Alex</p>
+      <p class="t-muted" style="margin:0 0 16px;color:#7A7589;font-size:13px;">Chief of Staff, Agentra</p>
+      {% if brand_mark %}
+      <img src="{{ brand_mark }}" width="28" height="28" alt="Agentra" style="display:block;width:28px;height:28px;" />
+      {% endif %}
     </td>
   </tr>
 </table>

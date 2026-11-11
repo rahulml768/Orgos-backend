@@ -210,6 +210,8 @@ async def send_welcome_email(
             "primary_message": brand.get("primary_message") or "",
             # FRONTEND_URL is the origin the founder is actually signed in on.
             "app_url": app_url or FRONTEND_URL,
+            # The small mark under Alex's name, served by the site itself.
+            "brand_mark": f"{FRONTEND_URL.rstrip('/')}/brand/agentra-mark.png",
         },
         subtype=MessageType.html,
     )

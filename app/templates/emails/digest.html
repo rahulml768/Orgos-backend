@@ -5,14 +5,14 @@
   {# Whether this needs the founder at all, decided in the preview pane. Reading a digest
      to discover that none of it needed you is how an unprompted email stops being opened. #}
   {% if action_count > 0 %}
-  <div style="margin-top:16px;display:inline-block;background:#7C3AED;border-radius:999px;padding:6px 14px;">
+  <div style="margin-top:16px;display:inline-block;background:#5B3DF5;border-radius:999px;padding:6px 14px;">
     <span style="color:#ffffff;font-size:12.5px;font-weight:700;">
       {{ action_count }} thing{{ 's' if action_count != 1 else '' }} need{{ '' if action_count != 1 else 's' }} you
     </span>
   </div>
   {% else %}
-  <div style="margin-top:16px;display:inline-block;background:rgba(255,255,255,0.09);border-radius:999px;padding:6px 14px;">
-    <span style="color:#D1D5DB;font-size:12.5px;font-weight:600;">Nothing needs you right now</span>
+  <div class="chip" style="margin-top:16px;display:inline-block;background:#F1F0F5;border-radius:999px;padding:6px 14px;">
+    <span class="t-muted" style="color:#5F5A6E;font-size:12.5px;font-weight:600;">Nothing needs you right now</span>
   </div>
   {% endif %}
 {% endblock %}

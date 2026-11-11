@@ -8,9 +8,9 @@
     knows the answer before deciding whether to download a spreadsheet.
   #}
   {% if stat_value %}
-  <div style="margin-top:16px;display:inline-block;background:rgba(255,255,255,0.09);border-radius:999px;padding:6px 14px;">
-    <span style="color:#ffffff;font-size:12.5px;font-weight:700;">{{ stat_value }}</span>
-    {% if stat_label %}<span style="color:#9CA3AF;font-size:12.5px;font-weight:500;"> · {{ stat_label }}</span>{% endif %}
+  <div class="chip" style="margin-top:16px;display:inline-block;background:#F1EDFF;border-radius:999px;padding:6px 14px;">
+    <span class="t-primary" style="color:#3F25C9;font-size:12.5px;font-weight:700;">{{ stat_value }}</span>
+    {% if stat_label %}<span class="t-muted" style="color:#7A7589;font-size:12.5px;font-weight:500;"> · {{ stat_label }}</span>{% endif %}
   </div>
   {% endif %}
 {% endblock %}
@@ -53,8 +53,8 @@
     <table role="presentation" cellpadding="0" cellspacing="0" border="0">
       <tr>
         <td style="vertical-align:middle;padding-right:11px;">
-          <div style="width:34px;height:34px;border-radius:9px;background:#0F0F12;text-align:center;line-height:34px;">
-            <span style="color:#A78BFA;font-size:11px;font-weight:800;letter-spacing:0.04em;">XLS</span>
+          <div style="width:34px;height:34px;border-radius:9px;background:#F1EDFF;text-align:center;line-height:34px;">
+            <span style="color:#5B3DF5;font-size:11px;font-weight:800;letter-spacing:0.04em;">XLS</span>
           </div>
         </td>
         <td style="vertical-align:middle;">
