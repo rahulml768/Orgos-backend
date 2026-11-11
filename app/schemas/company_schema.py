@@ -100,6 +100,8 @@ class CreateCompanyRequest(BaseModel):
 
 class UpdateCompanyProfileRequest(CompanyProfileFields):
     name: Optional[str] = None
+    #: The company's logo as a small image data URL; an empty string removes it.
+    logo_url: Optional[str] = None
 
 
 class CompanyGuardrailsRequest(BaseModel):

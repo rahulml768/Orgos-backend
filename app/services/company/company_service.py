@@ -1,7 +1,7 @@
 from uuid import UUID
 from app.repositories.company_repository import CompanyRepository
 from app.repositories.search_config_repository import SearchConfigRepository
-from app.core.exceptions import NotFoundException
+from app.core.exceptions import BadRequestException, NotFoundException
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -11,6 +11,24 @@ _SEARCH_FIELDS = (
     "must_include_topics", "must_exclude_topics",
 )
 
+
+
+# What a logo may be. A data URL of a raster image, small enough to sit in a row and be sent
+# with every page load; SVG is left out because it can carry script.
+_LOGO_TYPES = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
+MAX_LOGO_CHARS = 300_000
+
+
+def clean_logo(value) -> str | None:
+    """The logo to store, None to remove it. Raises for anything that is not a small image."""
+    raw = (value or "").strip() if isinstance(value, str) else ""
+    if not raw:
+        return None
+    if not raw.startswith(_LOGO_TYPES):
+        raise BadRequestException("The logo must be a PNG, JPG or WebP image.")
+    if len(raw) > MAX_LOGO_CHARS:
+        raise BadRequestException("That logo is too large. Use a smaller image.")
+    return raw
 
 class CompanyService:
 
@@ -43,6 +61,7 @@ class CompanyService:
             # back - a field that silently forgets what it was told is worse than one that
             # was never offered.
             "timezone": company.get("timezone"),
+            "logo_url": company.get("logo_url"),
             "onboarding_completed": company.get("onboarding_completed"),
             "created_at": company.get("created_at"),
             "target_audience": cfg.get("target_audience") or [],
@@ -74,6 +93,16 @@ class CompanyService:
 
         if company_update:
             company = self._company_repo.update(UUID(company_id), company_update)
+
+        if "logo_url" in data:
+            # Its own update: until migration 139 has run the column does not exist, and that
+            # must not take the name and the rest of the profile down with it.
+            logo = clean_logo(data["logo_url"])
+            try:
+                company = self._company_repo.update(UUID(company_id), {"logo_url": logo}) or company
+            except Exception as e:
+                log.warning(f"logo not saved for {company_id}: {e}")
+                raise BadRequestException("Logos are not available yet - try again shortly.")
 
         search_update = self._search_payload(data)
         if search_update:
