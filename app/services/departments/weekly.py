@@ -979,7 +979,7 @@ class WeeklyReview:
                 before: list[str] | None = None) -> None:
         """One message, in the department's standing weekly thread."""
         from app.repositories.agent_repository import AgentRepository
-        from app.services.social.digest_delivery import deliver, titled
+        from app.services.social.digest_delivery import deliver, is_new_company, titled
 
         team = {n.get("role"): n for n in AgentRepository().get_by_department(dept["id"]) or []}
         analyst = (team.get(charter.analyst_role) or {}).get("name")
@@ -1045,4 +1045,5 @@ class WeeklyReview:
                 subject=titled(company, f"{dept['name']} - weekly report"),
                 kind="department_report", subject_id=str(dept["id"]),
                 chat_title=f"{dept['name']} - weekly", broadcast=False,
+                email=not is_new_company(company),
                 chat_body=short + (f"\n\n{output}" if output else ""))

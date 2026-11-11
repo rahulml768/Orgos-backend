@@ -830,7 +830,11 @@ class InitiativeRunner:
             # started from a chat (CeoAgent._start_initiative gives that chat this ref).
             kind="initiative", subject_id=str(step.get("initiative_id")),
             chat_title=name, broadcast=False, chat_body=chat_body,
-            chat_message_id=step.get("report_id"))
+            chat_message_id=step.get("report_id"),
+            # A step that went fine is read in the chat and in Activity. Only one that needs
+            # the founder - a yes to give, something to answer, work that got stuck - earns
+            # an email of its own.
+            email=bool(approvals) or bool(result.get("needs_founder")) or result.get("status") != "done")
 
 
 def message(step: dict, result: dict, approvals: list[dict],

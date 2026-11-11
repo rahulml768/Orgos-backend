@@ -79,6 +79,20 @@ def brand(company: dict | None) -> str:
     return ((company or {}).get("name") or "").strip()
 
 
+def is_new_company(company: dict | None, days: int = 3) -> bool:
+    """Signed up in the last few days. A first week of reports is read in the app, where the
+    founder is already looking; an inbox that fills the minute they sign up teaches them to
+    ignore it."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        made = datetime.fromisoformat(str((company or {}).get("created_at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if made.tzinfo is None:
+        made = made.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - made < timedelta(days=days)
+
+
 def titled(company: dict | None, what: str) -> str:
     """`"Northwind - morning briefing"`, or just `"Morning briefing"` when we have no name."""
     name = brand(company)
@@ -186,8 +200,13 @@ def deliver(
     broadcast: bool = True,
     chat_body: str | None = None,
     chat_message_id: str | None = None,
+    email: bool = True,
 ) -> dict:
     """Put one digest in front of the founder everywhere we can reach them.
+
+    `email=False` keeps it out of the inbox only: the chat thread, the in-app copy and the
+    other channels are unchanged. For reports that are worth reading in the app but not worth
+    a mail of their own.
 
     `kind`/`subject_id` tag the in-app copy so the dashboard can tell a morning briefing
     from a meeting brief, and so a brief about a meeting can be traced back to it.
@@ -344,8 +363,8 @@ def deliver(
             except Exception as e:
                 log.debug(f"digest in-app save skipped: {e}")
 
-        email = owner_email(owner)
-        if email:
+        to_address = owner_email(owner) if email else ""
+        if to_address:
             try:
                 import asyncio
                 from app.core.email import send_digest_email
@@ -363,13 +382,13 @@ def deliver(
                 # that reports success it did not have is worse than one that fails loudly,
                 # because nobody goes looking.
                 ok = asyncio.run(send_digest_email(
-                    email, subject, body, eyebrow=_EYEBROWS.get(kind, "From Alex")))
+                    to_address, subject, body, eyebrow=_EYEBROWS.get(kind, "From Alex")))
                 if not ok:
                     # SMTP is not a way out of every host (Render blocks its ports), and
                     # the founder then gets nothing by mail while the briefing is written
                     # every day. The company's own connected Gmail goes out over HTTPS.
                     ok = _send_through_connected_gmail(
-                        company_id, email, subject, body, _EYEBROWS.get(kind, "From Alex"))
+                        company_id, to_address, subject, body, _EYEBROWS.get(kind, "From Alex"))
                 sent["email"] = bool(ok)
             except Exception as e:
                 log.warning(f"digest owner email failed: {e}")
