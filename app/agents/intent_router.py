@@ -468,9 +468,12 @@ WINDOWED_ROLES: frozenset[str] = frozenset({
 ROLE_CATALOG: dict[str, str] = {
     # ── Marketing ──
     "content_writer": "LONG-FORM and off-platform copy - blogs, articles, ebooks, scripts, newsletters, website and page copy, and anything that has to be grounded in fresh research. NOT a post for a named platform: a LinkedIn post, a tweet or an Instagram caption is ONE job that social_media_manager does end to end, first draft included, and splitting it in two costs a hand-off and gains nothing. Blake still writes the base copy when several platforms must say the same thing, or when the piece stands on research somebody has to do first. NOT landing pages (those are demand_gen_specialist). NOT a reply to a comment or DM: answering a real person under our own post is community work, judged on their words and our history with them, and it belongs to social_media_manager however much it looks like writing",
-    "seo_specialist": "SEO - ORGANIC search, which costs nothing per visit: the keywords a "
-                       "page can RANK for, meta tags, on-page optimisation, rankings, site audits. "
-                       "A keyword that SPENDS money is not this",
+    "seo_specialist": "SEO - ORGANIC search, which costs nothing per visit, all of it: technical "
+                       "SEO (crawling, indexing, robots.txt, sitemaps, speed, structured data, "
+                       "site audits), the keywords a page can RANK for, keyword research and the "
+                       "brief an article is written from, meta tags, on-page optimisation, "
+                       "rankings, links and local presence. A keyword that SPENDS money is not "
+                       "this, and being cited by AI answer engines is geo_specialist",
     "research_analyst": "evidence research - competitor dossiers, market sizing, fact-checking a claim, comparing options, what users are saying. Hands back sourced findings, NOT copy or strategy. An INFLUENCER shortlist is not a prospect list: it is judged on audience, engagement and fit with how we already post, which is read off the social accounts - social_media_manager owns it. And a list of COMPANIES TO SELL TO is not research either, however much researching it takes: sales_development_rep owns it, because their list is written into the pipeline with a stage, a score and any warm path we already have, where a findings document is read once and cannot be worked",
     "marketing_analyst": "OUR OWN web analytics over a period - Google Analytics (GA4), Search "
                           "Console, organic traffic and channel reports from those tools. NOT "
@@ -529,9 +532,11 @@ ROLE_CATALOG: dict[str, str] = {
 # dossier was offered to HR: research_analyst had no entry, so nothing tied it to Marketing.
 
 
-#: Where work for a retired lead goes instead. None: the department, planned by the director.
-_RETIRED_LEAD_STANDIN: dict[str, str | None] = {
+#: Where work for a retired role goes instead (modules.RETIRED). None: the department, planned
+#: by the director.
+_RETIRED_STANDIN: dict[str, str | None] = {
     "social_lead": "social_media_manager", "seo_lead": None, "content_lead": None,
+    "technical_seo_specialist": "seo_specialist", "keyword_seo_specialist": "seo_specialist",
 }
 
 
@@ -565,7 +570,7 @@ def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
         # founder who should do it. They already told us: Blake.
         name = (node.get("name") or "").strip()
         roles[role] = f"{name} - {desc}" if name else desc
-    return roles if roles else {r: d for r, d in ROLE_CATALOG.items() if r not in _RETIRED_LEAD_STANDIN}
+    return roles if roles else {r: d for r, d in ROLE_CATALOG.items() if r not in _RETIRED_STANDIN}
 
 
 def _role_departments(agents: list[dict]) -> dict[str, set[str]]:
@@ -1300,8 +1305,8 @@ class IntentRouter:
         # A retired team lead is never a delegate (see modules.RETIRED): multi-channel social
         # goes to the social media manager, who runs organic social end to end; work that spans
         # a whole team goes to the department, where the director splits it.
-        if (decision.role or "").strip().lower() in _RETIRED_LEAD_STANDIN:
-            decision = replace(decision, role=_RETIRED_LEAD_STANDIN[decision.role.strip().lower()])
+        if (decision.role or "").strip().lower() in _RETIRED_STANDIN:
+            decision = replace(decision, role=_RETIRED_STANDIN[decision.role.strip().lower()])
 
         log.info(
             f"IntentRouter[{decision.source}] action={decision.action} "

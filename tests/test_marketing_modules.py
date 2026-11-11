@@ -18,15 +18,15 @@ EVERYONE = [
     "marketing_director", "brand_strategist", "research_analyst", "marketing_analyst",
     "content_writer", "longform_writer", "copywriter", "creative_designer",
     "presentation_specialist", "brand_voice_specialist",
-    "seo_specialist", "technical_seo_specialist", "keyword_seo_specialist",
-    "geo_specialist",
+    "seo_specialist", "geo_specialist",
     "social_media_manager", "linkedin_specialist", "twitter_specialist",
     "instagram_specialist", "reddit_specialist",
     "campaign_manager", "meta_ads_manager", "google_ads_manager", "demand_gen_specialist",
     "email_marketing_manager", "account_manager"]
-#: The team leads are retired (modules.RETIRED) but the catalog template still lists them, as
-#: an older database does. They must never be installed from it.
-LEADS = ["content_lead", "seo_lead", "social_lead"]
+#: Retired roles (modules.RETIRED): the team leads, and the two SEO slices merged back into
+#: Reese. The catalog template still lists them, as an older database does; they must never be
+#: installed from it.
+LEADS = ["content_lead", "seo_lead", "social_lead", "technical_seo_specialist", "keyword_seo_specialist"]
 TEMPLATE = [{"name": r.title(), "role": r, "system_prompt": f"You are {r}."} for r in EVERYONE + LEADS]
 
 
@@ -46,7 +46,8 @@ def test_core_is_always_installed_and_a_choice_adds_only_what_was_picked():
 def test_a_choice_keeps_core_plus_the_picked_modules_and_anyone_the_map_does_not_know():
     extra = {"name": "New", "role": "brand_new_role", "system_prompt": "x"}
     kept = {e["role"] for e in mods.keep("Marketing", TEMPLATE + [extra], ["seo"])}
-    assert {"marketing_director", "seo_specialist", "technical_seo_specialist", "brand_new_role"} <= kept
+    assert {"marketing_director", "seo_specialist", "geo_specialist", "brand_new_role"} <= kept
+    assert not kept & {"technical_seo_specialist", "keyword_seo_specialist"}
     assert not kept & {"social_lead", "content_lead", "seo_lead", "campaign_manager", "reddit_specialist"}
     kept_default = {e["role"] for e in mods.keep("Marketing", TEMPLATE, None)}
     assert kept_default == set(mods.wanted_roles("Marketing", ["content"]))      # not everyone
@@ -104,7 +105,7 @@ def test_installing_marketing_with_a_choice_installs_core_plus_what_was_picked(q
     _service(created).install_departments("co", ["t1"], modules=["seo"])
     assert "marketing_director" in created and "seo_specialist" in created
     assert not set(created) & {"social_lead", "content_lead", "seo_lead", "campaign_manager"}
-    assert len(created) == 4 + 4                                  # core + seo, no lead
+    assert len(created) == 4 + 2                                  # core + Reese and Gia
     assert quiet == ["d1"]
 
 

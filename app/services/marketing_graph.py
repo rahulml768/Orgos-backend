@@ -63,7 +63,7 @@ _FIELDS = {
     "meta_ads_manager": "Meta paid social (Facebook & Instagram)",
     "google_ads_manager": "Google Search, Display & Performance Max",
     "research_analyst": "Market & competitor research",
-    "seo_specialist": "SEO - rankings reports, links and local",
+    "seo_specialist": "SEO - technical, keywords, rankings and links",
     "content_writer": "Content - short social copy and the calendar",
     "brand_voice_specialist": "Brand voice & messaging",
     "email_marketing_manager": "Email marketing & automation",

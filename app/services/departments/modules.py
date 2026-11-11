@@ -19,7 +19,14 @@ from __future__ import annotations
 #: The director hands work to the specialists directly (the graph already wires a team under
 #: the director when its lead is absent). Kept here, not deleted from the catalog, so an older
 #: workspace that still has them can be recognised and moved over (migration 140).
-RETIRED: frozenset[str] = frozenset({"content_lead", "seo_lead", "social_lead"})
+#:
+#: Technical SEO (Tess) and keyword SEO (Kit) were slices of Reese's own machinery with her tools
+#: cut down (agents/marketing/scoped.py): three people for one discipline, and a request that
+#: needed both halves was split in two and handed back as two answers. Reese does SEO whole
+#: again (migration 141); GEO stays its own person, because being cited by AI answer engines
+#: is a different outcome from ranking.
+RETIRED: frozenset[str] = frozenset({"content_lead", "seo_lead", "social_lead",
+                                     "technical_seo_specialist", "keyword_seo_specialist"})
 
 #: department name -> its modules. Only Marketing is split today; any other department
 #: installs whole.
@@ -33,9 +40,8 @@ MODULES: dict[str, list[dict]] = {
          "roles": ["content_writer", "longform_writer", "copywriter",
                    "creative_designer", "presentation_specialist", "brand_voice_specialist"]},
         {"key": "seo", "label": "SEO",
-         "about": "Technical SEO, keyword research, being cited by AI search (GEO) and the briefs articles are written from.",
-         "roles": ["seo_specialist", "technical_seo_specialist",
-                   "keyword_seo_specialist", "geo_specialist"]},
+         "about": "SEO from technical fixes to keywords and the briefs articles are written from, and being cited by AI search (GEO).",
+         "roles": ["seo_specialist", "geo_specialist"]},
         {"key": "social", "label": "Social media",
          "about": "LinkedIn, X, Instagram and Reddit - posts, replies and the calendar.",
          "roles": ["social_media_manager", "linkedin_specialist",

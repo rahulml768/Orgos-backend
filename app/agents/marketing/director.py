@@ -515,7 +515,7 @@ class MarketingDirector(EmployeeAgent):
     _ROLE_OWNERSHIP = {
         "demand_gen_specialist": "Owns conversion and demand generation: the FULL landing page end-to-end (offer, copy, layout, SEO elements, form), offer/CTA/form optimization, A/B test planning, visitor-to-lead funnel drop-offs, and attribution of captured leads to sources. Do not split a landing-page request across other specialists; this is the single owner for it.",
         "content_writer": "Writes copy - blog posts, emails, ad copy, social drafts. NOT landing pages (that's demand_gen_specialist) and not SEO strategy (that's seo_specialist).",
-        "seo_specialist": "Owns organic search - keyword research, technical/on-page audits, content gap analysis. Not landing pages themselves.",
+        "seo_specialist": "Owns organic search whole - technical and on-page audits, keyword research and the briefs articles are written from, content gaps, rankings, links and local. Not landing pages themselves, and not AI-search citations (geo_specialist).",
         "creative_designer": "Produces real image/graphic FILES - ad creatives, blog headers, social images, infographics, mockups, resizes, edits, templates, thumbnails, campaign stills. NOT slide decks (presentation_specialist). Not full landing pages (demand_gen_specialist).",
         "marketing_analyst": "Broad traffic/analytics reporting - GA4, Search Console and cross-campaign performance. Demand-gen asset optimization, landing-page funnel drop-offs, A/B plans, and captured-lead source attribution belong to demand_gen_specialist.",
         "social_media_manager": ("Owns organic social end to end: adapts content to each platform, "
