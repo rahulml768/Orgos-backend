@@ -487,7 +487,7 @@ ROLE_CATALOG: dict[str, str] = {
     "brand_voice_specialist": "how the company SOUNDS - tone, vocabulary, personality and messaging guidelines that writers follow",
     "campaign_manager": "ONE named campaign - its offer, dates, channels and budget as the founder set them - run end to end across its channels. NOT the marketing plan for a period, NOT 'what should marketing do', NOT a launch that needs several teams' work: those are the whole department's, so the role is left empty and the director plans it and gives each team its part",
     "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
-    "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence",
+    "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence - and staying in touch with existing customers: renewal, expansion and win-back emails",
     "social_media_manager": "organic social END TO END - WRITING the post itself (first draft included, from the brand profile and what is on file), GETTING ITS IMAGE (she asks the designer directly, so a post that wants a picture is still one job and never a reason to hand the request to the department), platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); evergreen recycle of copy already on file; and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
     "seo_lead": "the SEO team as a whole - a technical check of a site AND keyword research / a keyword brief / which article to write next for organic search, rankings and links, AND being found and recommended by AI assistants (ChatGPT, Google AI Overviews, Perplexity). Plans the SEO month and splits the work between technical SEO, keyword SEO and GEO, then hands back each one's findings",
     "geo_specialist": "GEO - whether and why AI assistants (ChatGPT, Google AI Overviews, Perplexity, Gemini) cite or recommend the company: what an answer engine would need to see on the site, what is missing, how to be the answer to 'best X tool' questions. NOT brand positioning and NOT classic rankings",
@@ -537,6 +537,9 @@ ROLE_CATALOG: dict[str, str] = {
 _RETIRED_STANDIN: dict[str, str | None] = {
     "social_lead": "social_media_manager", "seo_lead": None, "content_lead": None,
     "technical_seo_specialist": "seo_specialist", "keyword_seo_specialist": "seo_specialist",
+    "longform_writer": "content_writer", "copywriter": "content_writer",
+    "linkedin_specialist": "social_media_manager", "twitter_specialist": "social_media_manager",
+    "instagram_specialist": "social_media_manager", "account_manager": "email_marketing_manager",
 }
 
 

@@ -16,17 +16,17 @@ from app.services.departments import modules as mods
 
 EVERYONE = [
     "marketing_director", "brand_strategist", "research_analyst", "marketing_analyst",
-    "content_writer", "longform_writer", "copywriter", "creative_designer",
-    "presentation_specialist", "brand_voice_specialist",
+    "content_writer", "creative_designer", "presentation_specialist", "brand_voice_specialist",
     "seo_specialist", "geo_specialist",
-    "social_media_manager", "linkedin_specialist", "twitter_specialist",
-    "instagram_specialist", "reddit_specialist",
+    "social_media_manager", "reddit_specialist",
     "campaign_manager", "meta_ads_manager", "google_ads_manager", "demand_gen_specialist",
-    "email_marketing_manager", "account_manager"]
+    "email_marketing_manager"]
 #: Retired roles (modules.RETIRED): the team leads, and the two SEO slices merged back into
 #: Reese. The catalog template still lists them, as an older database does; they must never be
 #: installed from it.
-LEADS = ["content_lead", "seo_lead", "social_lead", "technical_seo_specialist", "keyword_seo_specialist"]
+LEADS = ["content_lead", "seo_lead", "social_lead", "technical_seo_specialist", "keyword_seo_specialist",
+         "longform_writer", "copywriter", "linkedin_specialist", "twitter_specialist",
+         "instagram_specialist", "account_manager"]
 TEMPLATE = [{"name": r.title(), "role": r, "system_prompt": f"You are {r}."} for r in EVERYONE + LEADS]
 
 
@@ -113,7 +113,7 @@ def test_installing_without_a_choice_installs_core_and_content_not_everyone(quie
     created = []
     _service(created).install_departments("co", ["t1"])
     assert sorted(created) == sorted(mods.wanted_roles("Marketing", ["content"]))
-    assert len(created) == 4 + 6 and "content_lead" not in created
+    assert len(created) == 4 + 4 and "content_lead" not in created
 
 
 def test_adding_a_module_later_adds_only_the_people_the_team_does_not_have(quiet, monkeypatch):

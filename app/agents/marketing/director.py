@@ -514,7 +514,7 @@ class MarketingDirector(EmployeeAgent):
     # DB system_prompt sentence when a role has one.
     _ROLE_OWNERSHIP = {
         "demand_gen_specialist": "Owns conversion and demand generation: the FULL landing page end-to-end (offer, copy, layout, SEO elements, form), offer/CTA/form optimization, A/B test planning, visitor-to-lead funnel drop-offs, and attribution of captured leads to sources. Do not split a landing-page request across other specialists; this is the single owner for it.",
-        "content_writer": "Writes copy - blog posts, emails, ad copy, social drafts. NOT landing pages (that's demand_gen_specialist) and not SEO strategy (that's seo_specialist).",
+        "content_writer": "Writes everything that is words - long-form articles, blog posts and case studies, and conversion copy: ad copy, email sequences, headlines and calls to action. NOT landing pages (that's demand_gen_specialist) and not SEO strategy (that's seo_specialist).",
         "seo_specialist": "Owns organic search whole - technical and on-page audits, keyword research and the briefs articles are written from, content gaps, rankings, links and local. Not landing pages themselves, and not AI-search citations (geo_specialist).",
         "creative_designer": "Produces real image/graphic FILES - ad creatives, blog headers, social images, infographics, mockups, resizes, edits, templates, thumbnails, campaign stills. NOT slide decks (presentation_specialist). Not full landing pages (demand_gen_specialist).",
         "marketing_analyst": "Broad traffic/analytics reporting - GA4, Search Console and cross-campaign performance. Demand-gen asset optimization, landing-page funnel drop-offs, A/B plans, and captured-lead source attribution belong to demand_gen_specialist.",
@@ -537,7 +537,7 @@ class MarketingDirector(EmployeeAgent):
         "brand_strategist": "Defines company positioning, category, and messaging pillars - the strategic foundation other writers build on.",
         "brand_voice_specialist": "Owns tone/voice consistency - the style guide, and reviewing copy against it.",
         "campaign_manager": "Plans and coordinates a full campaign's budget/channels - the orchestrator across ad channels, not a single asset.",
-        "email_marketing_manager": "Runs email programs - segmentation, automated flows, deliverability.",
+        "email_marketing_manager": "Runs email programs - segmentation, automated flows, deliverability - and keeps existing customers close: renewal, expansion and win-back emails.",
         "meta_ads_manager": "Paid social campaigns on Facebook/Instagram.",
         "google_ads_manager": "Paid search/display campaigns on Google Ads.",
         "research_analyst": "Competitor dossiers, market research, fact-checking claims before publish.",

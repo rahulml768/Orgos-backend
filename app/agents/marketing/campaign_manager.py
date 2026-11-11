@@ -98,7 +98,7 @@ class CampaignManager(EmployeeAgent):
             "when those integrations are connected. "
             "Delegate email program execution to Elliot (email_marketing_manager) - segments, flows, "
             "cadence, sends - not copy writing (Blake). For organic social publishing, delegate to Quinn "
-            "(social_media_manager). For key-account context, pull Avery (account_manager).\n"
+            "(social_media_manager). For existing customers, pull Elliot (email_marketing_manager).\n"
             "5) launch_campaign for any paid spend - it ALWAYS goes through human approval; never "
             "claim a campaign is live before approval.\n"
             "6) Once live, check_performance and optimise (reallocate / pause / scale).\n"

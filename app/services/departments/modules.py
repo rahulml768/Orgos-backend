@@ -25,8 +25,18 @@ from __future__ import annotations
 #: needed both halves was split in two and handed back as two answers. Reese does SEO whole
 #: again (migration 141); GEO stays its own person, because being cited by AI answer engines
 #: is a different outcome from ranking.
-RETIRED: frozenset[str] = frozenset({"content_lead", "seo_lead", "social_lead",
-                                     "technical_seo_specialist", "keyword_seo_specialist"})
+#:
+#: The same for writing and social: Wren (long-form) and Cody (conversion copy) were slices of
+#: Blake, and Lena, Theo and Ivy (LinkedIn, X, Instagram) slices of Quinn - Blake writes and
+#: Quinn runs every channel again (migration 142). Avery's key-account work is Elliot's now:
+#: for a young company, existing customers are reached by email.
+RETIRED: frozenset[str] = frozenset({
+    "content_lead", "seo_lead", "social_lead",
+    "technical_seo_specialist", "keyword_seo_specialist",
+    "longform_writer", "copywriter",
+    "linkedin_specialist", "twitter_specialist", "instagram_specialist",
+    "account_manager",
+})
 
 #: department name -> its modules. Only Marketing is split today; any other department
 #: installs whole.
@@ -37,19 +47,18 @@ MODULES: dict[str, list[dict]] = {
          "roles": ["marketing_director", "brand_strategist", "research_analyst", "marketing_analyst"]},
         {"key": "content", "label": "Content",
          "about": "Articles, blog posts, ad and email copy, design, slide decks and the brand voice.",
-         "roles": ["content_writer", "longform_writer", "copywriter",
-                   "creative_designer", "presentation_specialist", "brand_voice_specialist"]},
+         "roles": ["content_writer", "creative_designer", "presentation_specialist",
+                   "brand_voice_specialist"]},
         {"key": "seo", "label": "SEO",
          "about": "SEO from technical fixes to keywords and the briefs articles are written from, and being cited by AI search (GEO).",
          "roles": ["seo_specialist", "geo_specialist"]},
         {"key": "social", "label": "Social media",
          "about": "LinkedIn, X, Instagram and Reddit - posts, replies and the calendar.",
-         "roles": ["social_media_manager", "linkedin_specialist",
-                   "twitter_specialist", "instagram_specialist", "reddit_specialist"]},
+         "roles": ["social_media_manager", "reddit_specialist"]},
         {"key": "paid", "label": "Paid and campaigns",
          "about": "Meta and Google ads, landing pages, email programmes and key accounts.",
          "roles": ["campaign_manager", "meta_ads_manager", "google_ads_manager",
-                   "demand_gen_specialist", "email_marketing_manager", "account_manager"]},
+                   "demand_gen_specialist", "email_marketing_manager"]},
     ],
 }
 
