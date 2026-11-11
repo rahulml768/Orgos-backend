@@ -35,6 +35,10 @@ ACTIONS: dict[str, tuple[str, str]] = {
     "step_blocked": ("got stuck on the step", "action"),
     "integration_connected": ("connected", "action"),
     "integration_disconnected": ("disconnected", "action"),
+    "onboarding_completed": ("finished setting up", "action"),
+    "playbook_started": ("started writing your Marketing playbook", "action"),
+    "playbook_ready": ("finished your Marketing playbook", "action"),
+    "playbook_failed": ("paused your Marketing playbook", "action"),
 }
 ACTOR_TYPES = ("human", "agent", "system")
 

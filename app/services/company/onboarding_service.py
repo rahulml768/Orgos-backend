@@ -880,6 +880,11 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
             raise BadRequestException("Install at least one active department before finishing setup.")
         updated = self._company_repo.update(UUID(company_id), {"onboarding_completed": True})
         log.info(f"Onboarding completed for company {company_id}")
+        from app.services.company import activity_log
+        activity_log.record(
+            company_id, "onboarding_completed", actor_type="human", actor_name="You",
+            entity_type="company", entity_id=company_id, entity_title=(updated or {}).get("name") if isinstance(updated, dict) else None,
+        )
         # Everything below is follow-up work - a research re-kick and the welcome email -
         # and none of it is something the founder is waiting to see. It ran inline, so the
         # "Launch dashboard" button sat spinning for as long as a site crawl and an email

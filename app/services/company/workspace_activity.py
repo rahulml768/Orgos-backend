@@ -188,13 +188,18 @@ def feed(company_id: str, *, limit: int = 40, before: str | None = None,
     from app.services.company import activity_log
     cutoff = _at(before)
     try:
-        q = (supabase.table("activity_log").select("*").eq("company_id", company_id)
-             .in_("action", activity_log.actions_for(kind)))
+        # The tab filter is applied here, not in the query: filtering by a list of enum values
+        # fails outright when one of them is not in the database's enum yet (a migration not
+        # run), and one missing value must not take the whole feed down.
+        q = supabase.table("activity_log").select("*").eq("company_id", company_id)
         if department_id:
             q = q.eq("department_id", department_id)
         if cutoff:
             q = q.lt("created_at", cutoff.isoformat())
-        rows = q.order("created_at", desc=True).limit(limit).execute().data or []
+        rows = q.order("created_at", desc=True).limit(limit * 4 if kind else limit).execute().data or []
+        if kind:
+            wanted = set(activity_log.actions_for(kind))
+            rows = [r for r in rows if r.get("action") in wanted][:limit]
     except Exception as e:  # the table does not exist until the migration has been run
         log.info(f"activity_log unavailable, using the assembled feed: {e}")
         return _derived_feed(company_id, limit=limit, before=before, department_id=department_id, kind=kind)
