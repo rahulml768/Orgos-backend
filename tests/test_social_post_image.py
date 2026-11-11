@@ -109,6 +109,10 @@ def _quinn(monkeypatch):
     monkeypatch.setattr(SocialMediaManager, "_dept_id", property(lambda self: None))
     monkeypatch.setattr(SocialMediaManager, "_auto_save", lambda self, *a, **k: None)
     q.account_post_limits = lambda: dict(q.POST_LIMITS)
+    # Instagram is not run right now (ACTIVE_PLATFORMS); its rules are kept for the day it is,
+    # so these tests switch it on.
+    import app.agents.marketing.social_media_manager as smm
+    monkeypatch.setattr(smm, "ACTIVE_PLATFORMS", smm.ACTIVE_PLATFORMS + ("instagram",))
     return q
 
 
@@ -171,7 +175,9 @@ def test_scheduling_keeps_full_valid_linkedin_copy(monkeypatch):
 
 def test_scheduling_checks_final_rewritten_copy_against_x_limit(monkeypatch):
     q = _quinn(monkeypatch)
-    q.improve_before_showing = lambda copy, **kw: "long " * 100
+    # Distinct words: a repeated one ("long long long ...") is collapsed by the stutter clean-up
+    # before the count, which made this test pass a 5-character post.
+    q.improve_before_showing = lambda copy, **kw: " ".join(f"word{i}" for i in range(100))
     result, _ = q._schedule_social_post({"platform": "X", "post_copy": "Short caption"})
     assert "280 limit" in result["error"]
 
@@ -194,3 +200,11 @@ def test_the_approval_carries_the_image_not_a_note_about_one(monkeypatch):
     q._schedule_social_post({"platform": "instagram", "post_copy": "hi", "asset_id": "a1"})
     assert captured["payload"]["image_url"] == "https://signed/img.png"
     assert captured["payload"]["asset_id"] == "a1"
+
+
+def test_a_channel_that_is_not_run_is_refused_with_a_reason(monkeypatch):
+    q = _quinn(monkeypatch)
+    import app.agents.marketing.social_media_manager as smm
+    monkeypatch.setattr(smm, "ACTIVE_PLATFORMS", ("linkedin", "twitter"))
+    result, _ = q._schedule_social_post({"platform": "facebook", "post_copy": "Hello"})
+    assert not result.get("success") and "LinkedIn and X" in str(result)

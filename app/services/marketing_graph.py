@@ -68,7 +68,7 @@ _FIELDS = {
     "brand_voice_specialist": "Brand voice & messaging",
     "email_marketing_manager": "Email marketing, automation and existing customers",
     "account_manager": "Key account marketing & retention",
-    "social_media_manager": "Organic social - LinkedIn, X, Instagram, Facebook and TikTok",
+    "social_media_manager": "Organic social - LinkedIn and X",
     "social_lead": "Social team lead",
     "seo_lead": "SEO team lead",
     "content_lead": "Content team lead",

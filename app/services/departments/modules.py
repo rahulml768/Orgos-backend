@@ -106,10 +106,9 @@ def module_of(department: str, role: str) -> str:
     return "core"
 
 
-#: What a department that comes in parts installs when nobody chose: core and content. A path
-#: that does not ask (an older client) used to install everyone - twenty-seven people for a
-#: company that has never posted anywhere - and the rest is one click away on the Departments page.
-DEFAULT = ["content"]
+#: What a company starts with when it has made no other choice: the whole team. With twelve
+#: people there is nothing to pick between - onboarding no longer asks, and installs everyone.
+DEFAULT = ["content", "seo", "social", "paid"]
 
 
 def chosen(department: str, selected: list[str] | None) -> list[str] | None:

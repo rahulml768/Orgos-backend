@@ -39,7 +39,7 @@ def test_core_is_always_installed_and_a_choice_adds_only_what_was_picked():
     assert mods.chosen("Marketing", []) == ["core"]
     assert mods.chosen("Marketing", ["seo", "social"]) == ["core", "seo", "social"]
     assert mods.chosen("Marketing", ["seo", "no_such_module"]) == ["core", "seo"]
-    assert mods.chosen("Marketing", None) == ["core", "content"]    # no choice made: the default
+    assert mods.chosen("Marketing", None) == ["core", "content", "seo", "social", "paid"]   # no choice: everyone
     assert mods.chosen("Sales", ["seo"]) is None             # a department that does not come in parts
 
 
@@ -50,7 +50,7 @@ def test_a_choice_keeps_core_plus_the_picked_modules_and_anyone_the_map_does_not
     assert not kept & {"technical_seo_specialist", "keyword_seo_specialist"}
     assert not kept & {"social_lead", "content_lead", "seo_lead", "campaign_manager", "reddit_specialist"}
     kept_default = {e["role"] for e in mods.keep("Marketing", TEMPLATE, None)}
-    assert kept_default == set(mods.wanted_roles("Marketing", ["content"]))      # not everyone
+    assert kept_default == set(EVERYONE)              # no choice made: the whole team, no retired role
     # A department that does not come in parts installs whole - never a retired lead.
     assert len(mods.keep("Sales", TEMPLATE, ["seo"])) == len(TEMPLATE) - len(LEADS)
     assert mods.module_of("Marketing", "reddit_specialist") == "social"
@@ -109,11 +109,12 @@ def test_installing_marketing_with_a_choice_installs_core_plus_what_was_picked(q
     assert quiet == ["d1"]
 
 
-def test_installing_without_a_choice_installs_core_and_content_not_everyone(quiet):
+def test_installing_without_a_choice_installs_the_whole_team(quiet):
+    # Onboarding no longer asks which parts: Marketing installs whole (17 roles, 12 people).
     created = []
     _service(created).install_departments("co", ["t1"])
-    assert sorted(created) == sorted(mods.wanted_roles("Marketing", ["content"]))
-    assert len(created) == 4 + 4 and "content_lead" not in created
+    assert sorted(created) == sorted(EVERYONE) and len(created) == 17
+    assert not set(created) & set(LEADS)
 
 
 def test_adding_a_module_later_adds_only_the_people_the_team_does_not_have(quiet, monkeypatch):

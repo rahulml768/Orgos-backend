@@ -135,6 +135,9 @@ def test_both_agents_receive_product_understanding_in_grounded_calls(role):
     cls = SocialMediaManager if role == "quinn" else CreativeDesigner
     agent = cls.__new__(cls)
     agent.company_id = "company"
+    # Built without __init__, so it has no node: no department, hence no Marketing
+    # foundation to read (that block is covered on its own).
+    agent.node = {"role": role, "department_id": None}
     agent._task = "Make a useful product post"
     agent._task_targets_foreign_site = lambda: False
     agent._research_handoff_from_task = lambda: ""

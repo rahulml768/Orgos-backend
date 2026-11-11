@@ -20,6 +20,12 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 _SOCIAL_PLATFORMS = ("linkedin", "instagram", "facebook", "twitter", "tiktok")
+#: The channels Quinn runs today. Instagram, Facebook and TikTok are still recognised (so a
+#: request naming them gets a clear answer) but not offered: the product promotes on LinkedIn
+#: and X. Widen this to bring a channel back.
+ACTIVE_PLATFORMS = ("linkedin", "twitter")
+_NOT_RUN = ("Only LinkedIn and X are set up right now - Instagram, Facebook and TikTok are not. "
+            "Say so plainly and offer the post for LinkedIn or X instead.")
 
 #: A string shaped like a file is a claim that the file exists.
 _FILENAME_RE = re.compile(
@@ -1614,7 +1620,6 @@ class SocialMediaManager(ContentBaseAgent):
         platforms = list(dict.fromkeys(self.canonical_social_platform(p) for p in platforms))
         if any(p not in _SOCIAL_PLATFORMS for p in platforms):
             return self._err("adapt_posts_for_platforms", "Unsupported social platform requested")
-
         # THE FOUNDER'S OWN WORDS OUTRANK THE MODEL'S CHOICE OF CHANNEL. Asked for "a
         # LinkedIn post", this came back with four posts - twitter, linkedin, instagram
         # and facebook - because the model passed four platforms and the only filter
@@ -1635,6 +1640,12 @@ class SocialMediaManager(ContentBaseAgent):
                            if self.canonical_social_platform(p) not in named]
                 log.info(f"founder named {sorted(named)} - dropping {dropped}")
                 platforms = kept or [self.canonical_social_platform(p) for p in spoken]
+        # Channels that are not run today drop out - after the founder's own words have had
+        # their say; asked ONLY for those, say so.
+        asked = list(platforms)
+        platforms = [p for p in platforms if p in ACTIVE_PLATFORMS]
+        if asked and not platforms:
+            return self._err("adapt_posts_for_platforms", _NOT_RUN)
         if not topic or not platforms:
             return self._err("adapt_posts_for_platforms", "source_topic and platforms required")
         source = (args.get("source_copy") or "").strip()
@@ -1873,7 +1884,7 @@ class SocialMediaManager(ContentBaseAgent):
         # concrete: connect this, and this specific post goes out.
         wanted = [str(p).strip().lower() for p in platforms if str(p).strip()]
         missing = [p for p in wanted
-                   if p in _SOCIAL_PLATFORMS and not self.provider_connected(p)]
+                   if p in ACTIVE_PLATFORMS and not self.provider_connected(p)]
 
         # THE POSTS THAT HAVE NO PICTURE, named here rather than left to a step in the
         # brief. Measured across ten founder messages: the step holds on a long turn and
@@ -2268,9 +2279,8 @@ class SocialMediaManager(ContentBaseAgent):
         copy = (args.get("post_copy") or "").strip()
         if not platform or not copy:
             return self._err("schedule_social_post", "platform and post_copy required")
-        if platform not in _SOCIAL_PLATFORMS:
-            return self._err("schedule_social_post",
-                             f"platform must be one of: {', '.join(_SOCIAL_PLATFORMS)}")
+        if platform not in ACTIVE_PLATFORMS:
+            return self._err("schedule_social_post", _NOT_RUN)
 
         scheduled = args.get("scheduled_at") or "asap"
         media = args.get("media_notes") or ""
@@ -2429,9 +2439,8 @@ class SocialMediaManager(ContentBaseAgent):
             if not platform or not copy:
                 skipped.append({"index": i, "reason": "platform and post_copy required"})
                 continue
-            if platform not in _SOCIAL_PLATFORMS:
-                skipped.append({"index": i, "platform": platform,
-                                "reason": f"unsupported platform (use {', '.join(_SOCIAL_PLATFORMS)})"})
+            if platform not in ACTIVE_PLATFORMS:
+                skipped.append({"index": i, "platform": platform, "reason": _NOT_RUN})
                 continue
 
             # THE THIRD WAY SOCIAL COPY REACHES A PLATFORM, and the one that was still

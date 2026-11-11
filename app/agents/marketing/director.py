@@ -518,7 +518,8 @@ class MarketingDirector(EmployeeAgent):
         "seo_specialist": "Owns organic search whole - technical and on-page audits, keyword research and the briefs articles are written from, content gaps, rankings, links and local. Not landing pages themselves, and not AI-search citations (geo_specialist).",
         "creative_designer": "Produces real image/graphic FILES - ad creatives, blog headers, social images, infographics, mockups, resizes, edits, templates, thumbnails, campaign stills. NOT slide decks (presentation_specialist). Not full landing pages (demand_gen_specialist).",
         "marketing_analyst": "Broad traffic/analytics reporting - GA4, Search Console and cross-campaign performance. Demand-gen asset optimization, landing-page funnel drop-offs, A/B plans, and captured-lead source attribution belong to demand_gen_specialist.",
-        "social_media_manager": ("Owns organic social end to end: adapts content to each platform, "
+        "social_media_manager": ("Owns organic social on LinkedIn and X end to end (Instagram, "
+                                 "Facebook and TikTok are not run right now): adapts content to each platform, "
                                  "manages the posting queue and calendar, listens (mentions, "
                                  "comments, complaints) and decides hashtags, cadence, trends and "
                                  "influencers from the accounts and posting history."),

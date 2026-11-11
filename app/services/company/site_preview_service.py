@@ -170,7 +170,7 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         'posts a week and 100 outreach emails a month - never a result or rate the page does not state"},\n'
         ' "why": {"marketing": "how this week\'s marketing work moves the goal, under 16 words", '
         '"sales": "how this week\'s sales work moves the goal, under 16 words"},\n'
-        ' "first_post": {"channel": "LinkedIn or Instagram, whichever quinn picked", '
+        ' "first_post": {"channel": "LinkedIn or X, whichever quinn picked", '
         '"text": "the post itself", "headline": "the post\'s hook for the picture, at most 8 '
         'words", "photo": <number of the photo that shows what the post is about, or -1 if none '
         'does>},\n'
@@ -197,7 +197,7 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         "search phrase its buyers would type and the page that should rank for it.\n"
         "- blake: the title of one article its buyers would search for, in quotes.\n"
         "- quinn: one post idea and the channel that fits (LinkedIn for selling to businesses, "
-        "Instagram for consumer products).\n"
+        "X for consumer products and quick updates).\n"
         "- sales-casey: who to reach and why this product suits them. Never promise a discount, "
         "trial, listing or anything else the page does not offer. For a shop selling to the "
         "public, reach buyers whose orders land on its own website - corporate or team orders, "
