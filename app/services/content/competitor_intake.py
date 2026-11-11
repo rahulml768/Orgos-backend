@@ -4,7 +4,9 @@ The Brand Strategist refuses to name a competitor nobody researched, which made 
 honest and left it ignorant: a founder who never typed a rival at signup gets an empty
 competitor matrix, and every writer positions against nothing.
 
-There is exactly one way that gap is allowed to close, and it is the founder telling us.
+There are two ways that gap is allowed to close. The founder telling us, and the sourced
+search in `marketing_setup.discover` (see `record_discovered`) - which finds companies by
+their own sites and the job they do, never names from memory, and only fills an empty list.
 They know. The real rival of a Chandigarh agency is the agency across the road, not
 whoever ranks for "best digital marketing agency india" - so a name we searched for would
 be a plausible-looking wrong answer, and a plausible-looking wrong answer in the brand
@@ -24,6 +26,7 @@ unknown error.
 from __future__ import annotations
 
 import threading
+from urllib.parse import urlsplit
 
 from app.core.logger import get_logger
 from app.repositories.company_repository import CompanyRepository
@@ -106,6 +109,44 @@ class CompetitorIntake:
             target=self._research_and_restrategise,
             args=(company_id, fresh), daemon=True,
         ).start()
+
+    # ── what research found, when the founder has named nobody ────────────────
+
+    def record_discovered(self, company_id: str, candidates: list[dict]) -> list[str]:
+        """Put the competitors research found on file - only when none are there yet.
+
+        Not a guess, which is what the module docstring rules out: only
+        `marketing_setup.discover` calls this, and everything it returns is a company's own
+        site, found by searching for the job this product does for its buyer, with a sentence
+        quoted from that page. They go on file as domains, so the list shows where each one
+        came from, and the founder can remove any in a click.
+
+        A founder who named competitors is never overridden. The question asked at signup is
+        closed with what was found - leaving it open would have Alex asking for a list he is
+        already showing. A later reply naming others still adds them the usual way. The first
+        three are researched, as named ones are at signup, and the strategy rebuilt on them.
+        """
+        if self._known_competitors(company_id):
+            return []
+        domains: list[str] = []
+        for c in candidates or []:
+            url = str((c or {}).get("url") or "")
+            host = (urlsplit(url if "://" in url else f"https://{url}").hostname or "").lower()
+            host = host.removeprefix("www.")
+            if host and host not in domains:
+                domains.append(host)
+        fresh = self._merge_into_config(company_id, domains[:MAX_COMPETITORS])
+        if not fresh:
+            return []
+        log.info(f"competitors[{company_id[:8]}]: put {len(fresh)} found by research on file")
+        for q in self._questions.unanswered(company_id, limit=20):
+            if q.get("subject_kind") == SUBJECT_KIND:
+                self._questions.answer(q["id"], company_id,
+                                       "Found by research (not named by the founder): "
+                                       + ", ".join(fresh))
+        threading.Thread(target=self._research_and_restrategise,
+                         args=(company_id, fresh[:3]), daemon=True).start()
+        return fresh
 
     # ── the sweep: workspaces that were never asked ───────────────────────────
 

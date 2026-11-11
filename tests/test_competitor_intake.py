@@ -1,9 +1,9 @@
-"""Competitors come from the founder, or they do not come at all.
+"""Competitors come from the founder, or from the sourced search in marketing setup.
 
-The rule these tests hold down: a name reaches the company only if the founder gave it.
-There is no search, no inference and no fallback - an empty competitor list is a true
-statement about what we know, and filling it in ourselves would trade a known gap for an
-unknown error.
+The rule these tests hold down: this module never finds a competitor itself - no search, no
+inference, no fallback. A name reaches the company because the founder gave it, or because
+`marketing_setup.discover` found that company's own site doing the same job (and then only
+into an empty list, never over the founder's).
 """
 
 from __future__ import annotations
@@ -140,3 +140,59 @@ def test_nothing_new_means_no_research_thread():
     with patch("threading.Thread") as thread:
         svc.record("c1", ["mindra"])
     assert not thread.called
+
+
+# ── what research found ───────────────────────────────────────────────────────
+
+FOUND = [
+    {"name": "Sintra", "url": "https://sintra.ai/", "quote": "q", "status": "proposed competitor"},
+    {"name": "Lindy", "url": "https://www.lindy.ai/pricing", "quote": "q", "status": "proposed competitor"},
+    {"name": "Lindy again", "url": "https://lindy.ai/", "quote": "q", "status": "proposed competitor"},
+    {"name": "Jasper", "url": "https://jasper.ai", "quote": "q", "status": "proposed competitor"},
+]
+
+
+def test_found_competitors_fill_an_empty_list_as_domains_and_close_the_question():
+    svc = _svc()
+    svc._cfg.get.return_value = {"competitors": []}
+    svc._questions.unanswered.return_value = [
+        {"id": "q-meet", "subject_kind": "meeting"},
+        {"id": "q-comp", "subject_kind": ci.SUBJECT_KIND},
+    ]
+    with patch.object(ci.threading, "Thread") as thread:
+        fresh = svc.record_discovered("c1", FOUND)
+    assert fresh == ["sintra.ai", "lindy.ai", "jasper.ai"]
+    svc._cfg.upsert.assert_called_once_with("c1", {"competitors": ["sintra.ai", "lindy.ai", "jasper.ai"]})
+    # Only the competitors question is closed, and the answer says where the names came from.
+    svc._questions.answer.assert_called_once()
+    qid, cid, text = svc._questions.answer.call_args.args
+    assert (qid, cid) == ("q-comp", "c1") and "not named by the founder" in text
+    assert thread.call_args.kwargs["args"] == ("c1", ["sintra.ai", "lindy.ai", "jasper.ai"])
+
+
+def test_competitors_the_founder_named_are_never_replaced_by_found_ones():
+    svc = _svc()
+    svc._cfg.get.return_value = {"competitors": ["Mindra"]}
+    with patch.object(ci.threading, "Thread") as thread:
+        assert svc.record_discovered("c1", FOUND) == []
+    assert not svc._cfg.upsert.called and not svc._questions.answer.called and not thread.called
+
+
+def test_nothing_found_changes_nothing():
+    svc = _svc()
+    svc._cfg.get.return_value = {}
+    with patch.object(ci.threading, "Thread") as thread:
+        assert svc.record_discovered("c1", []) == []
+        assert svc.record_discovered("c1", [{"name": "x", "url": ""}]) == []
+    assert not svc._cfg.upsert.called and not thread.called
+
+
+def test_only_the_first_three_found_are_researched():
+    svc = _svc()
+    svc._cfg.get.return_value = {}
+    svc._questions.unanswered.return_value = []
+    many = [{"name": f"c{i}", "url": f"https://c{i}.com"} for i in range(8)]
+    with patch.object(ci.threading, "Thread") as thread:
+        fresh = svc.record_discovered("c1", many)
+    assert len(fresh) == ci.MAX_COMPETITORS
+    assert thread.call_args.kwargs["args"] == ("c1", ["c0.com", "c1.com", "c2.com"])

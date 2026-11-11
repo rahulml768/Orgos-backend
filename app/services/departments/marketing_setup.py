@@ -347,6 +347,13 @@ class MarketingSetup:
                     title='Sourced competitor candidates', content=json.dumps(candidates), source='marketing_setup')
                 if not saved:
                     raise ValueError('Could not save competitor discovery evidence')
+                # On the competitors list too, when the founder named none - otherwise they
+                # are found, written into the analysis and never shown where competitors are.
+                try:
+                    from app.services.content.competitor_intake import CompetitorIntake
+                    CompetitorIntake().record_discovered(company_id, candidates)
+                except Exception as exc:
+                    log.warning('Discovered competitors not put on file: %s', type(exc).__name__)
             OnboardingService._ensure_brand_strategy(company_id, competitors=[])
             OnboardingService._ensure_brand_voice(company_id)
             evidence = growth.gather(company_id)
