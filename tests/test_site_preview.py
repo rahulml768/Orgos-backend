@@ -264,7 +264,8 @@ def test_the_preview_draws_no_team_leads_and_never_asks_for_them(monkeypatch):
     prompts = []
     monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", lambda prompt, tokens=0: (
         prompts.append(prompt) or {"plan": {"reese": "x"}, "leads": {"sienna": "Win 'plumbing invoicing'"}}))
-    assert sp.preview("acme.com")["leads"] == []
+    result = sp.preview("acme.com")
+    assert "leads" not in result and "sienna" not in str(result).lower()
     assert not any("sienna" in p.lower() or '"leads"' in p for p in prompts)
 
 

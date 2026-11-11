@@ -38,10 +38,6 @@ ALSO_PEOPLE = [
     ("sales-sam", "Sam", "Sales Analyst"),
 ]
 
-#: Marketing no longer has team leads (modules.RETIRED): Taylor hands work to the
-#: specialists directly, so the preview draws no layer between them.
-LEAD_PEOPLE: list[tuple[str, str, str]] = []
-
 # The engines a visitor has heard of, so a block reads as a consequence and not a bot name.
 _ENGINE_OF = {"GPTBot": "ChatGPT", "OAI-SearchBot": "ChatGPT", "ClaudeBot": "Claude",
               "PerplexityBot": "Perplexity", "Google-Extended": "Gemini"}
@@ -237,7 +233,6 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
         "audience": str(data.get("audience") or "").strip()[:120],
         "plan": [p for p in plan if p["task"]],
         "also": _also(data.get("also")),
-        "leads": _lines(data.get("leads"), LEAD_PEOPLE),
         # No figure in the goal the model made up - only ones the founder typed themselves.
         "goal": " ".join(re.sub(r"\d+", lambda m: m.group(0) if m.group(0) in focus else "",
                                 str(data.get("goal") or "")).split()).strip(" .")[:80],
