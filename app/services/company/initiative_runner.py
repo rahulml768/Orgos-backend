@@ -783,6 +783,10 @@ class InitiativeRunner:
                 container.document.register_deliverables(company_id, files, department_id=department["id"])
             except Exception as exc:
                 log.warning(f"named mission deliverable registration failed: {exc}")
+        if output or files:
+            record_work_task(company_id, step, department, members[0].get("name"), normalized_role,
+                             output=output, files=files, assets=_harvest_assets(result),
+                             delegations=delegations or [])
         if result.get("failed"):
             return {"status": "blocked", "team": team, "needs_founder": "",
                     "summary": f"{name}'s run failed; any returned work is preserved for recovery."}
@@ -868,6 +872,52 @@ def message(step: dict, result: dict, approvals: list[dict],
     if links:
         full += "\n\n" + links
     return short, full
+
+
+def record_work_task(company_id: str, step: dict, department: dict, agent: str | None, role: str, *,
+                     output: str, files: list, assets: list, delegations: list) -> str | None:
+    """The step's work as an item on the Work page. Returns the task id, or None.
+
+    A step handed to its named owner runs that employee directly, not through Alex's
+    delegation - and only delegation wrote a task. So the work existed (its files were in
+    Documents, its update was in the chat) and Work said "No active work". One task per
+    step: a second run of the same step (the retry for missing work) updates it.
+    """
+    from uuid import UUID
+    try:
+        UUID(str(company_id))
+    except ValueError:
+        return None          # not a real workspace id: nothing to write against
+    from app.db.client import supabase
+    from app.repositories.task_repository import TaskRepository
+    step_id = str(step.get("id") or "")
+    payload = {
+        "title": f"[{department.get('name')}] {str(step.get('title') or 'Plan step')[:110]}",
+        "description": str(step.get("brief") or step.get("title") or "")[:4000],
+        "status": "in_progress",
+        "workspace_status": "active",
+        "source": "delegation",
+        "assigned_to": agent,
+        "department_id": department.get("id"),
+        "output": {"deliverable": (output or "")[:6000], "agent": agent, "role": role,
+                   "delegations": delegations or [], "assets": assets or [], "files": files or [],
+                   "initiative_step_id": step_id,
+                   "initiative": step.get("initiative_name")},
+    }
+    try:
+        existing = []
+        if step_id:
+            existing = (supabase.table("tasks").select("id").eq("company_id", company_id)
+                        .eq("output->>initiative_step_id", step_id).limit(1).execute().data or [])
+        repo = TaskRepository()
+        if existing:
+            row = repo.update(existing[0]["id"], company_id, {k: v for k, v in payload.items() if k != "status"})
+        else:
+            row = repo.create(company_id, payload)
+        return (row or {}).get("id")
+    except Exception as e:  # the step's own result stands; Work is a view of it
+        log.warning(f"mission step work not recorded on Work: {e}")
+        return None
 
 
 def file_links_markdown(files: list) -> str:

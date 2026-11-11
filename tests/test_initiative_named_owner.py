@@ -39,6 +39,8 @@ def runtime(monkeypatch):
     monkeypatch.setattr(registry, "agent_for", state.factory)
     state.register = Mock()
     monkeypatch.setattr(container.document, "register_deliverables", state.register)
+    state.work_item = Mock(return_value="task-1")
+    monkeypatch.setattr(initiative_runner, "record_work_task", state.work_item)
     state.runner = initiative_runner.InitiativeRunner()
     return state
 
@@ -58,6 +60,11 @@ def test_named_part_executes_one_leaf_preserves_files_and_excludes_other_pending
     assert result["team"]["makers"] == ["Morgan (presentation specialist), Marketing"]
     assert result["team"]["files"][0]["url"] == "/api/v1/deliverables/report-1/marketing_plan.pdf"
     assert "The actual deck is attached." in result["team"]["sections"]
+    # The work is on the Work page too, as Morgan's, in Marketing.
+    runtime.work_item.assert_called_once()
+    args, kwargs = runtime.work_item.call_args
+    assert args[0] == COMPANY["id"] and args[2]["name"] == "Marketing" and args[3] == "Morgan"
+    assert kwargs["output"] == "The actual deck is attached."
     runtime.register.assert_called_once_with(COMPANY["id"], result["team"]["files"], department_id="marketing")
 
 
