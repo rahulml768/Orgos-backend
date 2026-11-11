@@ -78,8 +78,19 @@ class AgentRepository(BaseRepository):
         needle = (role_or_name or "").strip().lower()
         if not needle:
             return None
+        # A role is exact. A name can belong to a person AND their skills (Jordan makes images
+        # and, as Piper's pipeline, decks): the name means the person; their skills are reached
+        # by role. See modules.ABSORBED.
+        from app.services.departments.modules import ABSORBED, FORMER_NAMES
+        needle = FORMER_NAMES.get(needle, needle)
         for n in nodes:
-            if (n.get("role") or "").lower() == needle or (n.get("name") or "").lower() == needle:
+            if (n.get("role") or "").lower() == needle:
+                return n
+        for n in nodes:
+            if (n.get("name") or "").lower() == needle and (n.get("role") or "").lower() not in ABSORBED:
+                return n
+        for n in nodes:
+            if (n.get("name") or "").lower() == needle:
                 return n
         for n in nodes:
             if needle in (n.get("role") or "").lower() or needle in (n.get("name") or "").lower():

@@ -38,6 +38,37 @@ RETIRED: frozenset[str] = frozenset({
     "account_manager",
 })
 
+#: Roles that are another person's skill, not a person of their own: role -> the role whose
+#: name and face it works under. They keep their own machinery - Piper's deck pipeline, Kai's
+#: and Logan's ad platforms, Sage's landing pages, Skylar's voice guide - because folding that
+#: into one class would collide (two ad platforms share every tool name) or lose a pipeline
+#: that runs after the loop. What changes is who the founder meets: Jordan makes images and
+#: decks, Parker runs ads and landing pages, Sterling owns brand strategy and voice. Their rows
+#: carry the host's name (migration 143), and every list a founder sees shows the host only.
+ABSORBED: dict[str, str] = {
+    "brand_voice_specialist": "brand_strategist",
+    "presentation_specialist": "creative_designer",
+    "meta_ads_manager": "campaign_manager",
+    "google_ads_manager": "campaign_manager",
+    "demand_gen_specialist": "campaign_manager",
+}
+
+
+#: The names those skills had as people. Prompts written before the merge still hand work to
+#: "Sage" or "Kai"; the name now means the role, so the work still lands.
+FORMER_NAMES: dict[str, str] = {
+    "skylar": "brand_voice_specialist", "piper": "presentation_specialist",
+    "kai": "meta_ads_manager", "logan": "google_ads_manager", "sage": "demand_gen_specialist",
+}
+
+
+def shown(employees: list[dict]) -> list[dict]:
+    """The people a founder sees: everyone but a skill whose host is on the same team."""
+    roles = {str(e.get("role") or "").lower() for e in employees or []}
+    return [e for e in employees or []
+            if ABSORBED.get(str(e.get("role") or "").lower()) not in roles]
+
+
 #: department name -> its modules. Only Marketing is split today; any other department
 #: installs whole.
 MODULES: dict[str, list[dict]] = {
@@ -124,8 +155,9 @@ def describe(department: str, template_employees: list[dict],
     by_role = {e.get("role"): e for e in template_employees or [] if e.get("role") not in RETIRED}
     out = []
     for m in mods:
+        # A skill is shown as its host (Piper's decks are Jordan's), never as a person.
         people = [{"name": by_role[r].get("name"), "role": r, "avatar": by_role[r].get("avatar")}
-                  for r in m["roles"] if r in by_role]
+                  for r in m["roles"] if r in by_role and r not in ABSORBED]
         entry = {"key": m["key"], "label": m["label"], "about": m["about"],
                  "always": bool(m.get("always")), "people": people}
         if installed_roles is not None:

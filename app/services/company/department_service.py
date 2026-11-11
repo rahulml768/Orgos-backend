@@ -71,7 +71,10 @@ class DepartmentService:
 
         overview: list[dict] = []
         for d in departments:
-            employees = d.pop("department_employees", []) or []
+            # A skill (Piper's decks, Kai's Meta ads) is part of its host, not a person:
+            # the team a founder sees is the people, not the machinery.
+            from app.services.departments.modules import shown
+            employees = shown(d.pop("department_employees", []) or [])
             # Name the portrait each agent wears, so the UI renders a face instead of
             # guessing from the role string on the client.
             for e in employees:

@@ -16,18 +16,20 @@ _ROLE_SLUG: dict[str, str] = {
     "marketing_director": "taylor",
     "research_analyst": "morgan",
     "campaign_manager": "parker",
-    "meta_ads_manager": "kai",
-    "google_ads_manager": "logan",
+    # Kai, Logan and Sage are Parker's skills now (modules.ABSORBED): his face.
+    "meta_ads_manager": "parker",
+    "google_ads_manager": "parker",
     "seo_specialist": "reese",
-    "demand_gen_specialist": "sage",
+    "demand_gen_specialist": "parker",
     "marketing_analyst": "noa",
     "content_writer": "blake",
-    "brand_voice_specialist": "skylar",
+    "brand_voice_specialist": "sterling",     # Sterling's skill now
     "brand_strategist": "sterling",
     "email_marketing_manager": "elliot",
     "account_manager": "avery",
     "social_media_manager": "quinn",
     "creative_designer": "jordan",
+    "presentation_specialist": "jordan",     # Jordan's skill (decks) - modules.ABSORBED
     # Marketing channel teams: a lead per family, then the people who report to them.
     "social_lead": "sasha",
     "linkedin_specialist": "lena",
