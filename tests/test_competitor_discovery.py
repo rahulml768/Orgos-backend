@@ -53,6 +53,7 @@ def _run(monkeypatch, hits_by_query, model_candidates):
         return hits_by_query.get(query, [])
 
     monkeypatch.setattr(setup, "ask_json", ask_json)
+    monkeypatch.setattr(setup, "ask_json_knowing", ask_json)
     monkeypatch.setattr("app.core.tavily_client.web_search", web_search)
     return setup.discover(COMPANY), asked, searched
 
@@ -100,7 +101,64 @@ def test_if_planning_the_queries_fails_the_old_single_search_still_runs(monkeypa
             raise RuntimeError("model down")
         return {"candidates": []}
     monkeypatch.setattr(setup, "ask_json", ask_json)
+    monkeypatch.setattr(setup, "ask_json_knowing", ask_json)
     monkeypatch.setattr("app.core.tavily_client.web_search",
                         lambda q, max_results=5, **kw: searched.append(q) or [])
     assert setup.discover(COMPANY) == []
     assert len(searched) == 1 and "competing products alternatives" in searched[0]
+
+
+# -- named rivals: names from lists and the market, each confirmed on its own site -------------------
+
+SINTRA_HOME = _hit("https://sintra.ai", "Sintra gives small businesses a team of AI employees for marketing, sales and support.")
+LIST = _hit("https://reviews.example/best-ai-employees", "The best AI employees platforms: Sintra, Vaporware and others.")
+
+
+def _named(monkeypatch, own_site_pages):
+    """Page pass finds nothing; the named pass proposes Sintra and an invented rival."""
+    searched = []
+
+    def knowing(prompt, tokens=1500):
+        if prompt.startswith("Name the KIND"):
+            return {"categories": ["AI employees"], "job": "run marketing for small teams", "known": ["Sintra"]}
+        return {"candidates": [
+            {"name": "Sintra", "domain": "https://www.sintra.ai", "overlap": "same_job_same_buyer"},
+            {"name": "Vaporware", "domain": "vaporware.example", "overlap": "same_job_same_buyer"},
+            {"name": "Acme itself", "domain": "acme.example", "overlap": "same_job_same_buyer"},
+            {"name": "Scheduler", "domain": "scheduler.example", "overlap": "adjacent"}]}
+
+    def ask_json(prompt, tokens=6000):
+        if "web search queries" in prompt:
+            return {"job": "x", "queries": ["AI employees platform"]}
+        if prompt.startswith("Each page below"):
+            return {"verified": [
+                {"name": "Sintra", "url": SINTRA_HOME["url"], "same_job": True, "quote": SINTRA_HOME["content"], "reason": "same kind"},
+                {"name": "Vaporware", "url": "https://vaporware.example", "same_job": True, "quote": SINTRA_HOME["content"], "reason": "x"}]}
+        return {"candidates": []}
+
+    def web_search(query, max_results=5, **kw):
+        searched.append((query, tuple(kw.get("include_domains") or ())))
+        if kw.get("include_domains") == ["sintra.ai"]:
+            return own_site_pages
+        return [LIST] if query.startswith("best ") or query.endswith("alternatives") else []
+
+    monkeypatch.setattr(setup, "ask_json", ask_json)
+    monkeypatch.setattr(setup, "ask_json_knowing", knowing)
+    monkeypatch.setattr("app.core.tavily_client.web_search", web_search)
+    return setup.discover(COMPANY), searched
+
+
+def test_a_rival_named_in_lists_is_kept_once_its_own_site_shows_it(monkeypatch):
+    out, searched = _named(monkeypatch, [SINTRA_HOME])
+    assert [c["name"] for c in out] == ["Sintra"]
+    assert out[0]["url"] == "https://sintra.ai" and out[0]["status"] == "proposed competitor"
+    # Lists of that kind of product and "alternatives to" a known one are read for names.
+    assert ("best AI employees platforms", ()) in searched and ("Sintra alternatives", ()) in searched
+    # Each rival is checked inside its own domain only; ourselves and an adjacent tool are never checked.
+    checked = {d for _, d in searched if d}
+    assert ("sintra.ai",) in checked and ("acme.example",) not in checked and ("scheduler.example",) not in checked
+
+
+def test_a_named_rival_its_own_site_does_not_confirm_is_dropped(monkeypatch):
+    out, _ = _named(monkeypatch, [])
+    assert out == []
