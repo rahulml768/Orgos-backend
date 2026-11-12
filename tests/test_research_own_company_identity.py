@@ -23,7 +23,7 @@ def analyst(company=COMPANY):
     return agent, calls, reads
 
 
-@pytest.mark.parametrize("option", ["Agentra", " zAVORIK ", "agentra.live", "https://www.agentra.live/pricing"])
+@pytest.mark.parametrize("option", ["Agentra", " aGENTRA ", "agentra.live", "https://www.agentra.live/pricing"])
 def test_own_option_uses_tenant_identity_and_site_knowledge(option):
     agent, calls, reads = analyst()
     result, action = agent._tool_compare_matrix({"title": "Agentra vs Lindy", "options": [option, "Lindy"],
