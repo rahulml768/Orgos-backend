@@ -133,11 +133,15 @@ def write(company_id: str, goal: str, *, foundation: dict | None = None,
     name = str((ev.get("company") or {}).get("name") or "the company").strip()
     prompt = _PROMPT.format(goal=goal.strip()[:600], name=name,
                             evidence=json.dumps(ev, default=str, ensure_ascii=False)[:26000])
+    # The model overshoots a length it is given by a fifth or more - asked for 5800 it wrote 6972,
+    # then 6443, and the founder got the short strategy - so it is asked for three quarters.
+    target = int(limit * 0.75) if limit else 0
     if limit:
-        prompt += (f"\nKEEP THE WHOLE DOCUMENT UNDER {limit} CHARACTERS: short bullets, tables kept to "
-                   "the columns asked for, no repetition between sections.")
+        prompt += (f"\nKEEP THE WHOLE DOCUMENT UNDER {target} CHARACTERS: short bullets, tables kept to "
+                   "the columns asked for, at most six channel rows and four bullets a week, no "
+                   "repetition between sections.")
     markdown, problem = "", ""
-    for _ in range(2):
+    for _ in range(3 if limit else 2):
         # A second try says what was missing: a model cannot see which heading it dropped.
         answer = ask_json(prompt + (f"\nYOUR PREVIOUS ANSWER WAS REJECTED: {problem}" if problem else ""), 8000)
         markdown = str((answer or {}).get("markdown") or "").strip()
@@ -147,7 +151,7 @@ def write(company_id: str, goal: str, *, foundation: dict | None = None,
         if not missing and not too_long:
             break
         problem = ("these sections were missing: " + ", ".join(missing) if missing
-                   else f"it was {len(markdown)} characters; the limit is {limit}")
+                   else f"it was {len(markdown)} characters; write it in under {target}")
     if not markdown or (limit and len(markdown) > limit):
         return ""
     checked = remove_unsupported({"marketing_strategy": markdown}, {
