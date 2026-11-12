@@ -144,6 +144,19 @@ def member_named(who: str, team: list[dict]) -> dict | None:
         return by_role[0][1]
     by_name = [e for e in people if f" {str(e[0]['name']).lower()} " in words]
     pool = [e for e in by_role if e in by_name] or (by_name if not by_role else [])
+    if len(pool) > 1:
+        # One person, several rows: a skill carries its host's name (modules.ABSORBED), so
+        # "Sterling, Brand voice & messaging" is Sterling - the plan's step was dropped as
+        # "nobody on the team was named for it". The row the words fit best does it.
+        from app.services.departments.modules import ABSORBED
+        roles = [str(e[0].get("role") or "").lower() for e in pool]
+        if len({ABSORBED.get(r, r) for r in roles}) == 1:
+            def fit(e: tuple) -> tuple[int, bool]:
+                role = str(e[0].get("role") or "").lower()
+                hits = sum(1 for w in role.split("_")
+                           if w not in ("specialist", "manager") and f" {w} " in words)
+                return hits, role not in ABSORBED
+            return max(pool, key=fit)[1]
     return pool[0][1] if len(pool) == 1 else None
 
 

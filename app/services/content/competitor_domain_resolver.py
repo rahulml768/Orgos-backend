@@ -42,6 +42,56 @@ def _tokens(name: str) -> list[str]:
     return [t for t in _TOKEN_RE.findall((name or "").lower()) if len(t) > 2]
 
 
+#: Where a product usually lives when its name is the domain. Tried only when search is refused.
+_LIKELY_TLDS = ("ai", "com", "io", "co", "app")
+#: What a page says about itself: its title and the descriptions it gives search and social.
+_SELF_DESCRIBED = re.compile(
+    r"<title[^>]*>(.*?)</title>"
+    r"|<meta[^>]+(?:name|property)=[\"'](?:description|og:description|og:title)[\"'][^>]*content=[\"']([^\"']*)",
+    re.I | re.S)
+#: A domain nobody uses: parked, for sale or expired.
+_PARKED = re.compile(r"(?i)for sale|buy this domain|domain (?:is|may be) for|expired|parked|"
+                     r"coming soon|under construction")
+
+
+def _stems(text: str) -> set[str]:
+    return {t[:-1] if t.endswith("s") and len(t) > 3 else t for t in _tokens(text)}
+
+
+def probe_own_site(name: str, about: str = "") -> str | None:
+    """The competitor's own host, found by visiting <name>.<tld> - for when search is refused.
+
+    With search down, "how are we different from Marblism and Sintra?" came back as "I cannot
+    verify these companies exist", though both sites are one request away. A host counts when
+    the visit lands on a domain carrying the name and the page is a live one, not parked or
+    for sale. When several do, the one that describes itself in words closest to `about`
+    (what WE do) wins - measured, lindy.com is an electronics maker and lindy.ai the AI
+    employee product - and the earlier extension breaks a tie.
+    """
+    slug = "".join(_tokens(name))
+    if len(slug) < 3:
+        return None
+    from app.core.http_client import get_client
+    about_words = _stems(about)
+    best, best_score = None, -1
+    for tld in _LIKELY_TLDS:
+        try:
+            r = get_client().get(f"https://{slug}.{tld}", timeout=8, follow_redirects=True,
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; AgentraBot/1.0)"})
+        except Exception:
+            continue
+        host = _normalize_host(str(r.url)) or ""
+        if r.status_code != 200 or slug not in host.replace(".", "").replace("-", ""):
+            continue
+        described = " ".join(a or b for a, b in _SELF_DESCRIBED.findall(r.text[:300000]))
+        if not described.strip() or _PARKED.search(described):
+            continue
+        score = len(about_words & _stems(described))
+        if score > best_score:
+            best, best_score = host, score
+    return best
+
+
 def _normalize_host(url: str) -> str | None:
     if not url or not url.startswith("http"):
         return None
@@ -141,6 +191,18 @@ class CompetitorDomainResolver:
         except Exception as e:
             log.warning(f"competitor domain discovery failed for '{name}': {e}")
             discovery_note = "web_discovery_failed"
+        if not discovered and not profile_hits:
+            from app.core.tavily_client import unavailable_reason
+            if unavailable_reason(within_s=3600):
+                try:
+                    from app.repositories.company_repository import CompanyRepository
+                    ours = CompanyRepository().find_one(id=self.company_id) or {}
+                    about = " ".join(str(ours.get(k) or "") for k in ("description", "knowledge"))[:3000]
+                except Exception:
+                    about = ""
+                found = probe_own_site(name, about)
+                if found:
+                    discovered, discovery_note = [found], "own site visited, search refused"
 
         # Merge: profile matches first (user-curated), then discovered hosts
         seen: set[str] = set()

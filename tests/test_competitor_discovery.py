@@ -4,6 +4,14 @@ import pytest
 
 from app.services.departments import marketing_setup as setup
 
+
+@pytest.fixture(autouse=True)
+def _no_site_visits(monkeypatch):
+    """Visiting a rival's own site is the search-free path; these tests drive it by hand."""
+    monkeypatch.setattr("app.services.content.competitor_domain_resolver.probe_own_site",
+                        lambda name, about="": None)
+    monkeypatch.setattr(setup, "_own_home_page", lambda name, host: [])
+
 PAGE = ("### Hire AI employees\n\nAn AI employee is a role‑based digital worker designed to handle real "
         "business tasks. It operates inside your tools – and follows your workflows.")
 
@@ -162,3 +170,13 @@ def test_a_rival_named_in_lists_is_kept_once_its_own_site_shows_it(monkeypatch):
 def test_a_named_rival_its_own_site_does_not_confirm_is_dropped(monkeypatch):
     out, _ = _named(monkeypatch, [])
     assert out == []
+
+
+def test_with_search_refused_a_named_rival_is_confirmed_on_its_home_page(monkeypatch):
+    # Search returns nothing anywhere; the rival's home page, read directly, is what confirms it.
+    out, searched = _named(monkeypatch, [])
+    monkeypatch.setattr(setup, "_own_home_page",
+                        lambda name, host: [{**SINTRA_HOME, "name": name}] if host == "sintra.ai" else [])
+    monkeypatch.setattr("app.core.tavily_client.web_search", lambda query, max_results=5, **kw: [])
+    out = setup.discover(COMPANY)
+    assert [c["name"] for c in out] == ["Sintra"] and out[0]["url"] == "https://sintra.ai"

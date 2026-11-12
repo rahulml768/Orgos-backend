@@ -31,7 +31,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 
 from app.agents.ceo.agent import _llm_call, _use_primary_provider, GROQ_MODEL
-from app.agents.marketing.director import is_social_production
+from app.agents.marketing.director import is_social_production, _STRATEGY_ASK
 from app.agents.brief_checks import (
     can_make_images, vague_visual_request, visual_requested,
 )
@@ -187,6 +187,14 @@ def _is_window_ask(text: str) -> bool:
 # company - none of which is the deep-dive SEO report that was offered.
 _DEEP_DIVE_OFFER_SIG = re.compile(
     r"deep[\s-]?dive", re.I)
+
+# The owner the request names - see IntentRouter._settle_named_owner.
+_AI_ASSISTANT = re.compile(r"(?i)\b(?:chat\s?gpt|perplexity|gemini|claude|copilot|ai overviews?|"
+                           r"ai search|answer engines?|llms?|geo)\b")
+_BEING_NAMED = re.compile(r"(?i)\b(?:recommend\w*|cit(?:e|es|ed|ing|ation)\w*|mention\w*|"
+                          r"show(?:s|ing)? up|appear\w*|visib\w*|suggest\w*)\b")
+_ON_X = re.compile(r"(?i)\b(?:twitter|tweets?|x\s+(?:pe|par|post|thread|account)|on\s+x)\b|\bx\.com\b")
+_REDDIT = re.compile(r"(?i)\breddit|\bsubreddit|(?<![\w/])r/\w+")
 def _is_deep_dive_offer(text: str) -> bool:
     """Did the previous assistant turn offer the deep-dive SEO report?"""
     return bool(text and _DEEP_DIVE_OFFER_SIG.search(text))
@@ -488,7 +496,7 @@ ROLE_CATALOG: dict[str, str] = {
     "campaign_manager": "ONE named campaign - its offer, dates, channels and budget as the founder set them - run end to end across its channels. NOT the marketing plan for a period, NOT 'what should marketing do', NOT a launch that needs several teams' work: those are the whole department's, so the role is left empty and the director plans it and gives each team its part",
     "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
     "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence - and staying in touch with existing customers: renewal, expansion and win-back emails",
-    "social_media_manager": "organic social on LinkedIn and X (Instagram, Facebook and TikTok are not run right now - a request for them still comes here, and is answered that way) END TO END - WRITING the post itself (first draft included, from the brand profile and what is on file), GETTING ITS IMAGE (she asks the designer directly, so a post that wants a picture is still one job and never a reason to hand the request to the department), platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); evergreen recycle of copy already on file; and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
+    "social_media_manager": "organic social on LinkedIn and X (Twitter) - posts AND threads (Instagram, Facebook and TikTok are not run right now - a request for them still comes here, and is answered that way) END TO END - WRITING the post itself (first draft included, from the brand profile and what is on file), GETTING ITS IMAGE (she asks the designer directly, so a post that wants a picture is still one job and never a reason to hand the request to the department), platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); evergreen recycle of copy already on file; and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
     "seo_lead": "the SEO team as a whole - a technical check of a site AND keyword research / a keyword brief / which article to write next for organic search, rankings and links, AND being found and recommended by AI assistants (ChatGPT, Google AI Overviews, Perplexity). Plans the SEO month and splits the work between technical SEO, keyword SEO and GEO, then hands back each one's findings",
     "geo_specialist": "GEO - whether and why AI assistants (ChatGPT, Google AI Overviews, Perplexity, Gemini) cite or recommend the company: what an answer engine would need to see on the site, what is missing, how to be the answer to 'best X tool' questions. NOT brand positioning and NOT classic rankings",
     "technical_seo_specialist": "technical SEO - crawlability, robots.txt, sitemaps, page speed and Core Web Vitals, structured data, broken links, alt text, the audit of how the site is built",
@@ -500,7 +508,7 @@ ROLE_CATALOG: dict[str, str] = {
     "linkedin_specialist": "organic LinkedIn only - the company's LinkedIn posts, replies and calendar",
     "twitter_specialist": "organic X (Twitter) only - posts, threads and replies on X",
     "instagram_specialist": "organic Instagram only - captions, carousels and the Instagram calendar",
-    "reddit_specialist": "Reddit - finding threads where the company can honestly help, and drafting the reply for the founder to post",
+    "reddit_specialist": "Reddit ONLY - finding Reddit threads where the company can honestly help, and drafting the reply for the founder to post. A thread on X (Twitter) is social_media_manager's, in any language ('X pe thread')",
     "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, bids, the keywords "
                           "the company BUYS, ad copy, spend and results. Money leaving on search is "
                           "always this: cost, wasted spend, CPA, ROAS, what a click cost, why "
@@ -1084,7 +1092,8 @@ class IntentRouter:
         decision = self._settle_text_only_writer(message, decision, dept_names)
         decision = self._settle_bare_social_ask(message, decision)
         decision = self._settle_positioning(message, decision, dept_names)
-        decision = self._settle_implied_need(message, decision, dept_names)
+        decision = self._settle_implied_need(message, decision, dept_names, role_homes)
+        decision = self._settle_named_owner(message, decision, role_homes)
         decision = self._settle_alex_workspace_reads(message, decision)
         decision = self._settle_alex_correspondence(message, decision)
 
@@ -2444,8 +2453,36 @@ class IntentRouter:
             reason="brand positioning → Bo",
         )
 
+    @staticmethod
+    def _settle_named_owner(
+        message: str, decision: "RouteDecision", role_homes: dict[str, set[str]] | None = None,
+    ) -> "RouteDecision":
+        """Three asks whose owner the request itself names, settled after the big router.
+
+        Measured over two runs of the same fifteen requests, the router chose differently
+        each time: the marketing strategy went to the director once and the brand strategist
+        the next, "get recommended by ChatGPT" to SEO and then to brand strategy, and
+        "X pe ek thread" to Reddit both times. None of those is a judgement call.
+        """
+        if decision.action != "delegate" or "market" not in str(decision.department or "").lower():
+            return decision
+        role = (decision.role or "").strip().lower()
+        installed = lambda r: role_homes is None or r in role_homes  # noqa: E731
+        if _STRATEGY_ASK.search(message) and role:
+            # Written whole by the director (MarketingDirector.run); split, it came back
+            # with no channels and no roadmap.
+            return replace(decision, role=None, reason="whole marketing strategy → director")
+        if (role in ("seo_specialist", "brand_strategist", "research_analyst", "")
+                and _AI_ASSISTANT.search(message) and _BEING_NAMED.search(message)
+                and installed("geo_specialist")):
+            return replace(decision, role="geo_specialist", reason="recommended by AI assistants → GEO")
+        if role == "reddit_specialist" and _ON_X.search(message) and not _REDDIT.search(message):
+            return replace(decision, role="social_media_manager", reason="a post or thread on X → social")
+        return decision
+
     def _settle_implied_need(
         self, message: str, decision: "RouteDecision", dept_names: list[str] | None,
+        role_homes: dict[str, set[str]] | None = None,
     ) -> "RouteDecision":
         """Pick the smallest owner for a terse company-need. The big prompt already says
         this; it is too long to hold, so the owner is asked as its own question.
@@ -2494,6 +2531,10 @@ class IntentRouter:
             "research": "research_analyst",
             "campaign_plan": "campaign_manager",
             "discoverability": "seo_specialist",
+            # Being the answer ChatGPT gives is GEO, Gia's. It went to Reese, who wrote an SEO
+            # keyword plan instead; Reese keeps it only where nobody on the team does GEO.
+            "ai_answers": ("geo_specialist" if role_homes is None or "geo_specialist" in role_homes
+                           else "seo_specialist"),
         }
         new_role = mapping.get(kind)
         if not new_role or new_role == role:
@@ -2541,12 +2582,15 @@ class IntentRouter:
                 "- period_plan: the plan, priorities or next steps for a whole PERIOD of marketing "
                 "('a plan for the next 4 weeks', 'what should marketing do this week', 'where do "
                 "we stand'). It spans every team, so it is the department's - not one campaign.\n"
-                "- discoverability: how people, search engines or AI assistants FIND, cite, rank or "
-                "recommend us. That is search work for the SEO team, not brand identity.\n"
+                "- discoverability: how people or search engines FIND or RANK us in organic "
+                "search. That is search work for the SEO team, not brand identity.\n"
+                "- ai_answers: whether AI assistants (ChatGPT, Perplexity, Gemini, Google AI "
+                "Overviews) cite, mention or recommend us when people ask them. That is GEO - "
+                "not classic rankings and not brand identity.\n"
                 "- leave: none of the above, or they already named a specific artefact "
                 "(blog, landing page, SEO audit, ads report, slides).\n\n"
                 'Return JSON: {"kind": "outbound_now"|"campaign_plan"|"period_plan"|"research"|'
-                '"brand_clarity"|"discoverability"|"leave", "reason": "short"}',
+                '"brand_clarity"|"discoverability"|"ai_answers"|"leave", "reason": "short"}',
                 max_tokens=120,
             )
         except Exception as e:
@@ -2555,7 +2599,7 @@ class IntentRouter:
         kind = str((data or {}).get("kind") or "leave").strip().lower()
         if kind not in {
             "outbound_now", "campaign_plan", "period_plan", "research", "brand_clarity",
-            "discoverability", "leave",
+            "discoverability", "ai_answers", "leave",
         }:
             return "leave"
         # period_plan exists so the model has somewhere better to put a request than the campaign

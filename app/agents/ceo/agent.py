@@ -981,6 +981,51 @@ class _StreamedMsg:
         self.reasoning_content = None
 
 
+def _strip_written_calls(text: str) -> tuple[str, bool]:
+    """Text with any tool calls written at its START as bare JSON removed, and whether it
+    is still inside one (so the caller waits for more).
+
+    The answer round after a tool runs has no tools attached. A model that wanted another
+    call wrote it as text instead - '{"id":"50bc…","format":"html"}{"report_id":…}' - and
+    the founder read six of those before "I don't have the email text". A call is a small
+    flat object of short values; anything else that starts with a brace is left alone.
+    """
+    rest = text
+    while True:
+        lead = rest.lstrip()
+        if not lead.startswith("{"):
+            return rest, False
+        depth, in_str, esc, end = 0, False, False, -1
+        for i, ch in enumerate(lead):
+            if in_str:
+                esc = (ch == "\\") and not esc
+                if ch == '"' and not esc:
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        if end < 0:
+            return "", True
+        try:
+            obj = json.loads(lead[:end + 1])
+        except Exception:
+            return rest, False
+        if not (isinstance(obj, dict) and 0 < len(obj) <= 4
+                and all(isinstance(v, (str, int, float, bool)) and len(str(v)) <= 200
+                        for v in obj.values())):
+            return rest, False
+        rest = lead[end + 1:]
+        if not rest.strip():
+            return "", True
+
+
 def _stream_chunks(text: str, max_len: int = 12) -> list[str]:
     """Split text into small chunks so SSE + UI can render progressively."""
     if not text:
@@ -5188,7 +5233,9 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
     def _find_deliverable(self, args: dict) -> tuple[dict, dict]:
         from app.services.analytics.research_deliverable_service import ResearchDeliverableService
         svc = ResearchDeliverableService()
-        report_id = (args.get("report_id") or "").strip()
+        # The model names the listing's own key: {"id": ...} read nothing, it listed again, and
+        # the founder was asked to paste the cold email Casey had just written.
+        report_id = str(args.get("report_id") or args.get("id") or "").strip()
         if report_id:
             doc = svc.read(self.company_id, report_id)
             if not doc:
@@ -5544,6 +5591,16 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             # sentence it quoted, and an intended one is never a false claim of work.
             if str(data.get("quote_says") or "").strip().lower() == "intended":
                 return ""
+            # Two shapes the judge still flagged, each measured with a false "Correction"
+            # under it: a line of the drafted Reddit reply ("we built an AI marketing
+            # employee"), which is copy the team returned, not Alex's report; and "I'm still
+            # unable to locate any public information", which says the work did NOT happen.
+            said = " ".join(quote.lower().split())
+            if said and any(said[:120] in " ".join(str(d).lower().split()) for d in delivered):
+                return ""
+            if re.search(r"(?i)\b(?:unable|can['’]?t|cannot|couldn['’]?t|could not|not able|"
+                         r"wasn['’]?t able|no \w+(?: \w+)? (?:was|were) found)\b", quote):
+                return ""
             # The streamed lead-in announces intent before delegation. A judge has
             # repeatedly labelled that exact future-tense sentence a completed send.
             future = re.search(r"(?i)\b(?:I|we)(?:['’]ll| will)\b", quote)
@@ -5705,7 +5762,17 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             ):
                 flags.append("ungrounded_figures")
 
-        if self._has_placeholder_data({"reply": reply}):
+        # "[Sales] Prep me for the call" labels a team, it is not a slot to fill: an agenda
+        # tagged by department got the placeholder warning under every line of it.
+        labelled = reply
+        try:
+            teams = {str(d.get("name") or "").strip().lower()
+                     for d in self._departments.get_by_company(self.company_id) or []}
+            labelled = re.sub(r"\[\s*([^\]\n]{1,40}?)\s*\]",
+                              lambda m: "" if m.group(1).lower() in teams else m.group(0), reply)
+        except Exception as e:
+            log.debug(f"team labels not read for the placeholder check: {e}")
+        if self._has_placeholder_data({"reply": labelled}):
             flags.append("placeholder_leak")
 
         if flags:
@@ -6655,6 +6722,24 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 owner = route_decision.role or f"{route_decision.department} director"
                 log.info(f"input-gate: dropped - {owner} can inspect context first "
                          "and ask afterwards if something is genuinely missing")
+                gate_q, gate_opts, gate_form = "", [], {}
+            # A JOINT PLAN GOES AHEAD ON STATED ASSUMPTIONS. "Plan our Product Hunt launch:
+            # posts, an email to early users, founder outreach" came back as four questions -
+            # launch date, tagline, outreach channel, budget - and no plan. Coordinating
+            # produces plans only; anything sent, published or paid for still waits for an
+            # approval. So the questions travel with the work, and each comes back as an
+            # assumption the founder can correct.
+            if gate_q and route_decision.action == "coordinate":
+                open_items = [str(f.get("label")).strip() for f in (gate_form.get("fields") or [])
+                              if str(f.get("label") or "").strip()]
+                log.info(f"input-gate: dropped - a joint plan proceeds on stated assumptions "
+                         f"({', '.join(open_items)[:120] or 'none named'})")
+                if open_items:
+                    route_decision.task = (
+                        (route_decision.task or user_message).rstrip()
+                        + "\n\nNot given yet - plan with a stated assumption for each, listed at "
+                          "the end for the founder to confirm (never invent an amount of money; "
+                          "say what it depends on): " + "; ".join(open_items))
                 gate_q, gate_opts, gate_form = "", [], {}
             # Director / workflow with the FORMAT already named. The gate still fires
             # when role is empty (department-wide), and it asked the founder for copy,
@@ -8200,10 +8285,20 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 stream_kwargs.pop("tools", None)
                 stream_kwargs.pop("tool_choice", None)
                 stream = await _open_stream(provider, stream=True)
+                # Held until it is clear the reply does not open with calls written as text.
+                opening, opened = "", False
                 async for chunk in stream:
                     if not chunk.choices:
                         continue
                     delta_content = chunk.choices[0].delta.content
+                    if delta_content and not opened:
+                        opening += delta_content
+                        delta_content, waiting = _strip_written_calls(opening)
+                        if waiting:
+                            continue
+                        if delta_content != opening:
+                            log.warning("answer round wrote tool calls as text - left out")
+                        opened = True
                     if delta_content:
                         phase2_reply += delta_content
                         full_reply += delta_content
@@ -8226,6 +8321,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 try:
                     sync_resp = await _open_stream(provider, stream=False)
                     sync_text = (sync_resp.choices[0].message.content or "").strip()
+                    sync_text = _strip_written_calls(sync_text)[0].strip()
                     if sync_text:
                         phase2_reply = sync_text
                         full_reply += sync_text

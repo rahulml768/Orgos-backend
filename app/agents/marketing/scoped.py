@@ -29,6 +29,12 @@ class ScopedTools:
         return [t for t in super()._extra_tools()
                 if t.get("function", {}).get("name") in self.TOOLS]
 
+    def _scope_always(self) -> tuple:
+        # A handful of tools is the whole job, so none of it is scoped away. Gia, asked how to be
+        # recommended by ChatGPT, was given RESEARCH only - none of her five GEO tools - and
+        # wrote a plan from nothing, with owners the team does not have.
+        return tuple(super()._scope_always()) + tuple(sorted(self.TOOLS))
+
     def _capability_families(self) -> dict:
         kept = {}
         for name, (about, tools) in super()._capability_families().items():

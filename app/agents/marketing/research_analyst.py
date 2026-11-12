@@ -7,6 +7,7 @@ Every major tool publishes markdown + JSON + CSV artifacts, not chat-only output
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
@@ -21,6 +22,47 @@ log = get_logger(__name__)
 
 # CRM providers the analyst can push leads to once connected via Pipedream.
 _CRM_PROVIDERS = ("hubspot", "salesforce", "zoho_crm")
+
+#: A capitalised name in a request ("...different from Marblism and Sintra?").
+_NAME = re.compile(r"\b[A-Z][A-Za-z0-9]{3,}\b")
+#: Words that start a request or a question and are never a company.
+_NOT_A_NAME = frozenset({
+    "what", "when", "where", "which", "while", "with", "this", "that", "these", "those", "there",
+    "they", "their", "your", "make", "find", "write", "create", "plan", "show", "tell", "give",
+    "compare", "research", "please", "also", "then", "from", "into", "about", "main", "best",
+    "draft", "build", "list", "help", "could", "would", "should", "does", "have",
+})
+
+
+def sites_while_search_is_down(company_id: str, named: list[str], ours: str, about: str) -> dict:
+    """Name -> own host for the companies a piece of research is about, found without search.
+
+    Search refused, research on Marblism and Sintra came back as "I cannot verify these
+    companies exist" or a comparison with one row, ours. Their sites are one request away.
+    Competitors already on file are used as they are; a named one is found by visiting it.
+    """
+    from app.services.content.competitor_domain_resolver import _normalize_host, probe_own_site
+    sites: dict[str, str] = {}
+    try:
+        from app.repositories.search_config_repository import SearchConfigRepository
+        for c in (SearchConfigRepository().get(company_id) or {}).get("competitors") or []:
+            host = _normalize_host(c if str(c).startswith("http") else f"https://{c}")
+            if host and "." in host:
+                sites[host] = host
+    except Exception as e:  # noqa: BLE001
+        log.debug(f"competitors on file not read: {e}")
+    ours = (ours or "").lower()
+    for name in dict.fromkeys(n.strip() for n in named if n and n.strip()):
+        if len(sites) >= 5:
+            break
+        if (ours and ours in name.lower()) or name.lower() in _NOT_A_NAME:
+            continue
+        if any(name.lower().replace(" ", "") in h for h in sites.values()):
+            continue
+        host = probe_own_site(name, about)
+        if host:
+            sites[name] = host
+    return sites
 
 
 class ResearchAnalyst(EmployeeAgent):
@@ -549,6 +591,20 @@ class ResearchAnalyst(EmployeeAgent):
         if questions:
             context["questions"] = questions
         intent = topic if not questions else f"{topic} - investigate: " + "; ".join(questions[:5])
+        # Search refused: companies the request names, and those on file, are read from their
+        # own sites, as the dossier and the comparison do.
+        from app.core.tavily_client import unavailable_reason
+        if unavailable_reason(within_s=3600):
+            try:
+                company = self._agents.get_company(self.company_id) or {}
+            except Exception:
+                company = {}
+            asked = " ".join([getattr(self, "_task", "") or "", topic, *map(str, questions)])
+            about = " ".join(str(company.get(k) or "") for k in ("description", "knowledge"))[:3000]
+            sites = sites_while_search_is_down(self.company_id, _NAME.findall(asked),
+                                               str(company.get("name") or ""), about)
+            if sites:
+                context["option_sites"] = sites
         return self._run_and_publish("research_brief", intent, context)
 
     def _tool_competitor_dossier(self, args: dict):
@@ -589,6 +645,13 @@ class ResearchAnalyst(EmployeeAgent):
     def _tool_compare_matrix(self, args: dict):
         title = (args.get("title") or "").strip()
         options = [str(o).strip() for o in (args.get("options") or []) if str(o).strip()]
+        # The companies the request names are always compared. Asked "how are we different
+        # from Marblism and Sintra?", the model chose Copy.ai, Jasper and MarketMuse instead.
+        named = [n for n in dict.fromkeys(_NAME.findall(getattr(self, "_task", "") or ""))
+                 if n.lower() not in _NOT_A_NAME
+                 and not any(n.casefold() in o.casefold() for o in options)]
+        if 0 < len(named) <= 4:
+            options = (named + options)[:6]
         if not title or len(options) < 2:
             return (
                 {"error": "title and at least 2 options required"},
@@ -615,6 +678,15 @@ class ResearchAnalyst(EmployeeAgent):
         if identity:
             context["own_company"] = identity
             context["our_company"] = profile_text(identity)
+        # Search refused: the companies being compared are read from their own sites. A
+        # comparison with Marblism and Sintra came back with one row - ours.
+        from app.core.tavily_client import unavailable_reason
+        if unavailable_reason(within_s=3600):
+            sites = sites_while_search_is_down(
+                self.company_id, options[:5], str((identity or {}).get("name") or ""),
+                context.get("our_company") or "")
+            if sites:
+                context["option_sites"] = sites
         intent = f"Compare: {title} - options: {', '.join(options)}"
         return self._run_and_publish("comparison_matrix", intent, context)
 

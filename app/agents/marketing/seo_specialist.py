@@ -15,6 +15,55 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: How much of a title and a meta description Google usually shows before cutting it off.
+_SHOWN = {"title": 60, "meta description": 160}
+
+
+def _shown_text(example: str) -> str:
+    """The words a suggested <title> or description would show, without its markup."""
+    m = re.search(r'content="([^"]*)"', example) or re.search(r"<title>(.*?)</title>", example, re.S)
+    return (m.group(1) if m else re.sub(r"<[^>]+>", "", example)).strip()
+
+
+def ground_on_page(opts: list[dict], page: dict) -> list[dict]:
+    """The title, meta description and H1 rows say what the page has TODAY, as measured.
+
+    Told "Google cuts off our homepage title", the model wrote "longer than 60 characters"
+    over a 55-character title it had just been shown, quoted an H1 the page does not have,
+    and suggested a 61-character replacement. What the page has is counted here, not judged.
+    """
+    if not page or page.get("status") != 200:
+        return opts
+    measured = {"title": (page.get("title") or "", int(page.get("title_length") or 0)),
+                "meta description": (page.get("meta_description") or "",
+                                     int(page.get("meta_description_length") or 0))}
+    for o in opts:
+        el = " ".join(str(o.get("element") or "").lower().replace("_", " ").split())
+        kind = ("meta description" if "meta" in el and "desc" in el
+                else "title" if "title" in el and "og" not in el and "h1" not in el else "")
+        if kind:
+            text, n = measured[kind]
+            cap = _SHOWN[kind]
+            if not text:
+                o["current_issue"] = f"The page has no {kind} today."
+                continue
+            fits = n <= cap
+            o["current_issue"] = (f'Today: "{text}" - {n} characters. Google usually shows about '
+                                  f"{cap}, so {'it fits; length is not what cuts it.' if fits else 'it gets cut off.'}")
+            if fits and str(o.get("priority") or "").lower() == "high":
+                o["priority"] = "low"
+            shown = _shown_text(str(o.get("example") or ""))
+            if len(shown) > cap:
+                o["recommendation"] = (str(o.get("recommendation") or "").rstrip()
+                                       + f" The example is {len(shown)} characters - over {cap}, "
+                                         "shorten it before using it.")
+        elif el in ("h1", "h1 heading", "h1 tag", "main heading"):
+            h1 = page.get("h1_text") or ""
+            count = int(page.get("h1_count") or 0)
+            o["current_issue"] = (f'Today: "{h1}" ({count} H1 on the page).' if h1
+                                  else "The page has no H1 today.")
+    return opts
+
 
 class SeoSpecialist(ContentBaseAgent):
 
@@ -785,6 +834,7 @@ class SeoSpecialist(ContentBaseAgent):
         # honest move is to say the current state is unknown rather than invent it.
         page_facts = ""
         kw_note = ""
+        _pg: dict = {}
         if page.lower().startswith(("http://", "https://")) or "." in page.split("/")[0]:
             try:
                 from app.services.seo.seo_audit_service import SeoAuditService
@@ -849,6 +899,11 @@ class SeoSpecialist(ContentBaseAgent):
         opts = data.get("optimizations") or []
         if not opts:
             return self._empty_llm("on_page_optimize")
+        opts = ground_on_page(opts, _pg)
+        measured = ({"title": _pg.get("title"), "title_length": _pg.get("title_length"),
+                     "meta_description": _pg.get("meta_description"),
+                     "meta_description_length": _pg.get("meta_description_length"),
+                     "h1": _pg.get("h1_text")} if _pg.get("status") == 200 else {})
 
         # Rows where nothing needs doing come back with the field empty - and an empty JSON
         # list renders into the sheet as a literal "[]", which reads like a broken cell.
@@ -874,6 +929,11 @@ class SeoSpecialist(ContentBaseAgent):
         return (
             {"success": True, "page": page, "keyword": kw, "optimizations_count": len(opts),
              "optimizations": opts[:3],
+             **({"measured_today": measured,
+                 "measured_note": "These are the page's real values, counted just now. Quote them; "
+                                  "where the founder's premise does not match (a title they think "
+                                  "is cut off that fits), say so plainly before suggesting a change."}
+                if measured else {}),
              **({"keyword_corrected": kw_note,
                  "instruction": "Tell the founder the keyword was assumed and corrected, "
                                 "quoting the note, before presenting the table."} if kw_note else {})},

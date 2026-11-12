@@ -417,15 +417,17 @@ class BrandStrategist(ContentBaseAgent):
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 
+    # How the company sells, never what it works on: "SEO" is as much a product's feature as an
+    # agency's service, and counting it once filed agentra.live (a product) as an agency.
     _PRODUCT_WORDS = re.compile(
         r"\b(saas|software\s+platform|our\s+platform|product\s+platform|"
-        r"growth\s+acceleration\s+platform|login|sign[\s-]?up|free\s+trial|"
-        r"pricing\s+plans?|api\b|dashboard)\b",
+        r"growth\s+acceleration\s+platform|log[\s-]?in|sign[\s-]?(?:up|in)|free\s+trial|"
+        r"early\s+access|pricing\s+plans?|api\b|dashboard)\b",
         re.I,
     )
     _SERVICES_WORDS = re.compile(
         r"\b(agency|services?|consultation|consulting|clients?|case\s+stud|"
-        r"we\s+help\s+business|digital\s+marketing|seo\b|ppc\b|retainers?|"
+        r"we\s+help\s+business|retainers?|"
         r"happy\s+customers?|free\s+consultation|our\s+team\s+provides)\b",
         re.I,
     )
@@ -459,8 +461,7 @@ class BrandStrategist(ContentBaseAgent):
             return "services"
         if prod >= 2 and prod > svc:
             return "product"
-        if svc > 0 and prod == 0:
-            return "services"
+        # One stray word is not a business model; filing a firm as services rewrites its category.
         if prod > 0 and svc == 0:
             return "product"
         return "unclear"

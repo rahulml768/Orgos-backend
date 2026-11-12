@@ -42,6 +42,195 @@ from app.utils.provider_utils import is_provider_connected, normalize_provider
 log = get_logger(__name__)
 
 
+#: Two rules every joint plan is drafted and checked under. Measured on a Product Hunt launch
+#: plan: "HubSpot (max 5,000 emails/day)" and a Calendly link on an account with nothing
+#: connected, and "an early-access free trial for anyone who up-votes us" - which Product Hunt
+#: forbids, and which gets a launch removed.
+_JOINT_PLAN_RULES = (
+    "TOOLS: name a tool or platform the work runs on (a CRM, an email sender, a scheduler, a "
+    "booking link) only when it is in CONNECTED TOOLS or the founder named it; otherwise say "
+    "what is needed ('an email tool to send from - not connected yet'). Never state a tool's "
+    "limits, quotas or prices.\n"
+    "PLATFORM RULES: never offer, or suggest offering, anything in exchange for votes, "
+    "upvotes, reviews, ratings, likes or follows - Product Hunt, Reddit, review sites and app "
+    "stores ban it and remove the listing. Do not ask for upvotes or votes at all, even "
+    "without a reward - Product Hunt penalises it. Ask people to take a look and give honest "
+    "feedback instead.\n"
+    "ONE LAUNCH DATE: state the proposed date once and give every other timing relative to it "
+    "(T-7, T-1, launch day, T+1) - never a second calendar date that can disagree with it. "
+    "Every date falls on or after TODAY; 'next month' is the month that starts after TODAY.\n"
+    "NO INVENTED COUNTS: a list size, a follower count or any other number about the company "
+    "that the facts do not give goes in 'Needs your input' as a question - never guessed.\n"
+    "BRAND DETAILS: colours, fonts and the company's name come from the facts supplied; never "
+    "invent a hex code or a font, and never leave '[Your Company]' where the name is known. "
+    "The company's website is the one in COMPANY - never another domain. Dates are worked "
+    "out from TODAY. The plan is for the founder to read: no letter greeting or sign-off.\n"
+    "FEWER BLANKS: an owner is the team member who did that part in the outputs below, never "
+    "'[Owner]'; a date the founder did not give is proposed from TODAY and marked "
+    "'(proposed)', never left as '[Date]'. Only money and facts that are the founder's alone "
+    "stay open, and they go in the 'Needs your input' list rather than as blanks in the plan.")
+
+#: An offer for a vote, a review or a like - see _JOINT_PLAN_RULES.
+_VOTE_INCENTIVE = re.compile(
+    r"(?i)(?:in exchange for|in return for|for (?:anyone|everyone|those|people|users|founders|"
+    r"customers|supporters)(?: who| that)?)\s+(?:an?\s+|their\s+)?(?:up[-‐‑–]?vot|vot|review|rat(?:e|ing)|"
+    r"lik(?:e|es|ing)|follow)")
+#: A vote or review and a reward on one line: "your vote ... enters you for a giveaway".
+_VOTE_WORD = re.compile(r"(?i)\b(?:up[-‐‑–]?)?vot(?:e|es|ed|ing)\b"
+                        r"|\b(?:leave|write|post|give)\s+(?:us\s+)?(?:an?\s+)?(?:review|rating)s?\b")
+_REWARD_WORD = re.compile(r"(?i)\b(?:giveaways?|prizes?|rewards?|perks?|discounts?|free|credits?|"
+                          r"gifts?|bonus(?:es)?|swag|raffle)\b|enters? you")
+
+
+def _offers_for_votes(line: str) -> bool:
+    return bool(_VOTE_INCENTIVE.search(line)
+                or (_VOTE_WORD.search(line) and _REWARD_WORD.search(line)))
+
+
+def _own_site_fixed(text: str, website: str) -> str:
+    """Any '<our name>.<tld>' that is not our real host, put right: plans kept sending people
+    to agentra.io and agentra.com, which belong to somebody else."""
+    from urllib.parse import urlparse
+    host = (urlparse(website if "://" in (website or "") else f"https://{website}").hostname
+            or "").lower().removeprefix("www.")
+    slug = host.split(".")[0] if host else ""
+    if not text or len(slug) < 3:
+        return text
+    wrong = re.compile(rf"(?i)(?<![\w.-])(?:www\.)?{re.escape(slug)}\.(?:com|io|ai|co|app|net|org|live)\b")
+    return wrong.sub(lambda m: host if m.group(0).lower().removeprefix("www.") != host else m.group(0), text)
+
+
+_UP = r"up[-‐‑–\s]?vot"
+#: Asks for a vote, as plans write them, and the ask that replaces each. Measured: "Would you
+#: mind up-voting us?" in founder outreach and an "Up-vote on Product Hunt" button, both with
+#: the rule against asking already in the prompt.
+_VOTE_ASKS = (
+    (re.compile(rf"(?i)\bwould you (?:mind|be able to|consider|like to) {_UP}ing us\??"),
+     "Would you take a look and tell us what you think?"),
+    (re.compile(rf"(?i)\b(?:please\s+)?(?:support|help) us with an? {_UP}e\b"),
+     "take a look and share your feedback"),
+    (re.compile(rf"(?i)\b(?:please\s+)?(?:give|leave|drop|send) us an? {_UP}e\b"),
+     "take a look and share your feedback"),
+    (re.compile(rf"(?i)\b(?:{_UP}e|vote) (?:for us |us )?on product hunt\b"), "See us on Product Hunt"),
+    (re.compile(r"(?i)\bwe need your (?:up[-‐‑–\s]?)?votes?\b"), "we'd love your feedback"),
+    (re.compile(rf"(?i)\b(?:please\s+)?(?:{_UP}e us|vote for us)\b"), "take a look"),
+    (re.compile(rf"(?i)\b{_UP}e link\b"), "Product Hunt link"),
+    (re.compile(r"(?i)\bvoting instructions\b"), "the Product Hunt link"),
+)
+
+
+def _feedback_not_votes(text: str) -> str:
+    """The plan asking people to take a look rather than to vote. Counting votes is kept."""
+    out = text or ""
+    for pattern, ask in _VOTE_ASKS:
+        out = pattern.sub(ask, out)
+    if out != text:
+        log.info("joint plan: asks for votes turned into asks for feedback")
+    return out
+
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_DAY = r"(?P<wd>(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*)\.?,?\s+"
+_MON = r"(?P<mon>(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*)\.?"
+_YEAR = r"(?:,?\s+(?P<year>20\d\d))?"
+_DATED = (re.compile(_DAY + _MON + r"\s+(?P<d>\d{1,2})(?:st|nd|rd|th)?\b" + _YEAR, re.I),
+          re.compile(_DAY + r"(?P<d>\d{1,2})(?:st|nd|rd|th)?\s+" + _MON + _YEAR, re.I))
+
+
+def _weekdays_fixed(text: str, today=None) -> str:
+    """Each 'Thursday Nov 21' given the weekday that date really falls on. A date with no year
+    is the next one from today."""
+    from datetime import date as _d
+    today = today or _d.today()
+
+    def fix(m: re.Match) -> str:
+        try:
+            month = _MONTHS.index(m.group("mon")[:3].lower()) + 1
+            year = int(m.group("year") or today.year)
+            when = _d(year, month, int(m.group("d")))
+            if not m.group("year") and when < today:
+                when = _d(year + 1, month, int(m.group("d")))
+        except (ValueError, TypeError):
+            return m.group(0)
+        said = m.group("wd")
+        right = when.strftime("%A") if len(said) > 3 else when.strftime("%a")
+        return m.group(0) if said.lower() == right.lower() else right + m.group(0)[len(said):]
+
+    out = text or ""
+    for pattern in _DATED:
+        out = pattern.sub(fix, out)
+    return out
+
+
+def _catalog_tools_marked(text: str, connected: list[str], request: str) -> str:
+    """Any tool from our own connector catalog that the plan names, and that is neither
+    connected nor named by the founder, marked as not connected. The review's own list of
+    such tools came back empty on a plan that said "the existing email tool (e.g., HubSpot)"."""
+    try:
+        from app.data.integration_catalog import CONNECTOR_CATALOG
+        from app.agents.marketing.social_media_manager import _SOCIAL_PLATFORMS
+    except Exception:  # noqa: BLE001
+        return text
+    # A channel the audience is on ("a LinkedIn carousel") is not a tool the work runs on.
+    channels = set(_SOCIAL_PLATFORMS) | {"x", "reddit", "youtube", "product_hunt", "producthunt"}
+    have = " ".join([*(connected or []), request or ""]).lower()
+    out = text or ""
+    for entry in CONNECTOR_CATALOG:
+        name = str(entry.get("name") or "").strip()
+        ident = str(entry.get("id") or "").lower()
+        if (len(name) < 4 or name.lower() in have or ident in have.replace(" ", "_")
+                or ident in channels or name.lower().replace(" ", "_") in channels):
+            continue
+        out = re.sub(rf"(?<![\w.]){re.escape(name)}(?![\w])(?!\s*\(?\s*(?:-\s*)?not (?:yet )?connected)",
+                     f"{name} (not connected yet)", out)
+    return out
+
+
+def _named_as_kinds(text: str, tools: list, connected: list[str], request: str) -> str:
+    """Each named tool nobody connected or asked for, replaced by the kind of tool it is."""
+    allowed = " ".join([*(connected or []), request or ""]).lower()
+    out = text
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        name = str(t.get("name") or "").strip()
+        kind = str(t.get("kind") or "a tool").strip()[:40]
+        if len(name) < 3 or name.lower() in allowed or name.lower().replace(" ", "_") in allowed:
+            continue
+        out = re.sub(rf"(?<![\w.]){re.escape(name)}(?![\w])", f"{kind} (not connected yet)", out)
+    # "Buffer/Hootsuite" became the same words twice.
+    return re.sub(r"([^/\n]{3,80}?)(?:\s*/\s*\1)+", r"\1", out)
+
+
+def _drop_vote_incentives(text: str) -> str:
+    """The plan without any line that offers something for a vote, a review or a like."""
+    if not text or not any(_offers_for_votes(line) for line in text.split("\n")):
+        return text
+    log.warning("joint plan: left out an incentive for votes or reviews")
+    return "\n".join(line for line in text.split("\n") if not _offers_for_votes(line))
+
+
+def _file_excerpts(company_id: str, artifacts: list[dict], limit: int = 6000) -> list[dict]:
+    """The readable text of the files a run produced, within `limit` characters in all."""
+    from app.services.analytics.research_deliverable_service import ResearchDeliverableService
+    svc, out, seen, used = ResearchDeliverableService(), [], set(), 0
+    for f in artifacts or []:
+        rid = str((f or {}).get("report_id") or "")
+        if not rid or rid in seen or used >= limit:
+            continue
+        seen.add(rid)
+        try:
+            doc = svc.read(company_id, rid) or {}
+        except Exception as e:  # noqa: BLE001
+            log.debug(f"file text not read for {rid}: {e}")
+            continue
+        text = str(doc.get("content") or "").strip()[:limit - used]
+        if text:
+            out.append({"title": doc.get("title") or f.get("title"), "content": text})
+            used += len(text)
+    return out
+
+
 def _carry_content_quality(source: dict, target: dict) -> None:
     """Keep the writer's measured status through direct and department handoffs."""
     reports = []
@@ -558,6 +747,18 @@ class DelegationMixin:
         }
 
         _carry_content_quality(result, spec_result)
+
+        # The work is in the files and the reply only names them: Alex told the founder to
+        # "grant access" to Gia's AI-visibility report, and to paste Casey's cold email back.
+        if artifacts and len(spec_result["deliverable"].strip()) < 400:
+            excerpts = _file_excerpts(self.company_id, artifacts)
+            if excerpts:
+                spec_result["file_contents"] = excerpts
+                spec_result["instruction"] = (
+                    (spec_result.get("instruction") or "")
+                    + "\n\nThe work is in the files, and their text is in `file_contents`. "
+                      "Tell the founder what they say from it - never ask for access to, or a "
+                      "copy of, a file the team just made.")
 
         # The same carry the department path does. A specialist's copy is lost exactly
         # as completely when `deliverable` is prose about it and the strings are absent.
@@ -1588,6 +1789,33 @@ class DelegationMixin:
         )
         job = getattr(self, "_job", None)
         job_context = job.render(viewer="Alex") if job is not None else ""
+        connected: list[str] = []
+        try:
+            from app.repositories.integration_repository import IntegrationRepository
+            connected = sorted({str(r.get("provider") or "").replace("_", " ") for r in
+                                IntegrationRepository().get_by_company(self.company_id) or []
+                                if r.get("provider") and r.get("status") == "connected"})
+        except Exception as e:  # noqa: BLE001
+            log.debug(f"joint plan: connected tools not read: {e}")
+        from datetime import date as _date
+        # Today, so "next month" lands in the right year - the plan was dated 2024.
+        company: dict = {}
+        try:
+            from app.repositories.company_repository import CompanyRepository
+            company = CompanyRepository().find_one(id=self.company_id) or {}
+        except Exception as e:  # noqa: BLE001
+            log.debug(f"joint plan: company not read: {e}")
+        # The company's own name and site, so a plan never signs off as "agentra.io".
+        from datetime import timedelta as _timedelta
+        _today = _date.today()
+        _next = (_today.replace(day=1) + _timedelta(days=32)).replace(day=1)
+        # Weekday and next month spelled out: a plan dated "Thursday Nov 21" (a Saturday) set
+        # its deadlines a week before today for a launch "next month".
+        tools_line = (f"TODAY: {_today.isoformat()} ({_today.strftime('%A')}); next month starts "
+                      f"{_next.isoformat()}\n"
+                      f"COMPANY: {company.get('name') or 'unknown'} - "
+                      f"{company.get('website') or 'website not on file'}\n"
+                      "CONNECTED TOOLS: " + (", ".join(connected) or "none yet"))
         try:
             resp = _llm_call(
                 _use_primary_provider(),
@@ -1624,13 +1852,14 @@ class DelegationMixin:
                             "have no basis in the supplied facts, especially when the user says no "
                             "additional claims. For a fictional exercise, another company's profile "
                             "is not evidence. Neutral name/price/date/CTA copy is a complete draft "
-                            "when those are the only facts supplied."
+                            "when those are the only facts supplied.\n"
+                            + _JOINT_PLAN_RULES
                         ),
                     },
                     {
                         "role": "user",
                         "content": (f"{job_context}\n\n" if job_context else "")
-                                   + f"Task: {task}\n\nDepartment outputs:\n{sections}",
+                                   + f"{tools_line}\n\nTask: {task}\n\nDepartment outputs:\n{sections}",
                     },
                 ],
                 temperature=GROQ_TEMPERATURE_CHAT,
@@ -1638,7 +1867,7 @@ class DelegationMixin:
             )
             draft = (resp.choices[0].message.content or "").strip()
             if not draft or job is None:
-                return draft
+                return self._finish_joint_plan(draft, company, connected, task)
             # Team outputs are proposals, not independent evidence. A second pass reads
             # the founder's brief and source facts without the persuasive team pitches.
             # This catches invented capabilities that agreement between teams can amplify.
@@ -1659,9 +1888,17 @@ class DelegationMixin:
                         "Company facts do not apply to an imaginary exercise product or another brand. "
                         "If only name, price and date were supplied, neutral copy announcing those "
                         "facts and the CTA is enough. Apply the latest correction over earlier "
-                        "audiences and CTAs. Keep every remaining substantive, supported detail."
+                        "audiences and CTAs. Keep every remaining substantive, supported detail.\n"
+                        "Also return unconnected_tools: the third-party software the corrected "
+                        "text names that is not in CONNECTED TOOLS and that the founder did not "
+                        "name - schedulers, email senders, CRMs, booking links, design or webinar "
+                        "apps, NOT channels where the audience is (LinkedIn, X, Reddit, Product "
+                        "Hunt, Instagram, YouTube) - as [{\"name\": exactly as written, \"kind\": "
+                        "\"a social scheduler\"}], usually [].\n"
+                        + _JOINT_PLAN_RULES
                     )},
                     {"role": "user", "content": (
+                        f"{tools_line}\n\n"
                         f"CURRENT FOUNDER REQUEST:\n{job.request}\n\n"
                         f"EARLIER FOUNDER REQUESTS (background, current corrections win):\n{earlier_requests}\n\n"
                         f"KNOWN FACTS (only when applicable to this product):\n{grounding or '(none)'}\n\n"
@@ -1673,10 +1910,24 @@ class DelegationMixin:
             match = re.search(r"\{.*\}", raw, re.S)
             review = json.loads(match.group(0)) if match else {}
             corrected = review.get("corrected_deliverable")
-            return corrected.strip() if isinstance(corrected, str) and corrected.strip() else draft
+            # Told to name only connected tools, plans still wrote "ready for Buffer/Hootsuite"
+            # on an account with nothing connected; the review names them, code replaces them.
+            tools = review.get("unconnected_tools") if isinstance(review, dict) else []
+            return self._finish_joint_plan(
+                corrected.strip() if isinstance(corrected, str) and corrected.strip() else draft,
+                company, connected, task, tools if isinstance(tools, list) else [])
         except Exception as e:
             log.warning(f"_synthesise_cross_dept failed: {e}")
             return sections[:4000]
+
+    @staticmethod
+    def _finish_joint_plan(text: str, company: dict, connected: list[str], task: str,
+                           tools: list | None = None) -> str:
+        """What code holds every joint plan to, after the model has written and checked it."""
+        text = _weekdays_fixed(_feedback_not_votes(_drop_vote_incentives(text)))
+        text = _named_as_kinds(text, tools or [], connected, task)
+        text = _catalog_tools_marked(text, connected, task)
+        return _own_site_fixed(text, company.get("website") or "")
 
     def _select_specialists(self, task: str, dept_name: str, roster: list[dict]) -> list[dict]:
         """Let the LLM pick exactly the specialists this task genuinely needs from the

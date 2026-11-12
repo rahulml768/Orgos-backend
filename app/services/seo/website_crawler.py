@@ -36,6 +36,35 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+
+def _nosnippet_text(html: str) -> str:
+    """The copy a page's owner marked `data-nosnippet`, lowercased and on one line.
+
+    A site marks a block that way when it is not a description of the site: agentra.live's
+    homepage shows an EXAMPLE customer ("Invoicing software for tradespeople"), and the
+    signup research filed tradespeople as Agentra's audience, so every plan, post and
+    article after it was written for plumbers.
+    """
+    if not html or "data-nosnippet" not in html:
+        return ""
+    try:
+        from lxml import html as lxml_html
+        doc = lxml_html.fromstring(html)
+        held = [el.text_content() for el in doc.xpath("//*[@data-nosnippet]")]
+        return " ".join(" ".join(held).lower().split())
+    except Exception as e:  # noqa: BLE001
+        log.debug(f"nosnippet blocks kept, page did not parse: {e}")
+        return ""
+
+
+def _drop_held(text: str, held: str) -> str:
+    """The lines of `text` that are not marked copy. Only lines of four words or more go: a
+    word like "Approve" sits in the marked panels and in the page's own copy alike."""
+    if not held:
+        return text
+    return "\n".join(line for line in text.splitlines()
+                     if len(line.split()) < 4 or " ".join(line.lower().split()) not in held)
+
 KEY_PATHS = ["about", "pricing", "product", "features", "solutions",
              "services", "platform", "company", "customers", "use-cases"]
 MAX_PAGES = 5
@@ -253,13 +282,18 @@ class WebsiteCrawler:
         trafilatura reads MARKUP, and a streaming framework puts most of its prose in
         script tags - so the page was not empty, we were only looking at half of it.
         """
+        # Marked copy comes out of the text, not the page: cutting the blocks from the markup
+        # moved trafilatura's choice of main content and took the site's own copy with them.
+        held = _nosnippet_text(html)
         try:
             painted = (trafilatura.extract(html, include_comments=False,
                                            include_tables=False,
                                            favor_precision=True) or "").strip()
         except Exception:
             painted = ""
-        hydrated = _hydration_text(html, painted)
+        painted = _drop_held(painted, held)
+        # The same copy also sits in the hydration payload; counting it as seen keeps it out.
+        hydrated = _hydration_text(html, f"{painted} {held}" if held else painted)
         if not hydrated:
             return painted
         return f"{painted}\n\n{hydrated}".strip() if painted else hydrated

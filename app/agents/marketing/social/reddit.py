@@ -13,6 +13,7 @@ with the thread's link, and the founder posts it from their own account.
 
 from __future__ import annotations
 
+import re
 from urllib.parse import urlparse
 
 from app.agents.base import tool
@@ -20,6 +21,32 @@ from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
+
+
+#: A question quoted in the task: 'how did you get...?' or “...?”.
+_QUOTED_QUESTION = re.compile(r"[\"'“‘]([^\"'“”‘’]{12,300}\?)[\"'”’]")
+
+
+def _without_unsourced(reply: str, records: str) -> str:
+    """The reply without any sentence carrying a figure the records do not hold.
+
+    Allowed to give common advice, the drafter closed a helpful reply with "[Agentra's AI
+    employee ... sent to 200 prospects, achieving a 12% open rate]" - a result nobody had.
+    """
+    import re
+    from app.services.content.claim_checks import unsourced_claims
+    # Each comes back as "<kind>: <the text>"; the text is what sits in the sentence.
+    flagged = [f.split(": ", 1)[-1] for f in unsourced_claims(reply, records)]
+    if not flagged:
+        return reply
+    log.warning(f"Reddit draft: left out unsourced claims {flagged[:4]}")
+    kept = []
+    for para in reply.split("\n"):
+        sentences = re.split(r"(?<=[.!?\]])\s+", para)
+        para = " ".join(s for s in sentences if not any(f in s for f in flagged)).strip()
+        if para or not kept or kept[-1]:
+            kept.append(para)
+    return "\n".join(kept).strip()
 
 
 def _is_reddit_thread(url: str) -> bool:
@@ -47,8 +74,10 @@ class RedditSpecialist(ContentBaseAgent):
             "WHAT YOU DO: find_reddit_threads for a topic the company actually works on (read "
             "what comes back, do not guess at threads); draft_reddit_reply for one real thread "
             "you were given, which also puts the draft in front of the founder.\n"
-            "HARD RULES: a thread is a real link from find_reddit_threads or from the founder - "
-            "never one you made up. The company is mentioned only when it directly answers the "
+            "HARD RULES: a thread is a real link from find_reddit_threads or from the founder, or "
+            "a question the founder pasted - then draft_reddit_reply with thread_url empty "
+            "and their question as thread_title; never ask them for a link they did not "
+            "need to give. Never one you made up. The company is mentioned only when it directly answers the "
             "question, and then in the first person and plainly (\"I work on...\"). No link "
             "unless the person asked for one. Nothing about the product, a price or a result "
             "that is not in the company's records. You cannot read a subreddit's rules from "
@@ -82,17 +111,49 @@ class RedditSpecialist(ContentBaseAgent):
                 "draft_reddit_reply",
                 "Draft a reply to ONE real Reddit thread and put it in front of the founder "
                 "for approval. Nothing is posted. Declines when the company has nothing "
-                "true and useful to add.",
+                "true and useful to add. When the founder pasted the question itself and "
+                "gave no link, leave thread_url empty and pass their question as "
+                "thread_title - the reply still goes through here, never written by hand.",
                 {
-                    "thread_url": {"type": "string", "description": "the thread's reddit.com link"},
+                    "thread_url": {"type": "string",
+                                   "description": "the thread's reddit.com link; empty when the founder only pasted the question"},
                     "thread_title": {"type": "string"},
                     "thread_text": {"type": "string",
                                     "description": "what the person wrote, as found by the search"},
                     "subreddit": {"type": "string"},
                 },
-                ["thread_url", "thread_title"],
+                ["thread_title"],
             ),
         ]
+
+    def run(self, task: str, context: str = "") -> dict:
+        """A question the founder quoted, with no link, is drafted straight away. Asked for a
+        reply to "how did you get your first customers...?", the model asked for the URL on
+        two runs and refused on a third - the draft tool, with its honesty checks, never ran."""
+        asked = _QUOTED_QUESTION.search(task or "")
+        if not asked or "reddit.com" in (task or "").lower():
+            return super().run(task, context)
+        self._task = task
+        self._tools_used = ["draft_reddit_reply"]
+        sub = re.search(r"(?<![\w/])r/\w+", task)
+        res, action = self._draft_reply({"thread_url": "", "thread_title": asked.group(1).strip(),
+                                         "subreddit": sub.group(0) if sub else ""})
+        if res.get("drafted"):
+            output = (f"DRAFT REPLY (not posted - post it yourself from your own Reddit account):"
+                      f"\n\n{res['reply']}\n\nIt waits for your approval; nothing is posted. If it "
+                      "mentions the company, check the subreddit's rule on self-promotion first.")
+        else:
+            output = res.get("why_not") or res.get("error") or "No reply was drafted."
+        return self._result(output, [action], [])
+
+    def _company_records(self) -> str:
+        """What the company has on record about itself, for checking a draft's figures."""
+        try:
+            company = self._agents.get_company(self.company_id) or {}
+            return " ".join(str(company.get(k) or "") for k in ("description", "knowledge"))
+        except Exception as e:  # noqa: BLE001
+            log.debug(f"company records not read for the reply check: {e}")
+            return ""
 
     def _execute_extra(self, name: str, args: dict):
         handlers = {"find_reddit_threads": self._find_threads,
@@ -129,13 +190,18 @@ class RedditSpecialist(ContentBaseAgent):
     def _draft_reply(self, args: dict):
         url = (args.get("thread_url") or "").strip()
         title = (args.get("thread_title") or "").strip()
-        if not _is_reddit_thread(url):
+        # The founder pasting the question is a thread they were given. Refusing it sent the
+        # reply around this tool, and the hand-written one claimed "it started pulling in our
+        # first customers right away" - a result no record holds.
+        pasted = not url and len(title) >= 12 and title.lower() in (self._task or "").lower()
+        if not pasted and not _is_reddit_thread(url):
             return self._err("draft_reddit_reply",
                              "thread_url must be a reddit.com thread link (/comments/...) "
                              "from find_reddit_threads or from the founder")
         if not title:
             return self._err("draft_reddit_reply", "thread_title required")
-        if url not in self.__dict__.get("_seen_threads", ()) and url not in (self._task or ""):
+        if not pasted and url not in self.__dict__.get("_seen_threads", ()) \
+                and url not in (self._task or ""):
             return self._err("draft_reddit_reply",
                              "that link did not come from find_reddit_threads or from the "
                              "founder's request - search first, and draft only to a thread "
@@ -145,9 +211,11 @@ class RedditSpecialist(ContentBaseAgent):
         data = self._llm_json_ctx(
             f"Reddit thread in {sub or 'a subreddit'}: \"{title}\".\n"
             f"What the person wrote: {text[:1500] or '(only the title was available)'}\n\n"
-            "Decide whether the company has something TRUE and USEFUL to tell the person who "
-            "asked, using only what the company's records say about itself. Then write the "
-            "reply.\n"
+            "Decide whether we can tell the person who asked something TRUE and USEFUL, then "
+            "write the reply. Practical advice that is common knowledge in the field needs no "
+            "record - it is what a helpful person in that subreddit would say. Anything about "
+            "the company itself (what it does, its customers, its results) comes only from the "
+            "company's records.\n"
             "- Answer the question first, in plain words, like a person in that subreddit - "
             "no headings, no bullet-point pitch, no marketing language.\n"
             "- Mention the company only if it directly answers what was asked; then in the "
@@ -168,7 +236,7 @@ class RedditSpecialist(ContentBaseAgent):
                  "instruction": "No reply was drafted for this thread. Tell the founder it was "
                                 "passed on and the reason."},
                 {"type": "reddit_reply", "drafted": False, "agent": self.ROLE})
-        reply = str(data["reply"]).strip()
+        reply = _without_unsourced(str(data["reply"]).strip(), self._company_records())
         summary = (
             f"Thread: {title}\n{url}\n\nDRAFT REPLY (not posted - post it yourself from your "
             f"own Reddit account):\n\n{reply}\n\nWhy this thread: {data.get('why') or ''}\n"

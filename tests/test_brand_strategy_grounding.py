@@ -63,3 +63,25 @@ def test_ground_respects_founder_platform_steer():
         notes="We intend to own the growth acceleration platform category",
     )
     assert fixed["company_category"] == "Growth Acceleration Platform for SMBs"
+
+
+AGENTRA_LIKE = {
+    "title": "Agentra - AI employees for marketing, sales & reporting",
+    "meta_description": (
+        "AI employees for marketing, sales and reporting. They write your content, run SEO, "
+        "reach prospects and report weekly, with your sign-off on what matters."
+    ),
+    "h2_sample": ["Don't build agents. Build organizations.", "Hire an organization, not a pile of bots."],
+}
+
+
+def test_a_product_that_does_seo_is_not_an_agency():
+    assert BrandStrategist._business_model_from_evidence(AGENTRA_LIKE) != "services"
+    with_nav = {**AGENTRA_LIKE, "summary": "Log in. Get started. Free during early access."}
+    assert BrandStrategist._business_model_from_evidence(with_nav) == "product"
+
+
+def test_a_product_keeps_its_own_category():
+    fixed = BrandStrategist._ground_profile_to_evidence(
+        {"company_category": "AI growth team platform for founders"}, AGENTRA_LIKE)
+    assert fixed["company_category"] == "AI growth team platform for founders"

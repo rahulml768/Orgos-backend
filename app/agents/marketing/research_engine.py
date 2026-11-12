@@ -469,6 +469,11 @@ class ResearchEngine:
         if self._memory and not own:
             jobs.append(("prior_work", intent, "memory", lambda: self._search_memory(intent)))
 
+        # Compared companies whose own sites were found while search was refused.
+        for name, host in (plan.context.get("option_sites") or {}).items():
+            jobs.append(("web", f"read {host}", "web",
+                         lambda n=name, h=host: self._read_site(n, h)))
+
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
             futures = {
                 pool.submit(fn): (angle_key, query, source_type)
@@ -520,7 +525,37 @@ class ResearchEngine:
         )
         if official:
             return official
-        return self._search_web(query, plan, {"include_domains": []})
+        return self._search_web(query, plan, {"include_domains": []}) or self._read_own_site(plan)
+
+    def _read_own_site(self, plan: InvestigationPlan) -> list[EvidenceHit]:
+        """The competitor's own pages, read directly - for when search returns nothing. A
+        refused search left a dossier with no evidence about a site one request away."""
+        domains = plan.context.get("trusted_domains") or []
+        if not domains:
+            return []
+        return self._read_site(plan.context.get("competitor") or domains[0], domains[0])
+
+    def _read_site(self, name: str, host: str) -> list[EvidenceHit]:
+        """One company's own pages as evidence, read once per investigation."""
+        import threading
+        lock = self.__dict__.setdefault("_site_lock", threading.Lock())
+        with lock:
+            done = self.__dict__.setdefault("_sites_read", set())
+            if host in done:
+                return []
+            done.add(host)
+        try:
+            from app.services.seo.website_crawler import WebsiteCrawler
+            crawl = WebsiteCrawler().crawl(f"https://{host}")
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"own-site read failed for {host}: {e}")
+            return []
+        text = (crawl.get("combined_text") or "").strip()
+        if not text:
+            return []
+        return [EvidenceHit(angle_key="web", query=f"read {host} directly",
+                            source_type="web_official", text=text[:6000],
+                            url=f"https://{host}", title=f"{name} - its own website")]
 
     def _hits_from_search_out(self, query: str, out: dict, *, source_type: str) -> list[EvidenceHit]:
         used = out.get("query_used") or query
@@ -559,7 +594,9 @@ class ResearchEngine:
         # Fallback for any caller that returns only the formatted blob (no structured
         # items) - keeps older/other search backends working exactly as before.
         text = out.get("results") or ""
-        if not text or text.startswith("No relevant"):
+        # "Web search is unavailable right now" is why there is no evidence, not evidence.
+        from app.core.tavily_client import unavailable_reason
+        if not text or text.startswith("No relevant") or text == unavailable_reason():
             return []
         return [EvidenceHit(
             angle_key="web",
@@ -822,6 +859,28 @@ class ResearchEngine:
                                         f"{finding.get('headline') or ''}\n{finding.get('detail') or ''}", own)
                                     and references_own_company(
                                         f"{finding.get('headline') or ''}\n{finding.get('detail') or ''}", external)]
+                # Findings that compare against us are dropped above, which on "how are we
+                # different from Marblism and Sintra" was every one of them: the founder was
+                # shown one line, ours, over a table whose Marblism and Sintra rows were filled
+                # from their own sites. Each other option says what its row says.
+                for row in data["rows"]:
+                    option = str(row.get("option") or "")
+                    best_for = str(row.get("best_for") or "").strip()
+                    if (not best_for or option.casefold() in own_labels
+                            or any(option.casefold() in str(f.get("headline") or "").casefold()
+                                   for f in data["findings"])):
+                        continue
+                    hit = next((e for e in evidence if e.url and option.casefold()
+                                in str(e.title or "").casefold()), None)
+                    data["findings"].append({
+                        "headline": f"{option}: best for {best_for}"[:300],
+                        "detail": "; ".join(str(p) for p in (row.get("pros") or [])[:3]),
+                        "confidence": (str(row.get("evidence_strength") or "").lower()
+                                       if str(row.get("evidence_strength") or "").lower()
+                                       in ("high", "medium", "low") else "medium"),
+                        "sources": ([{"label": hit.title, "source_type": hit.source_type,
+                                      "url": hit.url, "origin": "official",
+                                      "excerpt": (hit.text or "")[:200]}] if hit else [])})
                 recommendation = str(data.get("recommendation") or "")
                 if recommendation and (references_own_company(recommendation, own)
                                        or not references_own_company(recommendation, external)):

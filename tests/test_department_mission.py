@@ -167,3 +167,14 @@ def test_an_item_next_to_standing_work_goes_ahead_only_when_it_makes_something_n
     assert "nearest_standing_job" not in week_fields(OPTIONS)
     assert '"its_output": "same_as_that_job|something_that_job_never_makes"' in week_fields(
         OPTIONS, standing)
+
+
+def test_one_person_with_several_skills_is_still_named():
+    from app.services.departments.mission import member_named
+    team = [{"name": "Sterling", "role": "brand_strategist"},
+            {"name": "Sterling", "role": "brand_voice_specialist"},
+            {"name": "Morgan", "role": "research_analyst"},
+            {"name": "Morgan", "role": "account_executive"}]
+    assert member_named("Sterling, Brand voice & messaging", team)["role"] == "brand_voice_specialist"
+    assert member_named("Sterling", team)["role"] == "brand_strategist"
+    assert member_named("Morgan", team) is None   # two people, not one with two skills

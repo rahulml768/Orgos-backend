@@ -407,7 +407,10 @@ How to plan well:
 - Connecting an account is the founder's own act too - it is their login - so it is never a
   team member's task. A tool that is not connected yet goes in "connect", with what it unlocks;
   the week's tasks are what the team can make without it, and a task that only works once a tool
-  is connected belongs in a later week and says so.
+  is connected belongs in a later week and says so. Never ask the founder to share a password,
+  login or credentials - a tool is connected on the Integrations page and nowhere else.
+- Name a tool the company uses (a CMS, a form builder, a CRM) only when the evidence shows they use
+  it; otherwise say what the work makes ("a demo-request form on the site"), not where it lives.
 - Mark needs_approval true for anything a customer, prospect or the public would see, and for any
   spend. Those wait for the founder.
 - Numbers - targets, budgets, prices, spend limits, counts of results - come only from the

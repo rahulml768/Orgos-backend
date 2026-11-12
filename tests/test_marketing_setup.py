@@ -8,6 +8,13 @@ def offline_progress(monkeypatch):
     from app.services.departments import marketing_setup_progress
     monkeypatch.setattr(setup, 'publish_progress', lambda *a: None)
     monkeypatch.setattr(marketing_setup_progress, 'analytics_evidence', lambda *a: {})
+    # No site visits: the build signals and a rival's own home page are read over the network.
+    monkeypatch.setattr('app.services.seo.tech_signals.tech_signals', lambda website: [])
+    monkeypatch.setattr(setup, '_own_home_page', lambda name, host: [])
+    monkeypatch.setattr('app.services.content.competitor_domain_resolver.probe_own_site',
+                        lambda name, about='': None)
+    # The full strategy is a model call of its own; the documents these tests check stand without it.
+    monkeypatch.setattr('app.services.departments.strategy_document.write', lambda *a, **kw: '')
 
 
 def test_discovery_rejects_unsourced_quotes_and_own_site():
@@ -188,3 +195,20 @@ def test_no_note_when_search_worked_or_found_competitors(monkeypatch):
     assert setup.search_down_note([]) == ''
     monkeypatch.setattr('app.core.tavily_client.unavailable_reason', lambda *a, **k: 'refused')
     assert setup.search_down_note([]) == 'refused'
+
+
+def test_the_foundation_strategy_is_the_full_one_when_it_is_written(monkeypatch):
+    from app.services.departments import strategy_document
+    seen = {}
+
+    def write(company_id, goal, *, foundation=None, limit=None):
+        seen.update(foundation=foundation, limit=limit)
+        return "# Marketing strategy\n## 1. Ideal customer profile\n..."
+
+    monkeypatch.setattr(strategy_document, "write", write)
+    docs = [{"document_key": k, "content": f"{k} text", "sources": [], "status": "draft", "version": 1}
+            for k in setup.DOCUMENTS]
+    fresh = {d["document_key"]: d["content"] for d in docs}
+    strategy = strategy_document.write("c1", "the marketing strategy", foundation=fresh, limit=5800)
+    assert strategy.startswith("# Marketing strategy") and seen["limit"] == 5800
+    assert seen["foundation"]["product_information"] == "product_information text"

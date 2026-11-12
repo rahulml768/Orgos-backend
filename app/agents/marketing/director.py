@@ -27,6 +27,9 @@ from app.agents.brief_checks import (
 
 _URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
 
+#: A request for the strategy itself, which marketing_strategy writes as one document.
+_STRATEGY_ASK = re.compile(r"(?i)\b(?:marketing|go[- ]to[- ]market|gtm)\s+strateg(?:y|ies)\b")
+
 
 #: Names a platform AND a post-shaped artefact. Deliberately not a bare platform name:
 #: 'run instagram ads' or 'our linkedin strategy' are not posts, and sweeping those in
@@ -689,6 +692,23 @@ class MarketingDirector(EmployeeAgent):
             "  the artefact owns it; a second copy from you just makes the founder choose."
         )
 
+    def run(self, task: str, context: str = "") -> dict:
+        """A marketing strategy is written whole, by marketing_strategy - not left to a model
+        deciding how to split it. Measured on the same request: one run split it between
+        Sterling and Parker, the next handed it to Sterling alone, and neither produced the
+        channel ranking or the roadmap."""
+        if not _STRATEGY_ASK.search(task or ""):
+            return super().run(task, context)
+        self._task = task
+        self._tools_used = ["marketing_strategy"]
+        if self._orch_emit:
+            self._emit_orch(event="activity",
+                            message=f"{self.node.get('name') or 'The director'} is writing the "
+                                    "marketing strategy from what the team has learned…")
+        result, action = self._marketing_strategy({"goal": task})
+        output = result.get("strategy") or result.get("error") or ""
+        return self._result(output, [action], [])
+
     # ── Capability scoping ────────────────────────────────────────────────────
 
     def _scope_always(self) -> tuple:
@@ -802,10 +822,12 @@ class MarketingDirector(EmployeeAgent):
                  "live data, not a guess. Use for a weekly team coordination summary.",
                  {}),
             tool("marketing_strategy",
-                 "Design the channel strategy for a goal: which channels to use and how much effort "
-                 "each gets, grounded in which specialists are installed and which platforms are "
-                 "actually connected. Effort splits are a PROPOSAL for the founder to confirm, not "
-                 "measured fact - labelled as such. Use when setting direction for a goal.",
+                 "Write the company's marketing strategy as ONE document and file: ideal customer, "
+                 "positioning, messaging framework, ranked channels with owners, a week-by-week "
+                 "30-day roadmap, what to measure and the founder's open decisions - from what "
+                 "onboarding learned and the team that is installed. A request for a marketing "
+                 "strategy, a go-to-market plan or any of those parts together is this one call, "
+                 "never decompose_task: the parts are written from each other.",
                  {"goal": {"type": "string"}, "timeframe": {"type": "string"},
                   "budget": {"type": "string", "description": "Total budget as text, optional"}},
                  ["goal"]),
@@ -973,6 +995,12 @@ class MarketingDirector(EmployeeAgent):
         task = (args.get("task") or "").strip()
         if not task:
             return ({"error": "task is required"},
+                    {"type": "error", "tool": "decompose_task"})
+        # A strategy split in two came back as a brand profile with no channels and no roadmap.
+        if (_STRATEGY_ASK.search(task)
+                and "marketing_strategy" not in (getattr(self, "_tools_used", None) or [])):
+            return ({"error": "A marketing strategy is written whole - call marketing_strategy "
+                              "with this goal instead of splitting it.", "use": "marketing_strategy"},
                     {"type": "error", "tool": "decompose_task"})
 
         # Build live team list from DB so decomposition uses actual available agents.
@@ -1635,26 +1663,42 @@ class MarketingDirector(EmployeeAgent):
         return "\n".join(parts)
 
     def _marketing_strategy(self, args: dict):
-        goal = (args.get("goal") or "").strip()
+        """The whole strategy - customer, positioning, messaging, ranked channels, a four-week
+        roadmap - as one document and one file (services/departments/strategy_document.py)."""
+        goal = (args.get("goal") or "").strip() or (self._task or "").strip()
         if not goal:
             return {"error": "goal required"}, {"type": "error", "tool": "marketing_strategy"}
         tf = args.get("timeframe") or ""
         budget = args.get("budget") or ""
-        ctx = self._team_channels_context()
-        out = self._synthesise(
-            f"Design a channel strategy for this goal: {goal}"
-            + (f" (timeframe: {tf})" if tf else "") + (f", budget {budget}" if budget else "") + ".\n"
-            "Ground it in what the team can ACTUALLY execute and what is connected:\n" + ctx + "\n\n"
-            "Give a channel mix with a rough effort weighting per channel and the reasoning. "
-            "The effort split is a PROPOSAL for the founder to confirm, NOT measured fact - say so. "
-            "Do not recommend a channel we have no specialist or no connection for without flagging "
-            "that it needs setup first. No invented performance numbers.")
+        from app.services.departments import strategy_document
+        ask = goal + (f" (timeframe: {tf})" if tf else "") + (f", budget {budget}" if budget else "")
+        markdown = strategy_document.write(self.company_id, ask)
+        if not markdown:
+            return ({"error": "The strategy could not be written just now. Say so and offer to try "
+                              "again - do not write one by hand."},
+                    {"type": "error", "tool": "marketing_strategy"})
+        manifest = None
+        try:
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
+            files = getattr(self, "_files", None) or ResearchDeliverableService()
+            manifest = files.write_doc(self.company_id, agent_role=self.ROLE,
+                                       department_id=self._dept_id,
+                                       title=strategy_document.TITLE, markdown=markdown)
+            arts = getattr(self, "_artifacts", None)
+            if arts is None:
+                arts = []
+                self._artifacts = arts
+            arts.append(manifest)
+        except Exception as e:
+            log.warning(f"strategy document not saved as a file: {e}")
         return (
-            {"success": True, "goal": goal, "strategy": out, "status": "Proposed - confirm",
-             "instruction": "Present the channel strategy as a PROPOSAL for the founder to confirm. "
-                            "Effort weightings are a starting judgement, not measured allocations - "
-                            "keep that framing. Note any channel that needs a specialist or "
-                            "connection before it can run."},
+            {"success": True, "goal": goal, "strategy": markdown[:9000],
+             "status": "Proposed - confirm",
+             "instruction": "This is the finished strategy, written whole. Do not delegate its parts "
+                            "or rewrite it. Tell the founder in a few lines: the primary customer, "
+                            "the top three channels and what week 1 does, that it is a proposal "
+                            "for them to confirm, and the decisions it needs from them. "
+                            + self._files_line(manifest)},
             {"type": "marketing_strategy", "goal": goal, "agent": self.ROLE},
         )
 
