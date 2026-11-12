@@ -148,6 +148,25 @@ async def send_verification_email(to: str, first_name: str, verification_url: st
         return False
 
 
+def company_brand(company_id: str | None) -> dict:
+    """The company an email is sent for, as its header shows it: name and a logo URL a mail
+    client will load. The team works for that company, so its mail wears that company's
+    mark rather than Agentra's; with none on file the layout falls back to Agentra."""
+    if not company_id:
+        return {}
+    try:
+        from app.core.config import PUBLIC_BACKEND_URL
+        from app.repositories.company_repository import CompanyRepository
+        row = CompanyRepository().find_one(id=company_id) or {}
+    except Exception as e:  # noqa: BLE001
+        log.debug(f"company brand not read for an email: {e}")
+        return {}
+    logo = str(row.get("logo_url") or "")
+    return {"company_name": row.get("name") or "",
+            "company_logo": (f"{PUBLIC_BACKEND_URL}/api/v1/company/public/{company_id}/logo"
+                             if logo.startswith(("data:image/", "https://")) else "")}
+
+
 async def send_welcome_email(
     to: str,
     first_name: str,
@@ -155,6 +174,7 @@ async def send_welcome_email(
     company_name: str = "",
     learned: dict | None = None,
     app_url: str = "",
+    company_id: str | None = None,
 ) -> bool:
     """The first thing the product sends, with what it read off their site in it.
 
@@ -181,11 +201,13 @@ async def send_welcome_email(
     gaps = [g for g in (data.get("gaps") or []) if g][:8]
     rivals = [c.get("name") for c in (data.get("competitors") or []) if c.get("name")][:4]
     site = str(data.get("site") or "").replace("https://", "").replace("http://", "").rstrip("/")
-    company = company_name or str(data.get("company") or "")
+    mark = {**company_brand(company_id), **({"company_name": company_name} if company_name else {})}
+    company = mark.get("company_name") or str(data.get("company") or "")
 
     # The subject is the one line that decides whether this is opened, so it carries the
     # specific thing - their own site - rather than the word "welcome".
-    subject = f"We read {site} — here is what we took" if site else "Your Agentra workspace is ready"
+    subject = (f"We read {site} — here is what we took" if site
+               else f"Your {company or 'new'} workspace is ready")
 
     message = MessageSchema(
         subject=subject,
@@ -201,6 +223,7 @@ async def send_welcome_email(
                 else "Your team is set up and ready for the first thing you ask."),
             "first_name": first_name or "there",
             "company_name": company,
+            "company_logo": mark.get("company_logo") or "",
             "site_label": site,
             "fact_count": len(facts),
             "facts": facts,
@@ -293,7 +316,8 @@ async def send_report_email(to: str, subject: str, *,
                             more_count: int = 0,
                             note: str = "",
                             mime: str = "application/vnd.openxmlformats-officedocument"
-                                        ".spreadsheetml.sheet") -> bool:
+                                        ".spreadsheetml.sheet",
+                            company_id: str | None = None) -> bool:
     """A report with a file on it - the weekly team sheet, and anything like it later.
 
     This was the last email the platform still sent as plain text, and it is one of the
@@ -326,6 +350,7 @@ async def send_report_email(to: str, subject: str, *,
             subject=subject,
             recipients=[to],
             template_body={
+                **company_brand(company_id),
                 "subject": subject,
                 "eyebrow": eyebrow,
                 "headline": headline or subject,
@@ -397,6 +422,7 @@ def render_digest_html(subject: str, body: str, *, eyebrow: str = "From Alex",
 async def send_digest_email(
     to: str, subject: str, body: str, *,
     eyebrow: str = "Proactive check-in", chat_url: str | None = None,
+    company_id: str | None = None,
 ) -> bool:
     """The digest Alex wrote unprompted, in the founder's inbox.
 
@@ -421,7 +447,7 @@ async def send_digest_email(
     message = MessageSchema(
         subject=subject_line,
         recipients=[to],
-        template_body=template_body,
+        template_body={**template_body, **company_brand(company_id)},
         subtype=MessageType.html,
     )
     try:

@@ -382,7 +382,8 @@ def deliver(
                 # that reports success it did not have is worse than one that fails loudly,
                 # because nobody goes looking.
                 ok = asyncio.run(send_digest_email(
-                    to_address, subject, body, eyebrow=_EYEBROWS.get(kind, "From Alex")))
+                    to_address, subject, body, eyebrow=_EYEBROWS.get(kind, "From Alex"),
+                    company_id=company_id))
                 if not ok:
                     # SMTP is not a way out of every host (Render blocks its ports), and
                     # the founder then gets nothing by mail while the briefing is written

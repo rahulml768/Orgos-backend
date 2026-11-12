@@ -27,6 +27,32 @@ def update_company_profile(
     return success(data=profile, message="Company profile updated")
 
 
+@router.get("/public/{company_id}/logo")
+def public_company_logo(company_id: str):
+    """The company's logo as an image, for the emails its team sends. A logo is a public
+    mark taken from the company's own site; the id is not guessable, and nothing else about
+    the company is served here. Email clients will not show a data: URI, which is how a
+    logo read off a website is stored."""
+    import base64
+    import re
+    import uuid
+    from fastapi import Response
+    from fastapi.responses import RedirectResponse
+    try:
+        uuid.UUID(company_id)
+        from app.repositories.company_repository import CompanyRepository
+        url = str((CompanyRepository().find_one(id=company_id) or {}).get("logo_url") or "")
+    except Exception:
+        return Response(status_code=404)
+    found = re.match(r"data:(image/(?:png|jpe?g|gif|webp));base64,(.+)", url, re.S)
+    if found:
+        return Response(content=base64.b64decode(found.group(2)), media_type=found.group(1),
+                        headers={"Cache-Control": "public, max-age=86400"})
+    if url.startswith("https://"):
+        return RedirectResponse(url)
+    return Response(status_code=404)
+
+
 @router.post("/logo/from-website")
 def logo_from_website(
     replace: bool = False,

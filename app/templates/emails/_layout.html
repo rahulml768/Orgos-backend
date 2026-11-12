@@ -94,7 +94,12 @@
           <tr>
             <td class="hero" style="padding:28px 34px 0;">
               {% block hero %}
-              <p style="margin:0 0 20px;color:#5B3DF5;font-size:15px;font-weight:800;letter-spacing:-0.2px;">Agentra</p>
+              {# The company the team works for, its own mark first; Agentra only when none is on file. #}
+              {% if company_logo %}
+              <img src="{{ company_logo }}" alt="{{ company_name }}" height="30" style="display:block;height:30px;width:auto;max-width:180px;margin:0 0 20px;border:0;" />
+              {% else %}
+              <p style="margin:0 0 20px;color:#5B3DF5;font-size:15px;font-weight:800;letter-spacing:-0.2px;">{{ company_name or "Agentra" }}</p>
+              {% endif %}
               <p class="t-muted" style="margin:0 0 6px;color:#7A7589;font-size:11px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
                 {{ eyebrow }}
               </p>
@@ -139,7 +144,7 @@
           <tr>
             <td class="gutter rule" style="padding:20px 34px;border-top:1px solid #F1F1F3;">
               <p class="t-muted" style="margin:0;color:#A1A1AA;font-size:12px;line-height:1.6;">
-                {% block footer %}Agentra · Alex wrote this on his own — nobody asked for it.{% endblock %}
+                {% block footer %}{% if company_name %}{{ company_name }}'s team · powered by Agentra{% else %}Agentra{% endif %} · Alex wrote this on his own — nobody asked for it.{% endblock %}
               </p>
             </td>
           </tr>

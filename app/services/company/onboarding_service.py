@@ -1037,6 +1037,7 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
                 (user.get("first_name") or "").strip(),
                 company_name=company.get("name") or "",
                 learned=read,
+                company_id=company_id,
             ))
             if not sent:
                 # Released, so the next attempt can try again.

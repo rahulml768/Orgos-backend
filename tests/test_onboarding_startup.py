@@ -146,7 +146,8 @@ def test_working_research_holds_email_and_ready_recheck_persists_sent_flag():
         assert service._send_welcome_once("co-5") is False
         send.assert_not_called()
         assert service._send_welcome_once("co-5") is True
-        send.assert_awaited_once_with("owner@example.com", "Rahul", company_name="Acme", learned=ready)
+        send.assert_awaited_once_with("owner@example.com", "Rahul", company_name="Acme", learned=ready,
+                                     company_id="co-5")
         db.table.return_value.update.assert_called_once_with({"welcome_email_sent": True})
 
 

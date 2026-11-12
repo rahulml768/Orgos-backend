@@ -325,6 +325,7 @@ class TeamReportService:
             note="Blank cells are fields nobody recorded — not zeros.",
             filename=f"team-{_now().strftime('%Y-%m-%d')}.xlsx",
             content=self.workbook(rows, company_name=name),
+            company_id=company_id,
         )
         return {"sent": ok, "to": recipient, "rows": len(rows), "new": len(new)}
 

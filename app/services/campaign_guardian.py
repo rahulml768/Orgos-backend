@@ -212,6 +212,7 @@ class CampaignGuardian:
             import asyncio
             from app.core.email import send_digest_email
             asyncio.run(send_digest_email(
-                email, f"🚨 Ad spend not stopped - {campaign_name}", content))
+                email, f"🚨 Ad spend not stopped - {campaign_name}", content,
+                company_id=company_id))
         except Exception as e:
             log.debug(f"guardian owner email skipped: {e}")

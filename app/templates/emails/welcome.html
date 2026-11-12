@@ -19,8 +19,13 @@
   and every gap they fill is one the whole team writes with from then on.
 #}
 
+{# The team works for this company, so the letter wears its mark; Agentra only when none is on file. #}
 {% block hero %}
-<p style="margin:0;color:#5B3DF5;font-size:15px;font-weight:800;letter-spacing:-0.2px;">Agentra</p>
+{% if company_logo %}
+<img src="{{ company_logo }}" alt="{{ company_name }}" height="34" style="display:block;height:34px;width:auto;max-width:200px;border:0;" />
+{% else %}
+<p style="margin:0;color:#5B3DF5;font-size:15px;font-weight:800;letter-spacing:-0.2px;">{{ company_name or "Agentra" }}</p>
+{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -31,8 +36,8 @@
       <p class="t-primary" style="{{ p }}">Hi {{ first_name }},</p>
 
       <p class="t-primary" style="{{ p }}">
-        I'm Alex, your Chief of Staff at Agentra{% if company_name %}, and your team for
-        {{ company_name }} has already started{% endif %}.
+        I'm Alex, your Chief of Staff{% if company_name %} at {{ company_name }}, and the team
+        has already started{% endif %}.
       </p>
 
       {% if site_label %}
@@ -120,8 +125,10 @@
         Anything above wrong? Tell me and it is corrected everywhere at once.
       </p>
       <p class="t-primary" style="margin:0;color:#26272B;font-size:15px;line-height:1.5;">Alex</p>
-      <p class="t-muted" style="margin:0 0 16px;color:#7A7589;font-size:13px;">Chief of Staff, Agentra</p>
-      {% if brand_mark %}
+      <p class="t-muted" style="margin:0 0 16px;color:#7A7589;font-size:13px;">Chief of Staff, {{ company_name or "Agentra" }}</p>
+      {% if company_logo %}
+      <img src="{{ company_logo }}" alt="{{ company_name }}" height="26" style="display:block;height:26px;width:auto;max-width:150px;border:0;" />
+      {% elif brand_mark %}
       <img src="{{ brand_mark }}" width="28" height="28" alt="Agentra" style="display:block;width:28px;height:28px;" />
       {% endif %}
     </td>
@@ -129,4 +136,4 @@
 </table>
 {% endblock %}
 
-{% block footer %}Agentra · You are getting this because you just created a workspace.{% endblock %}
+{% block footer %}{% if company_name %}{{ company_name }}'s team · powered by Agentra{% else %}Agentra{% endif %} · You are getting this because you just created a workspace.{% endblock %}

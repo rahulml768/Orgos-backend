@@ -308,6 +308,7 @@ class MonitoringService:
                 "was waiting on it, so an AI teammate drafted it to keep the run moving. "
                 "It is queued for review, not published - if you were already working on "
                 "this, reply on the task and your version replaces the draft.",
+                company_id=company_id,
             ))
         except Exception as e:
             log.debug(f"cover notice skipped for task {task.get('id')}: {e}")
