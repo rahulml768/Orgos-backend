@@ -85,3 +85,21 @@ def test_a_product_keeps_its_own_category():
     fixed = BrandStrategist._ground_profile_to_evidence(
         {"company_category": "AI growth team platform for founders"}, AGENTRA_LIKE)
     assert fixed["company_category"] == "AI growth team platform for founders"
+
+
+CANVAS_LIKE = {
+    "company_name": "Canvas Client",
+    "title": "Canvas Client — All-in-One Agency Work Management Platform",
+    "meta_description": "Canvas Client brings everything your agency needs into one workspace - tasks, "
+                        "projects, clients, communication and reports.",
+    "summary": "Start free trial. Pricing plans from $24. Log in. Client portals for your clients.",
+}
+
+
+def test_a_product_for_agencies_is_not_an_agency():
+    assert BrandStrategist._business_model_from_evidence(CANVAS_LIKE) == "product"
+    fixed = BrandStrategist._ground_profile_to_evidence(
+        {"company_category": "Agency work-management platform",
+         "company_positioning": "The one platform an agency runs on."}, CANVAS_LIKE)
+    assert fixed["company_category"] == "Agency work-management platform"
+    assert "growth partner" not in fixed["company_positioning"].lower()

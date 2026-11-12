@@ -19,6 +19,10 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: A business model or a bare noun, where a category the company can own was asked for.
+_BARE_CATEGORIES = frozenset({"product", "products", "services", "service", "saas", "platform",
+                              "software", "agency", "unclear", "app"})
+
 
 class BrandStrategist(ContentBaseAgent):
 
@@ -231,6 +235,10 @@ class BrandStrategist(ContentBaseAgent):
         # Ground it: read our OWN site before positioning it.
         site = self._brand_site_url()
         own = self._crawl_for_brand(site) if site else {}
+        if own:
+            # The name is not evidence of a business model: "Canvas Client" counted "client" as a
+            # sign of a services firm, and its category and positioning were rewritten as an agency's.
+            own = {**own, "company_name": self._company_name()}
         comp_intel = []
         for c in competitors:
             info = self._crawl_for_brand(c)
@@ -340,6 +348,17 @@ class BrandStrategist(ContentBaseAgent):
         )
         if not data or not data.get("company_positioning"):
             return self._empty_llm("set_brand_strategy")
+        if str(data.get("company_category") or "").strip().lower() in _BARE_CATEGORIES:
+            # "product" is the business model the prompt asks it to settle first, not a category;
+            # Canvas Client's strategy went out with the category "product".
+            fix = self._llm_json_ctx(
+                "Name the category this company should own, in two to six words a buyer would use "
+                "(for example 'agency work-management platform' or 'AI marketing team') - never "
+                "just 'product', 'services' or 'SaaS'. Return JSON {\"company_category\": str}",
+                evidence=evidence, recall_query="company category", max_tokens=200)
+            category = str((fix or {}).get("company_category") or "").strip()
+            if category and category.lower() not in _BARE_CATEGORIES:
+                data["company_category"] = category
 
         profile = {k: data.get(k) for k in self._PROFILE_FIELDS if data.get(k) not in (None, "", [], {})}
         profile = self._ground_profile_to_evidence(profile, own, notes=notes)
@@ -455,12 +474,17 @@ class BrandStrategist(ContentBaseAgent):
         blob = cls._evidence_blob(own)
         if not blob:
             return "unclear"
+        name = str((own or {}).get("company_name") or "").strip()
+        if len(name) >= 3:
+            blob = re.sub(re.escape(name), " ", blob, flags=re.I)
         svc = len(cls._SERVICES_WORDS.findall(blob))
         prod = len(cls._PRODUCT_WORDS.findall(blob))
+        # A free trial, pricing plans and a log-in are what a product has and an agency does not;
+        # a product FOR agencies mentions agencies and clients all the way down its page.
+        if prod >= 2:
+            return "product"
         if svc >= 2 and svc > prod:
             return "services"
-        if prod >= 2 and prod > svc:
-            return "product"
         # One stray word is not a business model; filing a firm as services rewrites its category.
         if prod > 0 and svc == 0:
             return "product"
