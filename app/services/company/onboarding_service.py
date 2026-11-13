@@ -631,6 +631,13 @@ class OnboardingService:
             parts = describe(t.get("name"), t.get("department_template_employees") or [])
             if parts:
                 t["modules"] = parts
+            # WHO ACTUALLY ARRIVES. The template lists everyone the catalogue has ever held for a
+            # department; an install brings the people its modules name (and none of the retired
+            # ones). The card counted the whole template - 28 agents - for a team that installs 17.
+            from app.services.departments.modules import keep
+            keys = [m["key"] for m in parts] if parts else None
+            t["install_roles"] = [e.get("role") for e in keep(
+                t.get("name"), t.get("department_template_employees") or [], keys)]
         return templates
 
     def marketing_modules(self, company_id: str) -> dict:
