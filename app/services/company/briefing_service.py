@@ -123,6 +123,13 @@ class BriefingService:
                     continue
             if self._briefings.exists_today(cid, company=c):
                 continue
+            # Not on the day it was made: the briefing is called a morning one, and a workspace
+            # set up in the evening was sent it that evening. Its first arrives the next morning.
+            if briefing_hour is not None:
+                from app.services.company.company_clock import created_on_local_day
+
+                if created_on_local_day(cid, company=c):
+                    continue
             try:
                 if self.generate(cid, owner):
                     count += 1

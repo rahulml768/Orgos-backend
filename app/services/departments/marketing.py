@@ -868,10 +868,10 @@ class MarketingLoop:
             return {**out, "why": "No post came back from the writer for this week."}
 
         agent._task = "This week's posts, put to the founder as one thing to approve"
-        from app.services.departments.weekly import _zone
+        from app.services.departments.weekly import _zone, week_start
         today = now.astimezone(_zone(company.get("timezone"))).date()
         result, _ = agent._submit_campaign_for_approval({
-            "campaign": f"{dept['name']} - week of {today - timedelta(days=today.weekday()):%d %b}",
+            "campaign": f"{dept['name']} - week of {week_start(company, today):%d %b}",
             "posts": posts})
         approvals = [a for a in InitiativeRunner._approvals_since(company_id, started)
                      if a.get("type") == "social_campaign"]
@@ -908,9 +908,9 @@ class MarketingLoop:
         analyst = (team.get(charter.analyst_role) or {}).get("name")
         who = director.get("name") or f"{dept['name']} director"
         by_id = {f["id"]: f for f in found}
-        from app.services.departments.weekly import _zone
+        from app.services.departments.weekly import _zone, week_start
         today = now.astimezone(_zone(company.get("timezone"))).date()
-        monday = today - timedelta(days=today.weekday())
+        monday = week_start(company, today)
         lines = [f"*{dept['name']} - week of {monday:%d %b}*" if weekly
                  else f"*{dept['name']} looked at its own numbers*",
                  (f"Counted by {analyst}" if analyst else "Counted") + " - rows, not estimates:"]

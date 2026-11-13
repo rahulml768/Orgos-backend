@@ -81,3 +81,20 @@ def local_date(company_id: str, *, company: dict | None = None) -> str:
     IST would mark itself against the following UTC day and then run again in the morning.
     """
     return local_now(company_id, company=company).strftime("%Y-%m-%d")
+
+
+def created_on_local_day(company_id: str, *, company: dict | None = None) -> bool:
+    """Was this company made today, where it is?
+
+    A "morning" briefing for a company created after that morning's hour went out within minutes
+    of signup - at night, labelled morning. Its first one belongs to the next morning.
+    """
+    raw = str((company or {}).get("created_at") or "")
+    if not raw:
+        return False
+    try:
+        born = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    now = local_now(company_id, company=company)
+    return born.astimezone(now.tzinfo).strftime("%Y-%m-%d") == now.strftime("%Y-%m-%d")

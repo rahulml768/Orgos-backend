@@ -70,6 +70,23 @@ def _zone(name: str | None):
         return timezone.utc
 
 
+def week_start(company: dict, today):
+    """The day a department's week is counted from: Monday, except in a company's first week.
+
+    A company that signs up on a Thursday does not have a week that began on Monday - labelling its
+    first plan "week of <Monday>" put a start date on the page from before the company existed.
+    Its first week starts the day it did.
+    """
+    from datetime import datetime as _dt, timedelta as _td
+    monday = today - _td(days=today.weekday())
+    raw = str((company or {}).get("created_at") or "")
+    try:
+        born = _dt.fromisoformat(raw.replace("Z", "+00:00")).astimezone(_zone((company or {}).get("timezone"))).date()
+    except Exception:
+        return monday
+    return max(monday, born) if born <= today else monday
+
+
 # ── when ────────────────────────────────────────────────────────────────────
 
 def week_opens(now: datetime, zone: str | None = None) -> datetime:
@@ -984,7 +1001,8 @@ class WeeklyReview:
         team = {n.get("role"): n for n in AgentRepository().get_by_department(dept["id"]) or []}
         analyst = (team.get(charter.analyst_role) or {}).get("name")
         who = director.get("name") or f"{dept['name']} director"
-        lines = [f"*{dept['name']} - week of {opens:%d %b}*",
+        first_day = week_start(company, opens.astimezone(_zone(company.get("timezone"))).date())
+        lines = [f"*{dept['name']} - week of {first_day:%d %b}*",
                  (f"Counted by {analyst} from the pipeline" if analyst
                   else "Counted from the pipeline") + " - rows, not estimates:"]
         lines += [f"- {l}" for l in numbers_lines(numbers, after_days)]

@@ -476,12 +476,12 @@ def open_week(company: dict, dept: dict, week: dict, now: datetime, *, on_file: 
     with every part.
     """
     from app.repositories.initiative_repository import MAX_ACTIVE, InitiativeRepository
-    from app.services.departments.weekly import _zone
+    from app.services.departments.weekly import _zone, week_start
 
     repo = InitiativeRepository()
     company_id = company["id"]
     today = now.astimezone(_zone(company.get("timezone"))).date()
-    name = f"{dept['name']} - week of {today - timedelta(days=today.weekday()):%d %b}"
+    name = f"{dept['name']} - week of {week_start(company, today):%d %b}"
     existing = repo.find_by_name(company_id, name)
     if not existing and len(repo.active(company_id, limit=MAX_ACTIVE * 2)) >= MAX_ACTIVE:
         return {"why": f"{MAX_ACTIVE} plans are already running, so this week's was not "
