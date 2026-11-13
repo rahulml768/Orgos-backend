@@ -241,6 +241,17 @@ def test_disconnecting_without_naming_an_account_still_means_all_of_them():
     assert "account_ref: str | None = None" in src
 
 
+import os as _os
+import pytest as _pytest
+
+# These read a file from the frontend repository. The backend's CI checks out the backend alone, so
+# there is no sibling folder to read: they run on a machine that has both and skip where it is absent.
+_needs_frontend = _pytest.mark.skipif(
+    not _os.path.isdir("../Orgos-frontend/src") and not _os.path.isdir("../orgos-frontend/src"),
+    reason="the frontend repository is not checked out next to this one")
+
+
+@_needs_frontend
 def test_the_screen_disconnects_one_account_by_name():
     """From a list showing two, the un-named call would take down a mailbox the founder
     never touched."""
@@ -249,6 +260,7 @@ def test_the_screen_disconnects_one_account_by_name():
     assert "disconnect(token, provider, account.account_ref)" in src
 
 
+@_needs_frontend
 def test_the_default_account_is_visible_on_screen():
     """It answers for everything that did not ask by name - including the replies Alex
     sends. A founder who cannot see which one it is cannot know where their mail goes
