@@ -1844,8 +1844,9 @@ class SocialMediaManager(ContentBaseAgent):
 
         # Figures and waitlists we hold nothing for are cut, not just reported.
         removed_claims = self.drop_invented_specifics(posts)
-        # The same check Blake's path runs - see ContentBase.strip_unsourced.
-        unsourced = self.strip_unsourced(posts)
+        # The same check Blake's path runs - see ContentBase.strip_unsourced - and what it flags is
+        # rewritten out once before anyone sees it (ensure_sourced).
+        unsourced = self.ensure_sourced(posts, topic)
 
         # Later rewrites must not reintroduce the same caption under different labels.
         from app.services.content.social_channel_strategy import duplicate_channel_posts

@@ -223,7 +223,7 @@ class WriterFormatsMixin:
         # Figures and waitlists we hold nothing for are cut and reported; claims about us
         # that our sources do not support are reported for the founder to decide.
         removed_claims = self.drop_invented_specifics(posts)
-        unsourced = self.strip_unsourced(posts)
+        unsourced = self.ensure_sourced(posts, topic)
         if unsourced:
             log.info(f"unsourced claims in {len(unsourced)} post(s) for '{topic}'")
         return self._social_result(topic, platforms, posts, over, trimmed, unsourced,

@@ -391,6 +391,58 @@ class SocialCopyMixin:
                 flagged.append({"platform": p.get("platform"), "claims": claims})
         return flagged
 
+    def ensure_sourced(self, posts: list, topic: str = "") -> list[dict]:
+        """Check every post and have the writer take out what its sources do not support.
+
+        The check used to stop at reporting: a post saying "guaranteed" about something the company
+        never promised reached the founder with a note underneath and a Publish button beside it.
+        The claim is now rewritten out once, and the post is checked again; what is still flagged
+        after that is reported exactly as before, so nothing is hidden and nothing unsupported goes
+        forward silently.
+        """
+        import json as _json
+
+        flagged = self.strip_unsourced(posts)
+        if not flagged:
+            return []
+        bad = [p for p in posts if isinstance(p, dict) and p.get("unsourced")]
+        if not bad:
+            return flagged
+        plats = [str(p.get("platform") or "") for p in bad]
+        sources = ""
+        try:
+            sources = str(self.claim_sources() or "")[:3000]
+        except Exception:
+            pass
+        log.info("rewriting %s post(s) to remove claims the sources do not support", len(bad))
+        try:
+            retry = self._llm_json_ctx(
+                "These posts make claims about the company that its own sources do not support. "
+                "Rewrite ONLY these posts. Remove each listed claim, or say only what the sources "
+                "say instead - never a stronger version of it. Keep the same point, voice, length band, "
+                "hashtags and every sentence that was not flagged. Copy product and brand names exactly "
+                "as the sources write them.\n"
+                f"THE POSTS AND WHAT TO REMOVE: "
+                f"{_json.dumps([{'platform': p.get('platform'), 'copy': p.get('copy'), 'remove': p.get('unsourced')} for p in bad])[:3000]}\n"
+                f"{sources}\n"
+                'Return JSON: {"posts": [{"platform": str, "copy": str, "hashtags": str}]}',
+                recall_query=f"social posts {topic}",
+                max_tokens=2800,
+            )
+        except Exception as e:
+            log.debug(f"sourced rewrite unavailable: {e}")
+            return flagged
+        rewritten = (retry or {}).get("posts") if isinstance(retry, dict) else None
+        if not rewritten:
+            return flagged
+        before = {id(p): p for p in posts}
+        merged = self.merge_rewrite(posts, rewritten, plats)
+        posts[:] = merged
+        for p in posts:
+            if isinstance(p, dict) and id(p) not in before:
+                p.pop("unsourced", None)
+        return self.strip_unsourced(posts)
+
     def posts_wrong_publish_language(self, posts: list) -> list[dict]:
         """Captions that are not in the language we actually publish in."""
         from app.agents.language_pref import (
