@@ -62,6 +62,13 @@ def _basic_auth() -> str:
 def _api_error(r: httpx.Response) -> str:
     """X's own words for what went wrong - its `detail` names the fix (a missing scope, a
     duplicate post, a tier limit) far better than a status code does."""
+    # 402 is X saying the developer account has no API credits left: it is billed by use, and with
+    # a zero balance every post is refused however correct it is. The fix is on X's side, so say so.
+    if r.status_code == 402:
+        return ("X refused the post because its developer account has no API credits. Add credits at "
+                "console.x.com (Billing, then Credits) and publish again.")
+    if r.status_code == 429:
+        return "X says too many posts were sent just now. Wait a little and publish again."
     try:
         body = r.json()
     except ValueError:

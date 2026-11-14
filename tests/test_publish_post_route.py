@@ -59,3 +59,12 @@ def test_an_empty_or_overlong_post_is_refused_before_anything_is_recorded(monkey
     too_long = ctl.publish_post(_body(post_copy="x" * 281), AUTH, {})
     assert too_long.status_code == 400 and "281" in _json(too_long)["message"]
     assert fake.requested == []
+
+
+def test_x_402_and_429_are_explained_not_quoted():
+    from app.services.social.x_service import _api_error
+    r402 = SimpleNamespace(status_code=402, json=lambda: {"title": "CreditsDepleted"})
+    r429 = SimpleNamespace(status_code=429, json=lambda: {"title": "Too Many Requests"})
+    assert "no API credits" in _api_error(r402) and "console.x.com" in _api_error(r402)
+    assert "Wait a little" in _api_error(r429)
+    assert _api_error(SimpleNamespace(status_code=403, json=lambda: {"detail": "Forbidden scope"})).startswith("X returned 403")
