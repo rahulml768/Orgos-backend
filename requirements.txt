@@ -92,3 +92,7 @@ tzdata>=2024.1
 numpy
 sentry-sdk==2.72.0
 anthropic==2.3.0
+boto3==1.43.93
+botocore==1.43.93
+s3transfer==0.19.2
+jmespath==1.1.0
