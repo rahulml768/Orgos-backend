@@ -20,3 +20,11 @@ class UpdateApprovalRequest(BaseModel):
     # A manager's edits carry forward as the baseline the CEO reviews; the CEO's
     # edits (if any) win on top, and are applied to the run once fully approved.
     edited_inputs: Optional[dict] = None
+
+
+class PublishPostRequest(BaseModel):
+    """A post the founder is publishing from the chat preview, by clicking Publish."""
+    platform: str
+    post_copy: str
+    asset_id: Optional[str] = None
+    campaign: Optional[str] = None

@@ -523,6 +523,17 @@ class SocialCopyMixin:
             + "Anything you assert about the WORLD - a release, a number, what someone "
               "shipped - has to come from research in context, never from memory."
         ]
+        from datetime import datetime as _dt
+        parts.append(
+            f"TODAY IS {_dt.now():%d %B %Y}. A post goes out TODAY, so a fact that was true on the day "
+            "it was recorded may not be now. An offer, sale, discount, launch or deadline whose date is "
+            "before today has ended: do not present it as available, and do not put it in the post. "
+            "Say nothing of it rather than guess whether it still runs.\n"
+            "Copy a product, brand or trademark name exactly as it is written in the facts you were "
+            "given - do not shorten, respell or 'fix' it.\n"
+            "Join two facts into one claim only when the facts themselves join them: two things "
+            "that were listed separately are two claims, and a promise that was never made does not "
+            "appear because two true lines sit next to each other.")
         parts.append(
             "MORE THAN ONE POST FOR THE SAME PLATFORM: each is a different post, not the "
             "same one reworded. Different first sentence, different point, different "
