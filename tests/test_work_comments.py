@@ -76,3 +76,16 @@ def test_only_the_author_can_delete_a_comment_and_only_on_its_own_work(monkeypat
     ok = ctl.delete_comment("w1", "c1", AUTH)
     assert (ok["success"] if isinstance(ok, dict) else _json(ok)["success"]) is True
     assert [r["id"] for r in FakeRepo.rows] == ["c2"]
+
+
+def test_a_database_failure_is_a_plain_503_not_the_raw_error(monkeypatch):
+    _setup(monkeypatch)
+    class Broken(FakeRepo):
+        def for_task(self, *a, **k):
+            raise RuntimeError("Could not find the table 'public.work_comments' in the schema cache")
+        def add(self, *a, **k):
+            raise RuntimeError("PGRST205")
+    monkeypatch.setattr("app.repositories.work_comment_repository.WorkCommentRepository", Broken)
+    listed = ctl.list_comments("w1", AUTH)
+    assert listed.status_code == 503 and "PGRST205" not in listed.body.decode() and "schema cache" not in listed.body.decode()
+    assert ctl.add_comment(WorkspaceCommentRequest(content="hi"), "w1", AUTH).status_code == 503

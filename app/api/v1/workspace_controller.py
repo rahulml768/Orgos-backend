@@ -60,6 +60,14 @@ def complete_workspace(
 _COMMENT_MAX = 4000
 
 
+def _comments_unavailable(exc: Exception):
+    """The database error is for the log, not for the person reading the page."""
+    from app.core.logger import get_logger
+    get_logger(__name__).error(f"work comments unavailable: {type(exc).__name__}: {exc}")
+    return error("Comments are not available yet. Please try again in a little while.",
+                 code="COMMENTS_UNAVAILABLE", status_code=503)
+
+
 def _visible_workspace(auth: dict, workspace_id: str):
     """The workspace if this person may see it - the same check as opening it - else None."""
     company_id = auth["session"]["active_company_id"]
@@ -79,7 +87,10 @@ def list_comments(workspace_id: str = Path(...), auth: dict = Depends(get_curren
     if not _visible_workspace(auth, workspace_id):
         return error("Workspace not found", status_code=404)
     company_id = auth["session"]["active_company_id"]
-    rows = WorkCommentRepository().for_task(company_id, workspace_id)
+    try:
+        rows = WorkCommentRepository().for_task(company_id, workspace_id)
+    except Exception as exc:
+        return _comments_unavailable(exc)
     return success(data=[_comment_out(r, auth.get("user_id")) for r in rows])
 
 
@@ -102,7 +113,10 @@ def add_comment(
     company_id = auth["session"]["active_company_id"]
     user_id = auth.get("user_id")
     name = (UserRepository().get_display_names([user_id]) or {}).get(str(user_id)) or "Someone"
-    row = WorkCommentRepository().add(company_id, workspace_id, user_id, name, text)
+    try:
+        row = WorkCommentRepository().add(company_id, workspace_id, user_id, name, text)
+    except Exception as exc:
+        return _comments_unavailable(exc)
     if not row:
         return error("Could not save the comment.", code="NOT_SAVED", status_code=500)
     try:
@@ -126,7 +140,10 @@ def delete_comment(
         return error("Workspace not found", status_code=404)
     company_id = auth["session"]["active_company_id"]
     repo = WorkCommentRepository()
-    row = repo.get(company_id, comment_id)
+    try:
+        row = repo.get(company_id, comment_id)
+    except Exception as exc:
+        return _comments_unavailable(exc)
     if not row or str(row["task_id"]) != str(workspace_id):
         return error("Comment not found", status_code=404)
     if str(row["author_id"]) != str(auth.get("user_id")):
