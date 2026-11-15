@@ -24,6 +24,14 @@ _BARE_CATEGORIES = frozenset({"product", "products", "services", "service", "saa
                               "software", "agency", "unclear", "app"})
 
 
+#: What a brand strategy decides rather than reports, for the claim check.
+_STRATEGY_CHOICES = ("This is a brand strategy: the category to own, worldview, beliefs, mission, vision, "
+                     "messages, taglines, target audience and objection answers are choices - keep them, "
+                     "unless one states something about this company or a rival as fact (a guarantee, a "
+                     "rank such as premier or leading, what it offers or to whom) that the evidence does "
+                     "not say.")
+
+
 class BrandStrategist(ContentBaseAgent):
 
     ROLE = "brand_strategist"
@@ -227,6 +235,7 @@ class BrandStrategist(ContentBaseAgent):
         return kept
 
     def _set_brand_strategy(self, args: dict):
+        from app.services.departments.marketing_setup import check_fields, source_rules
         competitors = self._strip_own_company(
             [c for c in (args.get("competitors") or []) if str(c).strip()][:4]
         )
@@ -276,7 +285,12 @@ class BrandStrategist(ContentBaseAgent):
         if comp_intel:
             evidence += "\n\nCOMPETITORS (crawled):\n" + json.dumps(comp_intel, indent=1)[:2500]
         if existing:
-            evidence += "\n\nEXISTING PROFILE (refine, keep what still holds):\n" + json.dumps(existing)[:1500]
+            # Our own earlier draft. Labelled "keep what still holds", it was read as fact: one
+            # strategy's "premier destination" and "guaranteed Sunday delivery" came back in every
+            # rewrite, while the site said neither.
+            evidence += ("\n\nOUR EARLIER DRAFTS (an earlier version of this strategy, written by this team's "
+                         "own model - direction only, it proves nothing; keep only what OUR SITE supports):\n"
+                         + json.dumps(existing)[:1500])
         if notes:
             evidence += f"\n\nFOUNDER STEER: {notes}"
 
@@ -324,6 +338,7 @@ class BrandStrategist(ContentBaseAgent):
             "ORIGIN STORY is the HUMAN founder's / company's story from the evidence. Never "
             "cast the AI assistant (Alex) as the founder, and never invent a biography that "
             "is not on the site or in the founder steer.\n"
+            + source_rules() + "\n"
             "Return JSON with EXACTLY these keys: {"
             "\"company_category\": str, "
             "\"category_confidence\": number (0-1), \"category_reasoning\": str, "
@@ -362,6 +377,10 @@ class BrandStrategist(ContentBaseAgent):
 
         profile = {k: data.get(k) for k in self._PROFILE_FIELDS if data.get(k) not in (None, "", [], {})}
         profile = self._ground_profile_to_evidence(profile, own, notes=notes)
+        # Every statement of fact in it, checked against what was read - never against the earlier
+        # draft, which is how an invented guarantee outlived every rewrite.
+        profile = check_fields(profile, {"our_site": own, "competitors": comp_intel, "founder_steer": notes},
+                               note=_STRATEGY_CHOICES)
         # The instruction above is the ask; this is the guarantee. Every other "do not invent"
         # rule in this prompt is checked by a human reading the copy - an invented competitor
         # is not, because it looks exactly like a researched one. So the matrix is filtered

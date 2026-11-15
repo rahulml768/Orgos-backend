@@ -439,11 +439,23 @@ Return JSON only:
  "assumptions": ["..."]}}"""
 
 
+#: What a plan decides rather than reports, for the claim check.
+_PLAN_CHOICES = ("This is a four-week plan: its themes, tasks, owners, reasons, topics and asks are "
+                 "choices - keep them, unless one states something about this company or a rival as "
+                 "fact (a guarantee, a rank, what it offers or to whom, a number) that the evidence does "
+                 "not say; a task built on such a claim (a \"delivery guarantee\" email for a company "
+                 "that guarantees nothing) is rewritten to what the evidence does say.")
+
+
 def _plan(evidence: dict) -> dict:
     from app.agents.ceo.agent import _llm_call_resilient, GROQ_MODEL
+    from app.services.departments.marketing_setup import source_rules, split_sources
+    primary, drafts = split_sources(evidence)
     prompt = _PLANNER.format(
         providers=", ".join(f"{k} ({v})" for k, v in _CONNECTABLE.items()),
-        evidence=json.dumps(evidence, default=str, ensure_ascii=False)[:14000])
+        evidence=json.dumps({"sources": primary, "our_earlier_drafts": drafts},
+                            default=str, ensure_ascii=False)[:14000])
+    prompt = prompt.replace("\nReturn JSON only:", "\n" + source_rules() + "\n\nReturn JSON only:", 1)
     resp = _llm_call_resilient(
         model=GROQ_MODEL, temperature=0.3, max_tokens=6000,
         response_format={"type": "json_object"},
@@ -591,7 +603,10 @@ def _write_when_ready(company_id: str, session_id: str, writer: _Writer | None =
                 "growth_plan_writer_expires_at": (_now() + timedelta(seconds=_WRITER_LEASE_S)).isoformat()}):
             return
         evidence = gather(company_id)
-        plan = _clean(_plan(evidence), evidence)
+        # Checked against what was read, not against the strategy draft it was planned from: that
+        # draft's "guaranteed delivery" became a week-three "delivery guarantee" email.
+        from app.services.departments.marketing_setup import check_fields, split_sources
+        plan = _clean(check_fields(_plan(evidence), split_sources(evidence)[0], note=_PLAN_CHOICES), evidence)
         if not plan.get("weeks"):
             raise ValueError("plan came back with no usable weeks")
         name = ((evidence.get("company") or {}).get("name") or "").strip()

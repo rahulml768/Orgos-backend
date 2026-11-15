@@ -360,22 +360,14 @@ def remove_unsupported(contents: dict, evidence: dict, note: str = '') -> dict:
     return out
 
 
-def _check_one(contents: dict, evidence: dict, note: str = '') -> dict:
-    """Correct sentences that state more than the evidence gives.
+def _claim_verdicts(contents: dict, evidence: dict, note: str = '') -> dict:
+    """Every statement of fact in `contents`, each with a named verdict.
 
-    A drafting model fills a document with the plausible: a founder's origin story, customers,
-    numbers, a "guaranteed" where the site said "available", "the premier" where it said nothing.
-    Asked to avoid it, it still does, because each sentence reads as natural. A second pass that only
-    judges catches it. A sentence is rewritten to what the evidence does support - cutting it left
-    half-sentences and a "Needs your input" in the middle of a paragraph - and taken out only when
-    nothing true is left. Every change is by exact text. `note` says what is a proposal by nature.
-    """
-    # Asked to "find the unsupported sentences", the checker spotted some and read past the rest:
-    # "guaranteed Sunday delivery (site fact)" survived beside a source saying "available". Asked
-    # instead to go through EVERY factual statement and name a verdict for each, nothing is skipped
-    # by not being looked at, and the code acts on the named verdict.
-    try:
-        verdict = ask_json(
+    Asked to "find the unsupported sentences", the checker spotted some and read past the rest:
+    "guaranteed Sunday delivery (site fact)" survived beside a source saying "available". Asked
+    instead to go through EVERY factual statement and name a verdict for each, nothing is skipped
+    by not being looked at, and the code acts on the named verdict."""
+    return ask_json(
             'You check a marketing document against the evidence it was written from. Go through the '
             'document line by line - bullets, table cells and sentences - and list EVERY statement of fact '
             'about this company or a competitor: what it is, what it sells, to whom, delivery, shipping, '
@@ -390,27 +382,92 @@ def _check_one(contents: dict, evidence: dict, note: str = '') -> dict:
             + (note.strip() + ' ' if note else '')
             + 'Copy each statement EXACTLY as it appears, character for character (a whole cell or '
             'sentence, or the part of it that makes the claim). For stronger_than_source and not_in_source '
-            'give a rewrite: the same text saying only what the evidence supports, same style and length, '
-            'or empty when nothing true is left. Also give its kind: "hard" (a price, number, guarantee, '
+            'give a rewrite: the same text saying only what the evidence supports, same style and length. '
+            'When any part of it is true, the rewrite keeps that part (an answer that promised a guarantee '
+            'still answers with what the evidence does offer); it is empty only when nothing in it is true. Also give its kind: "hard" (a price, number, guarantee, '
             'policy, result, award, named customer or piece of history) or "soft" (how the company, its '
             'buyers or a rival are described). Return JSON {"claims": [{"text": "", "verdict": "", '
             '"kind": "", "rewrite": ""}]}.\nEVIDENCE:\n'
             + json.dumps(evidence, default=str, ensure_ascii=False)[:18000]
             + '\nDOCUMENT:\n' + json.dumps(contents, ensure_ascii=False)[:9000], 6000)
+
+
+def _fixes_from_claims(claims: list) -> list[dict]:
+    """Blanking every description the checker could not re-source emptied tables and one-liners;
+    a description is only ever rewritten. Only a hard fact with nothing true left is taken out."""
+    return [{'sentence': c.get('text'), 'rewrite': c.get('rewrite')} for c in claims
+            if isinstance(c, dict) and c.get('verdict') in ('stronger_than_source', 'not_in_source')
+            and (str(c.get('rewrite') or '').strip() or c.get('kind') == 'hard')]
+
+
+def check_fields(record: dict, evidence: dict, note: str = '') -> dict:
+    """The same check for a stored JSON record (a brand strategy): every text in it is read as one
+    document, and each correction is made in the field it came from. A hard fact with nothing true
+    left is removed from its field rather than replaced with a question, since writers copy these
+    fields straight into posts and pages."""
+    texts: list[str] = []
+
+    def collect(node):
+        if isinstance(node, dict):
+            for v in node.values():
+                collect(v)
+        elif isinstance(node, list):
+            for v in node:
+                collect(v)
+        elif isinstance(node, str) and len(node.strip()) >= 15:
+            texts.append(node.strip())
+
+    collect(record)
+    if not texts:
+        return record
+    try:
+        verdict = _claim_verdicts({'brand_strategy': '\n'.join(f'- {t}' for t in texts)}, evidence, note)
+        fixes = _fixes_from_claims((verdict or {}).get('claims') or [])
+    except Exception:
+        return record
+    fixes = [(str(f['sentence'] or '').strip().removeprefix('- ').strip(), str(f['rewrite'] or '').strip())
+             for f in fixes[:25]]
+    fixes = [(a, b) for a, b in fixes if len(a) >= 15 and a != b]
+
+    def fix(node):
+        if isinstance(node, dict):
+            return {k: fix(v) for k, v in node.items()}
+        if isinstance(node, list):
+            out = [fix(v) for v in node]
+            # An item left with an empty part (an objection with no answer) says nothing true; it goes.
+            return [v for v in out if v not in ('', None)
+                    and not (isinstance(v, dict) and any(isinstance(x, str) and not x.strip() for x in v.values()))]
+        if isinstance(node, str):
+            for wrong, right in fixes:
+                if wrong in node:
+                    node = re.sub(r'\s{2,}', ' ', node.replace(wrong, right, 1)).strip()
+            return node
+        return node
+
+    return fix(record)
+
+
+def _check_one(contents: dict, evidence: dict, note: str = '') -> dict:
+    """Correct sentences that state more than the evidence gives.
+
+    A drafting model fills a document with the plausible: a founder's origin story, customers,
+    numbers, a "guaranteed" where the site said "available", "the premier" where it said nothing.
+    Asked to avoid it, it still does, because each sentence reads as natural. A second pass that only
+    judges catches it. A sentence is rewritten to what the evidence does support - cutting it left
+    half-sentences and a "Needs your input" in the middle of a paragraph - and taken out only when
+    nothing true is left. Every change is by exact text. `note` says what is a proposal by nature.
+    """
+    try:
+        verdict = _claim_verdicts(contents, evidence, note)
     except Exception:
         return contents
     if not isinstance(verdict, dict):
         return contents
     claims = verdict.get('claims')
     if isinstance(claims, list) and len(contents) == 1:
-        key = next(iter(contents))
-        # Blanking every description the checker could not re-source emptied tables and one-liners;
-        # a description is only ever rewritten. Only a hard fact with nothing true left becomes an ask.
-        verdict = {'fix': {key: [{'sentence': c.get('text'), 'rewrite': c.get('rewrite')} for c in claims
-                                 if isinstance(c, dict)
-                                 and c.get('verdict') in ('stronger_than_source', 'not_in_source')
-                                 and (str(c.get('rewrite') or '').strip() or c.get('kind') == 'hard')]}}
+        verdict = {'fix': {next(iter(contents)): _fixes_from_claims(claims)}}
     fixes = verdict.get('fix')
+
     if not isinstance(fixes, dict):
         # The older answer shape: sentences to take out, with nothing to put back.
         old = verdict.get('remove')

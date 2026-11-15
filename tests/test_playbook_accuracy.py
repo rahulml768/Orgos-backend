@@ -118,3 +118,41 @@ def test_a_description_the_checker_cannot_resource_is_left_not_blanked(monkeypat
     monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
         {"text": "Active runners and lifestyle shoppers", "verdict": "not_in_source", "kind": "soft", "rewrite": ""}]})
     assert ms.remove_unsupported(doc, {}) == doc
+
+
+def test_a_stored_record_is_corrected_field_by_field(monkeypatch):
+    record = {"company_positioning": "Nike is the premier destination for performance footwear.",
+              "objections": [{"objection": "Delivery?", "response": "Free shipping with guaranteed Sunday delivery."}],
+              "taglines": ["Run dry, run fast."]}
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
+        {"text": "- Nike is the premier destination for performance footwear.", "verdict": "stronger_than_source",
+         "kind": "soft", "rewrite": "Nike sells performance footwear online."},
+        {"text": "Free shipping with guaranteed Sunday delivery.", "verdict": "stronger_than_source",
+         "kind": "hard", "rewrite": "Free shipping, with Sunday delivery available."}]})
+    out = ms.check_fields(record, {})
+    assert out["company_positioning"] == "Nike sells performance footwear online."
+    assert out["objections"][0]["response"] == "Free shipping, with Sunday delivery available."
+    assert out["taglines"] == ["Run dry, run fast."]
+
+
+def test_the_plan_is_planned_from_sources_with_drafts_marked(monkeypatch):
+    from app.services.company import growth_plan_service as g
+    seen = {}
+
+    class R:
+        class _C:
+            class message:
+                content = '{"weeks": []}'
+        choices = [_C]
+
+    monkeypatch.setattr("app.agents.ceo.agent._llm_call_resilient", lambda **kw: (seen.setdefault("p", kw["messages"][0]["content"]), R)[1])
+    g._plan({"site_facts": "Delivery is available on Sunday.", "strategy": {"x": "guaranteed delivery"}})
+    assert '"our_earlier_drafts"' in seen["p"] and "Today is" in seen["p"]
+
+
+def test_an_objection_left_without_an_answer_is_dropped_not_kept_empty(monkeypatch):
+    record = {"objections": [{"objection": "Authentic?", "response": "Nike's global brand guarantees authenticity."},
+                             {"objection": "Delivery?", "response": "Free shipping with Sunday delivery available."}]}
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
+        {"text": "Nike's global brand guarantees authenticity.", "verdict": "not_in_source", "kind": "hard", "rewrite": ""}]})
+    assert ms.check_fields(record, {})["objections"] == [record["objections"][1]]
