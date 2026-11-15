@@ -170,3 +170,35 @@ def test_a_rival_confirmed_only_from_a_bot_check_or_corporate_page_is_not_kept(m
     monkeypatch.setattr(ms, "_own_home_page", lambda name, host: [{"url": f"https://{host}", "content": "x", "name": name}])
     chosen, _ = ms._named_rivals({"name": "Nike", "website": "https://www.nike.in"}, "running shoes", [], set())
     assert [c["name"] for c in chosen] == ["Puma"]
+
+
+def test_an_unsourced_table_cell_says_not_confirmed_never_a_raw_ask(monkeypatch):
+    doc = {"competitor_analysis": "| HOKA | Waterproof shoes | Rs 14,999 for the Clifton range | Waterproof |\n\n## Unknowns\n- a\n"}
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
+        {"text": "Rs 14,999 for the Clifton range", "verdict": "not_in_source", "kind": "hard", "rewrite": ""}]})
+    out = ms.remove_unsupported(doc, {})["competitor_analysis"]
+    assert "| Not confirmed |" in out and "Needs your input" not in out
+
+
+def test_asks_followed_by_a_stray_full_stop_still_collapse():
+    text = "- _Needs your input: not recorded yet._.\n- _Needs your input: not recorded yet._.\n- real line"
+    assert ms._one_ask_per_run(text).count("Needs your input") == 1
+
+
+def test_each_rival_gains_up_to_two_more_of_its_own_pages_and_nothing_from_elsewhere(monkeypatch):
+    hits = [{"url": "https://www.adidas.co.in/running", "content": "same page"},
+            {"url": "https://www.adidas.co.in/ultraboost", "content": "Ultraboost 5  Rs 17,999"},
+            {"url": "https://reviews.example/adidas", "content": "a review site"},
+            {"url": "https://shop.adidas.co.in/sale", "content": "Sale from Rs 2,999"},
+            {"url": "https://www.adidas.co.in/x", "content": "a third page"}]
+    monkeypatch.setattr("app.core.tavily_client.web_search", lambda *a, **k: hits)
+    out = ms.with_more_pages([{"name": "Adidas", "url": "https://www.adidas.co.in/running"}])
+    assert [m["url"] for m in out[0]["more_pages"]] == ["https://www.adidas.co.in/ultraboost", "https://shop.adidas.co.in/sale"]
+    assert out[0]["more_pages"][0]["content"] == "Ultraboost 5 Rs 17,999"
+
+
+def test_a_rival_whose_search_fails_is_kept_as_it_was(monkeypatch):
+    def boom(*a, **k): raise RuntimeError("432")
+    monkeypatch.setattr("app.core.tavily_client.web_search", boom)
+    rival = {"name": "Puma", "url": "https://in.puma.com/in/en"}
+    assert ms.with_more_pages([rival]) == [rival]

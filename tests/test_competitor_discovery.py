@@ -74,7 +74,9 @@ def test_each_planned_query_is_searched_cheaply_and_the_results_are_pooled(monke
           "quote": rival["content"], "reason": "same buyer"},
          {"name": "Other", "url": other["url"], "page_kind": "company_home", "overlap": "same_job_other_buyer",
           "quote": other["content"], "reason": "same job"}])
-    assert [q for q, _ in searched] == ["AI employees platform", "AI staff for marketing"]
+    # The discovery queries; each rival found then has its own site searched for its prices.
+    assert [q for q, _ in searched if not q.endswith(" prices")] == ["AI employees platform", "AI staff for marketing"]
+    assert [q for q, _ in searched if q.endswith(" prices")] == ["Rival prices", "Other prices"]
     assert {d for _, d in searched} == {"basic"}                     # breadth searches do not pay for depth
     assert [c["name"] for c in out] == ["Rival", "Other"]            # same buyer first, then the other buyer
 

@@ -128,7 +128,11 @@ def extract_facts(name: str, source: str, text: str) -> list[str]:
     prompt = (
         f"Below is the text of {name or 'a company'}'s {source}.\n\n"
         "Extract ONLY what the text actually states, as short factual lines a support "
-        "agent could quote back to a customer. Cover, where present: what the product "
+        "agent could quote back to a customer. Start with what the business sells as a whole: "
+        "every product line and category the pages show, and who each is for. A promotion, a "
+        "launch or one featured item is one line of its own, never the description of the "
+        "business - the home page of a large catalogue often leads with one campaign. Then "
+        "cover, where present: what the product "
         "is, who it is for, pricing and plans, what is included, shipping or delivery, "
         "returns and refunds, support hours, guarantees, and anything else stated as a "
         "commitment.\n\n"
