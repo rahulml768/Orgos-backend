@@ -1,5 +1,6 @@
 import asyncio
 import os
+from functools import lru_cache
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -737,7 +738,19 @@ def health_renderer():
     # than guessed from how long a build usually takes.
     return {"success": True, "renderer": renderer_available(),
             "version": (os.getenv("RENDER_GIT_COMMIT") or os.getenv("RAILWAY_GIT_COMMIT_SHA")
-                        or "")[:7]}
+                        or _checkout_commit())[:7]}
+
+
+@lru_cache(maxsize=1)
+def _checkout_commit() -> str:
+    """The commit this checkout is on. EC2 deploys by merging into a git checkout and sets no
+    commit variable, so without this the version above was always empty there."""
+    import subprocess
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5,
+                              cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).stdout.strip()
+    except Exception:
+        return ""
 
 
 @app.get("/health/agents")
