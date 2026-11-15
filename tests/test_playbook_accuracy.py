@@ -215,3 +215,14 @@ def test_the_market_named_by_the_query_planner_goes_into_every_search_of_that_di
     calls.clear()
     ms._search("anything")
     assert calls == [None]
+
+
+def test_the_companys_own_facts_reach_the_checker_however_much_rival_text_there_is(monkeypatch):
+    seen = []
+    monkeypatch.setattr(ms, "ask_json", lambda p, t=6000: (
+        {"documents": {k: "# Doc\nSome text." for k in ms.DOCUMENTS}} if "Prepare five" in p
+        else (seen.append(p) or {"claims": []})))
+    rivals = [{"name": f"R{i}", "url": f"https://r{i}.example", "quote": "q",
+               "page_excerpt": "x" * 1500, "more_pages": [{"url": "u", "content": "y" * 1000}] * 2} for i in range(6)]
+    ms.write_documents({"site_facts": "Guarantees: NOT STATED"}, rivals, {"weeks": []})
+    assert seen and all("Guarantees: NOT STATED" in p.split("DOCUMENT:")[0] for p in seen)

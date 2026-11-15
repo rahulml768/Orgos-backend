@@ -739,7 +739,10 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
     contents['product_information'] = tech_signals_section(contents['product_information'],
                                                            evidence.get('tech_signals'))
     # Checked against sources only: a claim an earlier draft made up is still made up.
-    contents = remove_unsupported(contents, {'discovered': candidates, 'recorded': primary})
+    # The company's own facts first: the checker reads a fixed length, and with each rival carrying
+    # its extra pages the rivals filled it - "Guarantees: NOT STATED" was cut off, and "guaranteed
+    # Sunday delivery" passed as sourced.
+    contents = remove_unsupported(contents, {'recorded': primary, 'discovered': candidates})
     source_text = json.dumps({'discovered': candidates, 'recorded': primary}, default=str, ensure_ascii=False)
     contents = {k: names_as_sourced(v, source_text) for k, v in contents.items()}
     if not candidates and not evidence.get('competitor_research'):
