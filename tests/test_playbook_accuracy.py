@@ -156,3 +156,17 @@ def test_an_objection_left_without_an_answer_is_dropped_not_kept_empty(monkeypat
     monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
         {"text": "Nike's global brand guarantees authenticity.", "verdict": "not_in_source", "kind": "hard", "rewrite": ""}]})
     assert ms.check_fields(record, {})["objections"] == [record["objections"][1]]
+
+
+def test_a_rival_confirmed_only_from_a_bot_check_or_corporate_page_is_not_kept(monkeypatch):
+    monkeypatch.setattr(ms, "ask_json_knowing", lambda p, t=1500: {
+        "categories": ["running shoes"], "job": "shoes for running", "who_works": "buyer", "known": [],
+        "candidates": [{"name": "Adidas", "domain": "adidas.com", "overlap": "same_job_same_buyer"},
+                       {"name": "Puma", "domain": "puma.com", "overlap": "same_job_same_buyer"}]})
+    monkeypatch.setattr(ms, "ask_json", lambda p, t=6000: {"verified": [
+        {"name": "Adidas", "url": "https://adidas.com", "page_shows": "something_else", "same_job": True, "quote": "q"},
+        {"name": "Puma", "url": "https://puma.com", "page_shows": "what_they_sell", "same_job": True, "quote": "q"}]})
+    monkeypatch.setattr("app.core.tavily_client.web_search", lambda *a, **k: [])
+    monkeypatch.setattr(ms, "_own_home_page", lambda name, host: [{"url": f"https://{host}", "content": "x", "name": name}])
+    chosen, _ = ms._named_rivals({"name": "Nike", "website": "https://www.nike.in"}, "running shoes", [], set())
+    assert [c["name"] for c in chosen] == ["Puma"]

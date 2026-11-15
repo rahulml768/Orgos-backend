@@ -140,8 +140,8 @@ def _named(monkeypatch, own_site_pages):
             return {"job": "x", "queries": ["AI employees platform"]}
         if prompt.startswith("Each page below"):
             return {"verified": [
-                {"name": "Sintra", "url": SINTRA_HOME["url"], "same_job": True, "quote": SINTRA_HOME["content"], "reason": "same kind"},
-                {"name": "Vaporware", "url": "https://vaporware.example", "same_job": True, "quote": SINTRA_HOME["content"], "reason": "x"}]}
+                {"name": "Sintra", "url": SINTRA_HOME["url"], "page_shows": "what_they_sell", "same_job": True, "quote": SINTRA_HOME["content"], "reason": "same kind"},
+                {"name": "Vaporware", "url": "https://vaporware.example", "page_shows": "what_they_sell", "same_job": True, "quote": SINTRA_HOME["content"], "reason": "x"}]}
         return {"candidates": []}
 
     def web_search(query, max_results=5, **kw):
