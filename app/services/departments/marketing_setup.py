@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 import difflib
 import json
 import re
+import contextvars
 import threading
 import unicodedata
 from urllib.parse import urlsplit
@@ -112,9 +113,21 @@ def grounded_candidates(candidates: list, hits: list[dict], own_url: str) -> lis
                     'reason': str(item.get('reason') or '')[:400], 'status': 'proposed competitor',
                     # What the writer may say about this rival: the page it was confirmed on, as read.
                     'page_excerpt': re.sub(r'\s+', ' ', evidence).strip()[:1500]})
-        if len(out) == 5:
+        if len(out) == 6:
             break
     return out
+
+
+#: The country the company's site sells in, decided once per discovery and carried by every
+#: search in it. Without it, a company selling in India was compared with Brooks' US prices.
+_MARKET: contextvars.ContextVar[str] = contextvars.ContextVar('competitor_market', default='')
+
+
+def _search(query: str, **kw) -> list[dict]:
+    """web_search, in the market this discovery is for."""
+    from app.core.tavily_client import web_search
+    country = _MARKET.get()
+    return web_search(query, **({**kw, 'country': country} if country else kw)) or []
 
 
 def _search_queries(company: dict, description: str) -> list[str]:
@@ -138,20 +151,25 @@ def _search_queries(company: dict, description: str) -> list[str]:
             'describe that thing by what it does instead. Write the other two in the plain words a buyer who '
             'has never heard of this company would use for the same job, from different angles (the thing sold '
             'with its buyer, and the outcome the buyer wants). Do not write "alternatives", "best" or "top" '
-            'queries: they return lists of tools, not the tools. Do not use the name of this company or any other. '
-            'Return JSON {"job": "", "queries": ["", "", "", ""]}.\n'
+            'queries: they return lists of tools, not the tools. Do not use the name of this company or any other. Also name the market as a fixed choice: '
+            '"country" is the one country this company\'s site sells in, as a lowercase English country name '
+            '(its domain ending, language, currency or delivery terms show it), or "" when it sells worldwide. '
+            'Return JSON {"job": "", "country": "", "queries": ["", "", "", ""]}.\n'
             + json.dumps({'name': company.get('name'), 'website': company.get('website'),
                           'industry': company.get('industry'), 'target_markets': company.get('target_markets'),
                           'description': description}, default=str, ensure_ascii=False), 700)
     except Exception as exc:
         log.warning('Competitor query planning failed: %s', type(exc).__name__)
         return []
+    country = str(answer.get('country') or '').strip().lower()
+    if re.fullmatch(r'[a-z][a-z .\-]{2,40}', country):
+        _MARKET.set(country)
     queries = [q.strip() for q in (answer.get('queries') or []) if isinstance(q, str)]
     return [q for q in queries if 8 <= len(q) <= 140][:4]
 
 
 def discover(company: dict) -> list[dict]:
-    from app.core.tavily_client import web_search
+    _MARKET.set('')
     description = (company.get('description') or company.get('knowledge') or '')[:1800]
     if not description:
         return []
@@ -159,7 +177,7 @@ def discover(company: dict) -> list[dict]:
     hits, seen = [], set()
     for query in queries:
         # basic depth: these are breadth searches, and the advanced depth costs double the credits
-        for hit in web_search(query, max_results=6, depth='basic') or []:
+        for hit in _search(query, max_results=6, depth='basic'):
             if hit.get('url') and hit['url'] not in seen:
                 seen.add(hit['url'])
                 hits.append(hit)
@@ -176,7 +194,9 @@ def discover(company: dict) -> list[dict]:
         'Match the actual thing sold and its buyer, not the company name; our own domain is never a competitor. '
         'List each page once, closest overlap first, at most eight. No invented names, domains, prices or '
         'claims. The quote is ONE sentence copied word for word from that page, under 200 characters. Return JSON '
-        '{"candidates": [{"name":"", "url":"exact returned URL", "page_kind":"", "overlap":"", '
+        '{"candidates": [{"name":"", "url":"exact returned URL", "page_kind":"", "page_shows":"what_they_sell or '
+        'something_else (a bot check, cookie wall, error, or a corporate, research, careers, story or blog page)", '
+        '"overlap":"", '
         '"quote":"", "reason":"one short line on the buyer and capability overlap"}]}. Empty candidates is valid.\n'
         + json.dumps({'company': {k: company.get(k) for k in ('name', 'website', 'description', 'industry', 'knowledge')},
                       'search': shown}, default=str)[:20000], 4000)
@@ -186,14 +206,17 @@ def discover(company: dict) -> list[dict]:
     # many times it also lists it as one.
     not_a_company_page = {c.get('url') for c in raw if c.get('page_kind') in ('list_or_blog', 'news_or_social')}
     chosen = [c for c in raw
-              if c.get('page_kind') == 'company_home' and c.get('url') not in not_a_company_page
+              if c.get('page_kind') == 'company_home' and c.get('page_shows') == 'what_they_sell'
+              and c.get('url') not in not_a_company_page
               and c.get('overlap') in ('same_job_same_buyer', 'same_job_other_buyer')]
     chosen.sort(key=lambda c: c.get('overlap') != 'same_job_same_buyer')   # stable: model's order within a group
     found = grounded_candidates(chosen, hits, company.get('website') or '')
     # Searches for what a product does mostly return lists and articles, which the pass above rightly
     # refuses - so a market full of well-known rivals came back empty. Rivals named by the model or by
     # those lists are each checked on their OWN site, and kept only with a sentence from that page.
-    if len(found) < 3:
+    # Always, not only when the first pass found fewer than three: it found Brooks, On and Topo,
+    # stopped, and Adidas, Puma and ASICS - the rivals a Nike buyer actually weighs - were never asked about.
+    if True:
         try:
             more, pages = _named_rivals(company, description, hits, {_host(c['url']) for c in found})
             found = grounded_candidates(found + more, hits + pages, company.get('website') or '')
@@ -208,14 +231,13 @@ def with_more_pages(found: list[dict]) -> list[dict]:
     A rival known from one category page gave an analysis with no prices and one line of pitch
     each. Search inside its own site for its prices adds what a buyer compares; nothing here is a
     new rival, and nothing from outside its own domain is kept."""
-    from app.core.tavily_client import web_search
     out = []
     for c in found:
         host = _host(c.get('url') or '')
         more = []
         try:
-            for hit in web_search(f"{c.get('name')} prices", max_results=4, depth='basic',
-                                  include_domains=[host]) or []:
+            for hit in _search(f"{c.get('name')} prices", max_results=4, depth='basic',
+                               include_domains=[host]):
                 url = str(hit.get('url') or '')
                 h = _host(url)
                 if url and url != c.get('url') and (h == host or h.endswith('.' + host)) and hit.get('content'):
@@ -259,7 +281,6 @@ def _named_rivals(company: dict, description: str, hits: list[dict], known: set[
     this product does, and the quote it gives must be on that page (grounded_candidates checks it). Returns
     the confirmed candidates and the pages they were confirmed on.
     """
-    from app.core.tavily_client import web_search
     own = _host(company.get('website') or '')
     profile = {k: company.get(k) for k in ('name', 'website', 'industry', 'target_markets')}
     kind = ask_json_knowing(
@@ -285,7 +306,7 @@ def _named_rivals(company: dict, description: str, hits: list[dict], known: set[
     # Lists of that kind of product, and "alternatives to <a known one>" pages, name its rivals; read for names only.
     lists = []
     for query in [f'best {c} platforms' for c in categories] + [f'{k} alternatives' for k in known_names]:
-        lists += web_search(query, max_results=6, depth='basic') or []
+        lists += _search(query, max_results=6, depth='basic')
     shown = [{'url': h.get('url'), 'title': h.get('title'), 'content': str(h.get('content') or '')[:450]}
              for h in (lists + hits)[:36]]
     answer = ask_json_knowing(
@@ -324,7 +345,7 @@ def _named_rivals(company: dict, description: str, hits: list[dict], known: set[
     for n in names[:10]:
         got = []
         # The name alone, inside its own domain, brings up its home and product pages rather than its blog.
-        for hit in web_search(n['name'][:140], max_results=3, depth='basic', include_domains=[n['host']]) or []:
+        for hit in _search(n['name'][:140], max_results=3, depth='basic', include_domains=[n['host']]):
             host = _host(str(hit.get('url') or ''))
             if host == n['host'] or host.endswith('.' + n['host']):
                 got.append({**hit, 'name': n['name']})

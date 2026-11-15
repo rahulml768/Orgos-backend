@@ -70,9 +70,9 @@ def test_each_planned_query_is_searched_cheaply_and_the_results_are_pooled(monke
     rival = _hit("https://rival.example", "Rival hires AI employees for your team and runs real business tasks.")
     other = _hit("https://other.example", "Other builds AI staff for marketing teams and agencies everywhere.")
     out, _, searched = _run(monkeypatch, {"AI employees platform": [rival], "AI staff for marketing": [other, rival]},
-        [{"name": "Rival", "url": rival["url"], "page_kind": "company_home", "overlap": "same_job_same_buyer",
+        [{"name": "Rival", "url": rival["url"], "page_kind": "company_home", "page_shows": "what_they_sell", "overlap": "same_job_same_buyer",
           "quote": rival["content"], "reason": "same buyer"},
-         {"name": "Other", "url": other["url"], "page_kind": "company_home", "overlap": "same_job_other_buyer",
+         {"name": "Other", "url": other["url"], "page_kind": "company_home", "page_shows": "what_they_sell", "overlap": "same_job_other_buyer",
           "quote": other["content"], "reason": "same job"}])
     # The discovery queries; each rival found then has its own site searched for its prices.
     assert [q for q, _ in searched if not q.endswith(" prices")] == ["AI employees platform", "AI staff for marketing"]
@@ -86,7 +86,7 @@ def test_articles_adjacent_companies_and_pages_ever_called_a_list_are_dropped(mo
     blog = _hit("https://blog.example/best-ai-employees", "The ten best AI employees platforms for your company in 2026.")
     adj = _hit("https://adjacent.example", "Adjacent routes support tickets to the right engineer in your company.")
     def cand(h, kind, overlap, name):
-        return {"name": name, "url": h["url"], "page_kind": kind, "overlap": overlap, "quote": h["content"], "reason": "x"}
+        return {"name": name, "url": h["url"], "page_kind": kind, "page_shows": "what_they_sell", "overlap": overlap, "quote": h["content"], "reason": "x"}
     out, _, _ = _run(monkeypatch, {"AI employees platform": [good, blog, adj]}, [
         cand(good, "company_home", "same_job_same_buyer", "Rival"),
         cand(blog, "list_or_blog", "same_job_same_buyer", "Blog"),
@@ -99,7 +99,7 @@ def test_articles_adjacent_companies_and_pages_ever_called_a_list_are_dropped(mo
 def test_a_company_the_search_never_returned_is_not_kept(monkeypatch):
     real = _hit("https://rival.example", "Rival hires AI employees for your team and runs real business tasks.")
     out, _, _ = _run(monkeypatch, {"AI employees platform": [real]}, [
-        {"name": "Invented", "url": "https://invented.example", "page_kind": "company_home",
+        {"name": "Invented", "url": "https://invented.example", "page_kind": "company_home", "page_shows": "what_they_sell",
          "overlap": "same_job_same_buyer", "quote": real["content"], "reason": "x"}])
     assert out == []
 

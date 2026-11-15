@@ -192,6 +192,7 @@ def web_search(
     min_score: float = 0.0,          # drop results below this relevance score
     exclude_domains: list[str] | None = None,
     include_domains: list[str] | None = None,   # whitelist: search ONLY these domains
+    country: str | None = None,      # boost results from this country ("india"); general topic only
 ) -> list[dict]:
     """Search the web via Tavily. Returns [{title, url, content, score}]."""
     if not TAVILY_API_KEY:
@@ -200,7 +201,7 @@ def web_search(
 
     query, include_domains = _rewrite_bare_site_query(query, include_domains)
 
-    key = _cache_key(query, max_results, depth, topic, time_range,
+    key = _cache_key(query, max_results, depth, topic + (f"@{country}" if country else ""), time_range,
                      exclude_domains, include_domains)
     cached = _cache_get(key)
     if cached is not None:
@@ -227,6 +228,8 @@ def web_search(
         payload["include_domains"] = include_domains
     if time_range:
         payload["time_range"] = time_range
+    if country and topic == "general":
+        payload["country"] = country.strip().lower()
 
     try:
         res = _tavily_post(payload)

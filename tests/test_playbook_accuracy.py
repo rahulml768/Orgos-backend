@@ -202,3 +202,16 @@ def test_a_rival_whose_search_fails_is_kept_as_it_was(monkeypatch):
     monkeypatch.setattr("app.core.tavily_client.web_search", boom)
     rival = {"name": "Puma", "url": "https://in.puma.com/in/en"}
     assert ms.with_more_pages([rival]) == [rival]
+
+
+def test_the_market_named_by_the_query_planner_goes_into_every_search_of_that_discovery(monkeypatch):
+    calls = []
+    monkeypatch.setattr("app.core.tavily_client.web_search", lambda q, **k: calls.append(k.get("country")) or [])
+    monkeypatch.setattr(ms, "ask_json", lambda p, t=6000: {"job": "shoes", "country": "india", "queries": ["running shoes india online"]})
+    monkeypatch.setattr(ms, "_named_rivals", lambda *a, **k: ([], []))
+    ms.discover({"name": "Nike", "website": "https://www.nike.in", "description": "Shoes, clothing and gear."})
+    assert calls and set(calls) == {"india"}
+    ms._MARKET.set("")
+    calls.clear()
+    ms._search("anything")
+    assert calls == [None]
