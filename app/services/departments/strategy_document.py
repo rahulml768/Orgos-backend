@@ -125,14 +125,19 @@ def write(company_id: str, goal: str, *, foundation: dict | None = None,
     writes the strategy beside them); `limit` caps its length, since a foundation document is
     stored in at most 6000 characters. Longer than that after a second try, it is not used.
     """
-    from app.services.departments.marketing_setup import ask_json, remove_unsupported
+    from app.services.departments.marketing_setup import (
+        ask_json, names_as_sourced, remove_unsupported, source_rules, split_sources)
 
     ev = evidence(company_id)
     if foundation:
         ev["foundation"] = {k: str(v)[:3000] for k, v in foundation.items() if k in _FOUNDATION_READ}
     name = str((ev.get("company") or {}).get("name") or "the company").strip()
-    prompt = _PROMPT.format(goal=goal.strip()[:600], name=name,
-                            evidence=json.dumps(ev, default=str, ensure_ascii=False)[:26000])
+    primary, drafts = split_sources(ev)
+    evidence_text = json.dumps({"sources": primary, "our_earlier_drafts": drafts}, default=str,
+                               ensure_ascii=False)[:26000]
+    sources_text = json.dumps(primary, default=str, ensure_ascii=False)
+    prompt = _PROMPT.format(goal=goal.strip()[:600], name=name, evidence=evidence_text)
+    prompt = prompt.replace("\nReturn JSON {\"markdown\"", "\n- " + source_rules() + "\n\nReturn JSON {\"markdown\"", 1)
     # The model overshoots a length it is given by a fifth or more - asked for 5800 it wrote 6972,
     # then 6443, and the founder got the short strategy - so it is asked for three quarters.
     target = int(limit * 0.75) if limit else 0
@@ -154,9 +159,10 @@ def write(company_id: str, goal: str, *, foundation: dict | None = None,
                    else f"it was {len(markdown)} characters; write it in under {target}")
     if not markdown or (limit and len(markdown) > limit):
         return ""
+    # Checked against sources only: a guarantee an earlier draft invented is still invented.
     checked = remove_unsupported({"marketing_strategy": markdown}, {
-        k: ev.get(k) for k in ("company", "site_facts", "stated", "strategy", "competitor_research",
-                               "discovered_competitors", "team", "connected", "foundation", "four_week_plan")},
+        k: primary.get(k) for k in ("company", "site_facts", "stated", "competitor_research",
+                                    "discovered_competitors", "team", "connected")},
         note=_PROPOSALS)
-    final = str(checked.get("marketing_strategy") or markdown)
+    final = names_as_sourced(str(checked.get("marketing_strategy") or markdown), sources_text)
     return "" if limit and len(final) > limit else final
