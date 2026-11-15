@@ -64,5 +64,57 @@ def test_earlier_drafts_give_direction_but_never_count_as_proof(monkeypatch):
         else (seen.setdefault("judge", p) and {"remove": {}})))
     ms.write_documents({"site_facts": "Delivery is available on Sunday.",
                         "strategy": {"positioning": "guaranteed Sunday delivery"}}, [], {"weeks": []})
-    judged_evidence = seen["judge"].split("EVIDENCE:")[1].split("DOCUMENTS:")[0]
+    judged_evidence = seen["judge"].split("EVIDENCE:")[1].split("DOCUMENT:")[0]
     assert "available on Sunday" in judged_evidence and "guaranteed Sunday" not in judged_evidence
+
+
+def test_tech_signals_are_what_the_scan_found_never_the_models_filler():
+    doc = "# Product Information\n## Key Features\n1. A\n## Tech Signals\n- Free shipping is offered.\n## Primary CTA\nShop"
+    out = ms.tech_signals_section(doc, [])
+    assert "## Tech Signals\nNot read from the site" in out and "Free shipping" not in out and "## Primary CTA" in out
+    assert "- Uses Google Tag Manager" in ms.tech_signals_section(doc, ["Uses Google Tag Manager"])
+
+
+def test_every_document_is_checked_even_when_together_they_are_long(monkeypatch):
+    checked = []
+    def judge(prompt, tokens=6000):
+        checked.append(prompt.split("DOCUMENT:")[1])
+        return {"fix": {}}
+    monkeypatch.setattr(ms, "ask_json", judge)
+    docs = {k: f"{k} " + "word " * 1500 for k in ms.DOCUMENTS}     # ~7,500 characters each
+    ms.remove_unsupported(docs, {})
+    assert len(checked) == 5 and all(any(k in c for c in checked) for k in ms.DOCUMENTS)
+
+
+def test_one_name_cased_two_ways_in_the_sources_still_corrects_a_slip():
+    source = "Shop GORE-TEX shoes. Gore-Tex keeps you dry. GORE-TEX again."
+    assert ms.names_as_sourced("Our GORE-TX range.", source) == "Our GORE-TEX range."
+
+
+def test_each_claim_gets_a_named_verdict_and_only_overstated_or_unsourced_ones_change(monkeypatch):
+    doc = {"product_information": "| Free shipping on all orders |\n- Sunday delivery is guaranteed (site fact).\n- Pegasus Plus 2 is listed."}
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
+        {"text": "Free shipping on all orders", "verdict": "stronger_than_source", "rewrite": "Free shipping on the online store"},
+        {"text": "Sunday delivery is guaranteed (site fact).", "verdict": "stronger_than_source", "rewrite": "Sunday delivery is available."},
+        {"text": "Pegasus Plus 2 is listed.", "verdict": "stated", "rewrite": "should not be used"}]})
+    out = ms.remove_unsupported(doc, {})["product_information"]
+    assert "Free shipping on the online store" in out and "Sunday delivery is available." in out
+    assert "Pegasus Plus 2 is listed." in out and "should not be used" not in out
+
+
+def test_a_rewritten_bullet_keeps_its_label_and_repeated_asks_collapse(monkeypatch):
+    doc = {"competitor_analysis": "- **Who it is for**: Every runner on earth, always.\n- **Pain**: Wet feet every single day.\n- **Stage**: Buying this week for sure.\n- end"}
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
+        {"text": "- **Who it is for**: Every runner on earth, always.", "verdict": "stronger_than_source", "rewrite": "Runners in wet weather."},
+        {"text": "- **Pain**: Wet feet every single day.", "verdict": "not_in_source", "kind": "hard", "rewrite": ""},
+        {"text": "- **Stage**: Buying this week for sure.", "verdict": "not_in_source", "kind": "hard", "rewrite": ""}]})
+    out = ms.remove_unsupported(doc, {})["competitor_analysis"]
+    assert out.startswith("- **Who it is for**: Runners in wet weather.")
+    assert out.count("Needs your input") == 1 and out.endswith("- end")
+
+
+def test_a_description_the_checker_cannot_resource_is_left_not_blanked(monkeypatch):
+    doc = {"competitor_analysis": "| On | Active runners and lifestyle shoppers | not on page |"}
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
+        {"text": "Active runners and lifestyle shoppers", "verdict": "not_in_source", "kind": "soft", "rewrite": ""}]})
+    assert ms.remove_unsupported(doc, {}) == doc

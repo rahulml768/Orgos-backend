@@ -109,7 +109,9 @@ def grounded_candidates(candidates: list, hits: list[dict], own_url: str) -> lis
             continue
         seen.add(host)
         out.append({'name': str(item['name'])[:100], 'url': url, 'quote': quote[:1000],
-                    'reason': str(item.get('reason') or '')[:400], 'status': 'proposed competitor'})
+                    'reason': str(item.get('reason') or '')[:400], 'status': 'proposed competitor',
+                    # What the writer may say about this rival: the page it was confirmed on, as read.
+                    'page_excerpt': re.sub(r'\s+', ' ', evidence).strip()[:1500]})
         if len(out) == 5:
             break
     return out
@@ -345,41 +347,109 @@ def team_lines(company_id: str) -> list[str]:
 
 
 def remove_unsupported(contents: dict, evidence: dict, note: str = '') -> dict:
-    """Take out sentences that state a fact the evidence never gave.
+    """Each document checked on its own, all at once. Sent together, five documents ran past the
+    length the checker reads and the last ones (brand voice, content strategy) were never checked."""
+    if len(contents) <= 1:
+        return _check_one(contents, evidence, note)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(5, len(contents))) as pool:
+        parts = list(pool.map(lambda kv: _check_one({kv[0]: kv[1]}, evidence, note), contents.items()))
+    out = dict(contents)
+    for part in parts:
+        out.update(part)
+    return out
 
-    A drafting model fills a document with the plausible: a founder's origin story, why they
-    started, who their customers are, numbers. Asked to avoid inventing, it still does, because
-    each sentence reads as natural. A second pass that only judges - and only names sentences
-    to remove, never rewrites - catches it, and the removal is exact text, so nothing is
-    reworded behind anyone's back. `note` says what in these documents is a proposal by nature.
+
+def _check_one(contents: dict, evidence: dict, note: str = '') -> dict:
+    """Correct sentences that state more than the evidence gives.
+
+    A drafting model fills a document with the plausible: a founder's origin story, customers,
+    numbers, a "guaranteed" where the site said "available", "the premier" where it said nothing.
+    Asked to avoid it, it still does, because each sentence reads as natural. A second pass that only
+    judges catches it. A sentence is rewritten to what the evidence does support - cutting it left
+    half-sentences and a "Needs your input" in the middle of a paragraph - and taken out only when
+    nothing true is left. Every change is by exact text. `note` says what is a proposal by nature.
     """
+    # Asked to "find the unsupported sentences", the checker spotted some and read past the rest:
+    # "guaranteed Sunday delivery (site fact)" survived beside a source saying "available". Asked
+    # instead to go through EVERY factual statement and name a verdict for each, nothing is skipped
+    # by not being looked at, and the code acts on the named verdict.
     try:
         verdict = ask_json(
-            'You check marketing documents against the evidence they were written from. List the '
-            'sentences (copied EXACTLY, character for character) that state a fact about the '
-            "company's own history, founders, motives, customers, results, prices, counts, "
-            'guarantees or integrations which the evidence does not state. Proposals and clearly '
-            'labelled assumptions are fine; a statement of fact that cannot be found in the '
-            'evidence is not, and neither is one that states the evidence more strongly than '
-            'the evidence does (the source says available, the sentence says guaranteed). ' + (note.strip() + ' ' if note else '')
-            + 'Return JSON {"remove": {"<document_key>": ["exact sentence", ...]}}. '
-            'An empty list is valid and common.\nEVIDENCE:\n'
-            + json.dumps(evidence, default=str, ensure_ascii=False)[:14000]
-            + '\nDOCUMENTS:\n' + json.dumps(contents, ensure_ascii=False)[:20000], 2500)
+            'You check a marketing document against the evidence it was written from. Go through the '
+            'document line by line - bullets, table cells and sentences - and list EVERY statement of fact '
+            'about this company or a competitor: what it is, what it sells, to whom, delivery, shipping, '
+            'prices, counts, guarantees, results, customers, history, what a rival does or lacks. For each '
+            'give a verdict, exactly one of: "stated" (the evidence says this, as strongly), '
+            '"stronger_than_source" (the evidence says less: available made guaranteed, some made all, a '
+            'description made "the premier" or "the only"), "not_in_source" (the evidence never says it), '
+            '"proposal" (a recommendation, plan or clearly labelled assumption, not a claim of fact). Who '
+            'to go after, what such a buyer probably wants or fears, where to reach them, what to say and '
+            'what to do next are proposals even when they do not say so; a statement about what this '
+            'company or a rival IS, HAS, SELLS or PROMISES is a claim of fact. '
+            + (note.strip() + ' ' if note else '')
+            + 'Copy each statement EXACTLY as it appears, character for character (a whole cell or '
+            'sentence, or the part of it that makes the claim). For stronger_than_source and not_in_source '
+            'give a rewrite: the same text saying only what the evidence supports, same style and length, '
+            'or empty when nothing true is left. Also give its kind: "hard" (a price, number, guarantee, '
+            'policy, result, award, named customer or piece of history) or "soft" (how the company, its '
+            'buyers or a rival are described). Return JSON {"claims": [{"text": "", "verdict": "", '
+            '"kind": "", "rewrite": ""}]}.\nEVIDENCE:\n'
+            + json.dumps(evidence, default=str, ensure_ascii=False)[:18000]
+            + '\nDOCUMENT:\n' + json.dumps(contents, ensure_ascii=False)[:9000], 6000)
     except Exception:
         return contents
-    removals = verdict.get('remove') if isinstance(verdict, dict) else None
-    if not isinstance(removals, dict):
+    if not isinstance(verdict, dict):
         return contents
+    claims = verdict.get('claims')
+    if isinstance(claims, list) and len(contents) == 1:
+        key = next(iter(contents))
+        # Blanking every description the checker could not re-source emptied tables and one-liners;
+        # a description is only ever rewritten. Only a hard fact with nothing true left becomes an ask.
+        verdict = {'fix': {key: [{'sentence': c.get('text'), 'rewrite': c.get('rewrite')} for c in claims
+                                 if isinstance(c, dict)
+                                 and c.get('verdict') in ('stronger_than_source', 'not_in_source')
+                                 and (str(c.get('rewrite') or '').strip() or c.get('kind') == 'hard')]}}
+    fixes = verdict.get('fix')
+    if not isinstance(fixes, dict):
+        # The older answer shape: sentences to take out, with nothing to put back.
+        old = verdict.get('remove')
+        fixes = ({k: [{'sentence': x, 'rewrite': ''} for x in v] for k, v in old.items() if isinstance(v, list)}
+                 if isinstance(old, dict) else {})
     cleaned = dict(contents)
-    for key, sentences in removals.items():
-        if key not in cleaned or not isinstance(sentences, list):
+    for key, items in fixes.items():
+        if key not in cleaned or not isinstance(items, list):
             continue
-        for sentence in sentences[:12]:
-            sentence = str(sentence or '').strip()
-            if len(sentence) >= 25 and sentence in cleaned[key]:
-                cleaned[key] = cleaned[key].replace(sentence, '_Needs your input: not recorded yet._', 1)
+        for item in items[:25]:
+            if not isinstance(item, dict):
+                continue
+            sentence = str(item.get('sentence') or '').strip()
+            rewrite = str(item.get('rewrite') or '').strip()
+            # Table cells are short ("Free shipping on all orders"); anything shorter than this
+            # is too likely to match text it was not about.
+            if len(sentence) < 15 or sentence not in cleaned[key] or rewrite == sentence:
+                continue
+            replacement = rewrite or '_Needs your input: not recorded yet._'
+            # A rewrite of "- **Who it is for**: ..." that comes back without its label loses the label.
+            label = re.match(r'\s*(?:[-*]|\d+\.)?\s*(?:\*\*[^*\n]{1,40}\*\*\s*[:–-]?\s*)?', sentence).group(0)
+            if label.strip() and not replacement.startswith(label.strip()):
+                replacement = label + replacement
+            cleaned[key] = cleaned[key].replace(sentence, replacement, 1)
+        cleaned[key] = _one_ask_per_run(cleaned[key])
     return cleaned
+
+
+_ASK_LINE = re.compile(r'^\s*(?:[-*]\s*)?(?:\*\*[^*\n]+\*\*\s*[:–-]?\s*)?_Needs your input: not recorded yet\._\s*$')
+
+
+def _one_ask_per_run(markdown: str) -> str:
+    """Several facts in a row taken out leave the same "Needs your input" line several times; one says it."""
+    out: list[str] = []
+    for line in (markdown or '').split('\n'):
+        if _ASK_LINE.match(line) and out and _ASK_LINE.match(out[-1]):
+            continue
+        out.append(line)
+    return '\n'.join(out)
 
 
 _LOOKALIKE_DASH = str.maketrans({'\u2010': '-', '\u2011': '-', '\u2012': '-', '\u00ad': '',
@@ -393,14 +463,23 @@ def names_as_sourced(text: str, source: str) -> str:
     Ordinary lowercase words are left alone; so is any name the sources contain as written."""
     text = str(text or '').translate(_LOOKALIKE_DASH)
     src = str(source or '').translate(_LOOKALIKE_DASH)
-    known = {w for w in _NAME.findall(src) if len(w) >= 4 and w != w.lower()}
-    known_folded = {w.casefold() for w in _NAME.findall(src)}
+    words = _NAME.findall(src)
+    known_folded = {w.casefold() for w in words}
+    # One name, however the sources case it ("GORE-TEX", "Gore-Tex"), is one candidate, written the
+    # way the sources write it most often. Counted as two, a slip between them was never corrected.
+    counts: dict[str, dict[str, int]] = {}
+    for w in words:
+        if len(w) >= 4 and w != w.lower():
+            counts.setdefault(w.casefold(), {}).setdefault(w, 0)
+            counts[w.casefold()][w] += 1
+    known = {folded: max(forms, key=forms.get) for folded, forms in counts.items()}
     fixes: dict[str, str] = {}
     for word in set(_NAME.findall(text)):
         if len(word) < 4 or word == word.lower() or word.casefold() in known_folded:
             continue
-        close = [k for k in known if abs(len(k) - len(word)) <= 2 and k[0].casefold() == word[0].casefold()
-                 and difflib.SequenceMatcher(None, k.casefold(), word.casefold()).ratio() >= 0.86]
+        close = [spelt for folded, spelt in known.items()
+                 if abs(len(folded) - len(word)) <= 2 and folded[0] == word[0].casefold()
+                 and difflib.SequenceMatcher(None, folded, word.casefold()).ratio() >= 0.86]
         if len(close) == 1:
             fixes[word] = close[0]
     for wrong, right in fixes.items():
@@ -457,6 +536,20 @@ def source_rules() -> str:
         'competitor needs a source, and where a draft and a source disagree, the source wins.')
 
 
+def tech_signals_section(markdown: str, signals) -> str:
+    """The "Tech Signals" section is what the site scan found, written by code. Left to the model, a
+    scan that found nothing came back filled with the site's delivery promises."""
+    lines = [str(x).strip() for x in (signals or []) if str(x).strip()] if isinstance(signals, list) else []
+    body = '\n'.join(f'- {x}' for x in lines[:12]) if lines else 'Not read from the site'
+    head = re.search(r'^##\s*Tech Signals\s*$', markdown or '', re.M | re.I)
+    if not head:
+        return (markdown or '').rstrip() + f'\n\n## Tech Signals\n{body}\n'
+    rest = (markdown or '')[head.end():]
+    nxt = re.search(r'^#{1,2}\s', rest, re.M)
+    tail = rest[nxt.start():] if nxt else ''
+    return (markdown or '')[:head.start()] + f'## Tech Signals\n{body}\n' + ('\n' + tail if tail else '')
+
+
 def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
                     team: list[str] | None = None, search_note: str = '') -> list[dict]:
     """Readable documents; facts, inferred strategy and unknowns remain distinct."""
@@ -466,7 +559,8 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
         '"competitor_analysis":"markdown", "brand_voice":"markdown", "content_strategy":"markdown"}}. '
         'Each document must be nonempty and at most 6000 characters. '
         'PRODUCT INFORMATION uses exactly these headings: "# Product Information", "## Overview" (Product '
-        'Name, Website, and a one-liner a buyer would understand), "## What It Does" (one short paragraph: '
+        'Name - the company\'s offer as a whole; a company selling many products is named with its range, '
+        'never as one of its items - Website, and a one-liner a buyer would understand), "## What It Does" (one short paragraph: '
         'what goes in, what the product does, what comes out), "## Product Category" (two or three bullets, '
         'then "Product Type:"), "## Target Customers" (who it is for, read from the problem the site says it '
         'solves and who it speaks to - marked "(inferred)" when the site does not say it in so many words; a '
@@ -478,10 +572,15 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
         'universal approval policies or customer outcomes. Marketing strategy: proposed ICP, positioning, '
         'messaging, ranked channels and the supplied four-week plan. Label inferred audiences as proposals, '
         'not founder facts. '
-        'COMPETITOR ANALYSIS uses these headings: "# Competitor Analysis", one "## <Name> (<domain>)" per '
-        'supplied competitor with bullets "What they sell", "Who it is for", "Where they overlap with us", '
-        '"Where we differ", "Source: <url>" - each from that competitor\'s own quote and page, never from '
-        'memory - then "## How we stand apart" (three bullets from our own product facts) and "## Unknowns". '
+        'COMPETITOR ANALYSIS uses these headings: "# Competitor Analysis"; "## At a glance" - a table '
+        '| Competitor | What they lead with | Who it is for | Price seen | Closest to us on | with one row per '
+        'supplied competitor ("not on the page we read" where the page is silent); one "## <Name> (<domain>)" '
+        'per supplied competitor with bullets "What they sell", "Who it is for", "How they pitch it" (their '
+        'own words, quoted where it helps), "Where they overlap with us", "Where we differ", "What it means '
+        'for us" (one concrete, labelled proposal - a message to sharpen, a gap to use, a claim we should not '
+        'make), "Source: <url>" - each from that competitor\'s own quote and page_excerpt, never from memory; '
+        'then "## How we stand apart" (three bullets from our own product facts), "## Where we are exposed" '
+        '(what a rival\'s page shows that ours does not, from the pages read) and "## Unknowns". '
         'Never add an unsourced competitor. Brand voice: recorded guidance '
         'or clearly proposed style. Content strategy: four-week topics, formats, exact installed owners where '
         'known, dependencies and approval boundaries, aligned to the supplied plan, not a competing plan. '
@@ -504,7 +603,9 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
     for attempt in range(2):
         # A second try says what was wrong: a model that overran a size limit cannot see its own length.
         answer = ask_json(prompt + (f'\nYOUR PREVIOUS ANSWER WAS REJECTED: {problem}. Keep every '
-                                    'document under 5000 characters and include all five keys.' if problem else ''), 8000)
+                                    'document under 5000 characters and include all five keys.' if problem else ''), 16000)
+        # 16000, not 8000: the model thinks out of the same budget it answers from, and at 8000 it
+        # sometimes spent it all thinking and returned no documents at all, twice in a row.
         contents = answer.get('documents') or {}
         if set(contents) != set(DOCUMENTS):
             problem = 'the five document keys were not all present'
@@ -517,6 +618,8 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
             break
     if problem:
         raise ValueError('Research did not produce five complete documents within the size limit')
+    contents['product_information'] = tech_signals_section(contents['product_information'],
+                                                           evidence.get('tech_signals'))
     # Checked against sources only: a claim an earlier draft made up is still made up.
     contents = remove_unsupported(contents, {'discovered': candidates, 'recorded': primary})
     source_text = json.dumps({'discovered': candidates, 'recorded': primary}, default=str, ensure_ascii=False)

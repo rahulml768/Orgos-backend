@@ -212,3 +212,12 @@ def test_the_foundation_strategy_is_the_full_one_when_it_is_written(monkeypatch)
     strategy = strategy_document.write("c1", "the marketing strategy", foundation=fresh, limit=5800)
     assert strategy.startswith("# Marketing strategy") and seen["limit"] == 5800
     assert seen["foundation"]["product_information"] == "product_information text"
+
+
+def test_an_overstated_sentence_is_rewritten_to_what_the_source_says(monkeypatch):
+    docs = {'product_information': 'We ship fast. Free shipping with guaranteed Sunday delivery for every order. Bye.'}
+    monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'fix': {'product_information': [
+        {'sentence': 'Free shipping with guaranteed Sunday delivery for every order.',
+         'rewrite': 'Free shipping, with Sunday delivery available.'}]}})
+    out = setup.remove_unsupported(docs, {})
+    assert out['product_information'] == 'We ship fast. Free shipping, with Sunday delivery available. Bye.'
