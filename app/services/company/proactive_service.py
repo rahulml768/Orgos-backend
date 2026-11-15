@@ -61,10 +61,11 @@ HORIZON_DAYS = 14
 def brief_language(company_id: str) -> str:
     """Scheduled updates use English independently of the founder's chat language."""
     return (
-        "WRITE THIS BRIEF IN ENGLISH, including headings and summaries. Historical "
-        "messages, remembered language preferences and prior briefings do not change "
-        "the language of scheduled updates. Preserve proper names, URLs and exact "
-        "quotes where needed.\n\n"
+        "Language of this scheduled update: English, headings and summaries included. "
+        "Historical messages, remembered language preferences and prior briefings do not "
+        "change it. Proper names, URLs and exact quotes stay as they are. This describes "
+        "how your own reply is written. It is not work: never hand it to a teammate, "
+        "create a task from it, or record it anywhere.\n\n"
     )
 
 

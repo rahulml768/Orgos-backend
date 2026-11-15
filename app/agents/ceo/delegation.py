@@ -82,6 +82,15 @@ _REWARD_WORD = re.compile(r"(?i)\b(?:giveaways?|prizes?|rewards?|perks?|discount
                           r"gifts?|bonus(?:es)?|swag|raffle)\b|enters? you")
 
 
+def work_title(dept_name: str, task: str, limit: int = 90) -> str:
+    """A card title for delegated work: the first sentence of the request, cut at a word, never mid-word."""
+    text = " ".join(str(task or "").split())
+    first = re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0] or text
+    if len(first) > limit:
+        first = first[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+    return f"[{dept_name}] {first}"
+
+
 def _offers_for_votes(line: str) -> bool:
     return bool(_VOTE_INCENTIVE.search(line)
                 or (_VOTE_WORD.search(line) and _REWARD_WORD.search(line)))
@@ -701,7 +710,7 @@ class DelegationMixin:
         _session = getattr(self, "_thread_id", None)
         try:
             row = self._tasks.create(self.company_id, {
-                "title": f"[{dept['name']}] {task[:110]}",
+                "title": work_title(dept["name"], task),
                 "description": task,
                 "status": "in_progress",
                 "workspace_status": "active",
@@ -1180,7 +1189,7 @@ class DelegationMixin:
         _session = getattr(self, "_thread_id", None)
         try:
             row = self._tasks.create(self.company_id, {
-                "title": f"[{dept['name']}] {task[:110]}",
+                "title": work_title(dept["name"], task),
                 "description": task,
                 "status": "in_progress",
                 "workspace_status": "active",
