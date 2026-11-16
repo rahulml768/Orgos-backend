@@ -897,6 +897,16 @@ def names_as_sourced(text: str, source: str) -> str:
     return text
 
 
+def possessive_name(text: str, name: str, source: str = '') -> str:
+    """A company name that ends like a plural noun lost its apostrophe in drafts from two different models
+    ("the Client Co" written "Client Cos workspace"). Put back where the sources never write the name with
+    an "s" on the end."""
+    name = (name or '').strip()
+    if len(name) < 3 or name[-1].lower() == 's' or re.search(rf'(?<![\w]){re.escape(name)}s\b', source or ''):
+        return text
+    return re.sub(rf"(?<![\w])({re.escape(name)})s\b(?!['’])", r"\1's", text or '')
+
+
 def search_down_note(candidates: list[dict]) -> str:
     """Why no new competitors were found, when the reason is that search itself was refused.
 
@@ -979,6 +989,8 @@ def tech_signals_section(markdown: str, signals) -> str:
 DOC_CHARS = 20000
 #: What the store holds (migration 148), with room above DOC_CHARS for the founder's own edits.
 STORED_CHARS = 30000
+#: How far over DOC_CHARS a first answer may run and still be kept rather than written again.
+_OVER_BY = 4000
 
 _BRIEFS = {
     'product_information': (
@@ -1005,7 +1017,9 @@ _BRIEFS = {
         'prices, integration counts, guarantees, universal approval policies or customer outcomes.'),
     'marketing_strategy': (
         'MARKETING STRATEGY: a proposed ideal customer, positioning, messaging, ranked channels and the '
-        'supplied four-week plan, with inferred audiences labelled as proposals, not founder facts. End it '
+        'supplied four-week plan, with inferred audiences labelled as proposals, not founder facts. The content '
+        'strategy is written from it and owns topics, the publishing calendar and the search plan, so this one '
+        'lists no individual posts, articles or page fixes. End it '
         'with a short section "Decisions we need from you" listing at most five open questions (for example '
         'who the first buyer is, the budget rule, which channel to connect first) the evidence could not settle.'),
     'competitor_analysis': (
@@ -1046,17 +1060,46 @@ _BRIEFS = {
         'or date the evidence does not give; "## Claims we never make" - the promises, superlatives and '
         'numbers this company has no source for; "## Rules for writers" - names, numbers, calls to action.'),
     'content_strategy': (
-        'CONTENT STRATEGY uses these headings: "# Content Strategy"; "## Goal" (what the content is for, in '
-        'two lines, tied to the plan); "## Content pillars" - three to five, each with why it matters to the '
-        'customer and three example topics from this company\'s own range; "## Formats and cadence" - a table '
-        '| Channel | Format | How often | Owner |, including channels nobody on the team runs yet (owner "Nobody '
-        'yet"); "## 30-day calendar" - Week 1 to Week 4, the pieces each week with their owner, aligned to the '
-        'supplied plan and never a competing plan; "## First five pieces" - each with a working title, format, '
-        'channel, owner, the opening hook and what it asks the reader to do; "## Search topics" - topic '
-        'clusters a buyer searches, from this company\'s categories and products, each with the page it should '
-        'lead to; "## Repurposing" - how one piece becomes several; "## How we measure" - what to count, '
-        '"target: yours to set" unless the evidence gives one; "## Approvals" - what waits for the founder '
-        'before it goes out.'),
+        'CONTENT STRATEGY turns the MARKETING STRATEGY above into what gets published. That document owns the '
+        'customer and segments, the positioning, the messaging pillars, the channel ranking, the 30-day roadmap '
+        'and the business numbers: refer to them by name ("the primary segment", "pillar 2: <its headline>") '
+        'and never restate, redefine or add to them - no audience profile, positioning statement, explanation '
+        'of why a pillar matters, channel ranking or channel the strategy does not have. Headings: "# Content '
+        'Strategy"; one line saying it puts the Marketing Strategy into publishing; "## Goal" (what content must '
+        'do in the next 30 days, in two lines); "## Topics by pillar" - under each of the strategy\'s messaging '
+        'pillars, by its headline, three to five topics from this company\'s own range, each with the segment it '
+        'is for and its format; "## Formats and cadence" - a table | Channel | Format | How often | Owner | for '
+        'the strategy\'s organic and owned channels only (the site, search, social, email, video, communities; '
+        'paid ads and outreach stay in the strategy), with the owners the strategy gives; "## Editorial '
+        'calendar" - Week 1 to Week 4 with the strategy\'s week themes, the pieces published each week as '
+        '"title - format - channel - owner", never a set-up, launch or other programme action; "## First five '
+        'pieces" - each with a working title, format, channel, owner, the search phrase it targets when it is a '
+        'page, the opening hook and what it asks the reader to do; "## Search plan"; "## Repurposing" - how one '
+        'piece becomes several; "## Content metrics" - per piece and channel only (pieces published, search '
+        'impressions, clicks, average position, engagement, sign-ups from content pages), "target: yours to '
+        'set" unless the evidence gives one, never the strategy\'s business numbers; "## Approvals" - the pieces '
+        'that wait for sign-off before they go out, with no questions (the strategy asks those). '
+        + 'The "## Search plan" rests only on SITE_SEO, read by code from the live site, Search Console and a '
+        'web search per phrase. "### What search engines see now": one line on robots.txt and the sitemap as '
+        'read, with the fix when there is no sitemap or robots.txt lists none (publish one and list it there), '
+        'then a table | Page | Title (characters) | Meta description (characters) | H1 | Indexing | Fix | '
+        'with every page in crawl.pages by its URL path and the values as read; Indexing is google_index when '
+        'the row has it, otherwise the crawl\'s indexing; Fix names one change the row\'s own values call for (a '
+        'missing or duplicate title or description, a title over 60 or a description over 160 characters, a '
+        'title under 30 that names only the page and the brand (say what the page offers, in the words of a '
+        'phrase in searches), no H1 or more than one, noindex, a canonical pointing elsewhere, an error status) '
+        'or "None needed". '
+        '"### Searches that already find us": from search_console.top_queries and top_pages - the query or '
+        'page, clicks, impressions and average position, and what to do (many impressions and few clicks: '
+        'rewrite that page\'s title and description; position 5 to 20: strengthen that page); when Search '
+        'Console is not connected, one line saying so and that connecting it on the Integrations page shows '
+        'which searches already find the site. "### Searches to target": a table | Search phrase | Intent | '
+        'Monthly searches | What comes up now | Page to win it | with the phrases in searches - Monthly '
+        'searches is monthly_searches, or "not measured" when it is empty; What comes up now describes the kind '
+        'of pages in web_results (comparison lists, a rival\'s product page, forum threads, an unrelated product '
+        'with the same name) and says whether our site is among them; Page to win it is a URL from the crawl or '
+        '"new page: /<slug>". Never write a search volume, ranking, click, impression or traffic figure '
+        'SITE_SEO does not contain, and never call web_results a Google ranking.'),
 }
 
 
@@ -1072,12 +1115,13 @@ def _rivals_last(primary: dict, candidates: list[dict]) -> tuple[dict, list]:
     return rest, [*candidates, *saved] + ([{'earlier_discovery': earlier}] if earlier else [])
 
 
-def _one_document(key: str, rules: str, evidence_text: str) -> str:
+def _one_document(key: str, rules: str, evidence_text: str, after_text: str = '') -> str:
     """One document, retried once with the reason it was turned down; empty when it cannot be written."""
     # What the five share comes first and the document's own brief last: a provider that caches the
-    # start of a prompt then reads the evidence once, not five times.
+    # start of a prompt then reads the evidence once, not five times. What only this document reads
+    # (the strategy it builds on, the site's search data) sits between the two.
     prompt = (f'Prepare one of five readable Markdown marketing documents for THIS company. {rules}\n'
-              f'EVIDENCE:\n{evidence_text}\n\nDOCUMENT TO WRITE: {key}. {_BRIEFS[key]} Write it as fully '
+              f'EVIDENCE:\n{evidence_text}\n\n{after_text}DOCUMENT TO WRITE: {key}. {_BRIEFS[key]} Write it as fully '
               f'as a marketer handed it on their first day needs - specific to this company, every section '
               f'filled - in at most {DOC_CHARS - 2000} characters.')
     problem = ''
@@ -1092,6 +1136,10 @@ def _one_document(key: str, rules: str, evidence_text: str) -> str:
         elif len(text) > DOC_CHARS and attempt == 1 and len(text) <= STORED_CHARS:
             # Long, twice, but a whole document the store can hold: kept, rather than no playbook at all.
             return text.strip()
+        elif len(text) <= DOC_CHARS + _OVER_BY:
+            # A little over, the first time: a second whole document cost a fifth of a playbook to save a
+            # few hundred characters, and the store has room for them.
+            return text.strip()
         elif len(text) > DOC_CHARS:
             problem = f'it was over {DOC_CHARS} characters; write it in under {DOC_CHARS - 4000}'
         else:
@@ -1101,10 +1149,18 @@ def _one_document(key: str, rules: str, evidence_text: str) -> str:
 
 
 def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
-                    team: list[str] | None = None, search_note: str = '', keys=None) -> list[dict]:
+                    team: list[str] | None = None, search_note: str = '', keys=None,
+                    after: dict | None = None) -> list[dict]:
     """Readable documents; facts, inferred strategy and unknowns remain distinct. `keys` names the
-    documents to write, all five when left out."""
+    documents to write, all five when left out. `after` holds what only these documents read:
+    'site_seo' (a source, checked against like the others) and 'marketing_strategy' (the written
+    strategy they build on - a draft, so nothing in it counts as evidence)."""
     keys = [k for k in DOCUMENTS if k in (keys or DOCUMENTS)]
+    after = {k: v for k, v in (after or {}).items() if v}
+    seo = after.get('site_seo') or {}
+    after_text = ((f'MARKETING STRATEGY (written for this company; build on it, never repeat it):\n'
+                   f'{str(after["marketing_strategy"])[:20000]}\n\n' if after.get('marketing_strategy') else '')
+                  + (f'SITE_SEO:\n{json.dumps(seo, default=str, ensure_ascii=False)[:16000]}\n\n' if seo else ''))
     primary, drafts = split_sources(evidence)
     rules = (
         'No fake testimonials, guaranteed growth or fabricated metrics. If there is no plan, say so. '
@@ -1124,7 +1180,7 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
         'company\'s buyer spends time, including channels nobody on the team runs yet. Never propose a new '
         'discount, giveaway, price change or guarantee - that is the founder\'s call, so it goes under '
         'Decisions or Unknowns as a question. Never write the evidence\'s own field names (site_facts, '
-        'public_knowledge, discovered, recorded, strategy, competitor_sources) or "NOT STATED" in a document: write "not shown '
+        'public_knowledge, discovered, recorded, strategy, competitor_sources, site_seo, web_results) or "NOT STATED" in a document: write "not shown '
         'on the site". Write a target as a number only when the evidence states it; otherwise "target: '
         'yours to set". A title, hook or headline carries no statistic, time saved or result the evidence '
         'does not state. A case study, testimonial or customer story is planned only "once a customer '
@@ -1141,7 +1197,7 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
                                default=str, ensure_ascii=False)[:40000]
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=len(keys)) as pool:
-        written = list(pool.map(lambda key: _one_document(key, rules, evidence_text), keys))
+        written = list(pool.map(lambda key: _one_document(key, rules, evidence_text, after_text), keys))
     contents = dict(zip(keys, written))
     if not all(contents.values()):
         raise ValueError('Research did not produce five complete documents within the size limit')
@@ -1152,9 +1208,12 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
     # The company's own facts first: the checker reads a fixed length, and with each rival carrying
     # its extra pages the rivals filled it - "Guarantees: NOT STATED" was cut off, and "guaranteed
     # Sunday delivery" passed as sourced.
-    contents = remove_unsupported(contents, {'recorded': primary, 'discovered': rivals})
-    source_text = json.dumps({'discovered': rivals, 'recorded': primary}, default=str, ensure_ascii=False)
-    contents = {k: names_as_sourced(v, source_text) for k, v in contents.items()}
+    contents = remove_unsupported(contents, {'recorded': primary, **({'site_seo': seo} if seo else {}),
+                                             'discovered': rivals})
+    source_text = json.dumps({'discovered': rivals, 'recorded': primary, 'site_seo': seo}, default=str,
+                             ensure_ascii=False)
+    name = str((evidence.get('company') or {}).get('name') or '')
+    contents = {k: possessive_name(names_as_sourced(v, source_text), name, source_text) for k, v in contents.items()}
     rivals_page = 'competitor_analysis' in contents
     if rivals_page and not candidates and not evidence.get('competitor_research'):
         # NOTHING was researched. A model asked for a competitor analysis anyway writes the famous
@@ -1179,6 +1238,9 @@ def write_documents(evidence: dict, candidates: list[dict], plan: dict | None,
     sources += [{'kind': 'competitor_discovery', 'label': c['name'], 'url': c['url']} for c in candidates]
     if plan:
         sources.append({'kind': 'growth_plan', 'label': 'Existing four-week growth plan'})
+    if seo:
+        sources.append({'kind': 'site_seo', 'label': 'Live site pages, Search Console and search checks',
+                        'url': (evidence.get('company') or {}).get('website')})
     return [{'document_key': key, 'content': contents[key], 'sources': sources,
              'status': 'draft', 'version': 1} for key in keys]
 
@@ -1297,9 +1359,22 @@ class MarketingSetup:
             # positioning, messaging, ranked channels, a four-week roadmap - not a shorter cousin of it.
             # It is written once: the four others went first, and a short strategy written beside them
             # was checked and then thrown away, a sixth of every playbook's cost.
+            # The content strategy comes after it and reads it. Written side by side, the two repeated
+            # each other's audience, pillars and channels, and disagreed on which channels to run.
             team, note = team_lines(company_id), search_down_note(candidates)
-            documents = write_documents(evidence, candidates, plan, team, note,
-                                        [k for k in DOCUMENTS if k != 'marketing_strategy'])
+            from concurrent.futures import ThreadPoolExecutor
+            from app.services.departments import site_seo
+            with ThreadPoolExecutor(max_workers=1) as seo_pool:
+                # The site's search data is read while the first documents are written.
+                seo_job = seo_pool.submit(site_seo.gather, company, company_id, market,
+                                          [c.get('name') for c in candidates if c.get('name')])
+                documents = write_documents(evidence, candidates, plan, team, note,
+                                            [k for k in DOCUMENTS if k not in ('marketing_strategy', 'content_strategy')])
+                try:
+                    seo = seo_job.result(timeout=300)
+                except Exception as exc:
+                    log.warning('Site search data not read: %s', type(exc).__name__)
+                    seo = {}
             if not any(d['document_key'] == 'marketing_strategy' for d in documents):
                 strategy = ''
                 try:
@@ -1307,13 +1382,18 @@ class MarketingSetup:
                     fresh = {d['document_key']: d['content'] for d in documents}
                     strategy = strategy_document.write(company_id, 'the marketing strategy for the next 30 days',
                                                        foundation=fresh, limit=DOC_CHARS,
-                                                       extra={'public_knowledge': known} if known else None)
+                                                       extra={'public_knowledge': known, 'site_seo': seo})
                 except Exception as exc:
                     log.warning('Full strategy not written, the short one is: %s', type(exc).__name__)
                 if strategy:
                     documents.append({**documents[0], 'document_key': 'marketing_strategy', 'content': strategy})
                 else:
-                    documents += write_documents(evidence, candidates, plan, team, note, ['marketing_strategy'])
+                    documents += write_documents(evidence, candidates, plan, team, note, ['marketing_strategy'],
+                                                 after={'site_seo': seo})
+            if not any(d['document_key'] == 'content_strategy' for d in documents):
+                written = next(d['content'] for d in documents if d['document_key'] == 'marketing_strategy')
+                documents += write_documents(evidence, candidates, plan, team, note, ['content_strategy'],
+                                             after={'marketing_strategy': written, 'site_seo': seo})
             existing = {r['document_key']: r for r in repo.list(company_id)}
             repo.prepare(company_id, documents, None)
             for doc in documents:

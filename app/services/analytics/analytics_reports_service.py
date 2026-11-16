@@ -331,6 +331,58 @@ class AnalyticsReportsService:
                     "window_days": days, "site": site,
                     "data": self._format_gsc(rep, dims)}
 
+    async def search_console_seo(self, company_id: str, *, site_hint: str, urls: list[str] = (),
+                                 days: int = 28, inspect: int = 8) -> dict:
+        """What Google itself reports for the site: the searches and pages that earned impressions,
+        and its index verdict for each of `urls` (the pages the crawl read). One site resolution
+        for all of it. A part Google refuses is left empty; the rest is still returned."""
+        import httpx
+        from datetime import datetime, timezone, timedelta
+        from urllib.parse import quote
+        provider = "google_search_console"
+        if not is_provider_connected(self._integrations, company_id, provider):
+            return {"connected": False}
+        account_id, eu = self._account(company_id, provider)
+        if not account_id:
+            return {"connected": False}
+        async with httpx.AsyncClient(timeout=45) as c:
+            try:
+                token = await self._token(c, account_id)
+            except Exception as e:
+                log.warning(f"GSC: token failed: {e}")
+                return {"connected": True, "error": "Search Console could not be reached."}
+            st, body = await self._proxy(c, token, account_id, eu, "GET",
+                                         "https://www.googleapis.com/webmasters/v3/sites")
+            if st >= 400:
+                return {"connected": True, "error": self._api_error(body, "Search Console")}
+            site = self._pick_site(body, site_hint)
+            if not site:
+                return {"connected": True, "error": "The connected account has no verified "
+                                                    "Search Console property for this site."}
+            # Search data settles over a couple of days; the last full day is the window's end.
+            end = datetime.now(timezone.utc).date() - timedelta(days=2)
+            out: dict = {"connected": True, "site": site, "window_days": days}
+            target = f"https://www.googleapis.com/webmasters/v3/sites/{quote(site, safe='')}/searchAnalytics/query"
+            for dim, limit, key in (("query", 25, "top_queries"), ("page", 15, "top_pages")):
+                st, rep = await self._proxy(c, token, account_id, eu, "POST", target, {
+                    "startDate": (end - timedelta(days=days)).isoformat(), "endDate": end.isoformat(),
+                    "dimensions": [dim], "rowLimit": limit})
+                out[key] = self._format_gsc(rep, [dim])["rows"] if st < 400 else []
+            index = []
+            for url in list(urls)[:inspect]:
+                st, rep = await self._proxy(
+                    c, token, account_id, eu, "POST",
+                    "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
+                    {"inspectionUrl": url, "siteUrl": site})
+                found = ((rep.get("inspectionResult") or {}).get("indexStatusResult") or {}) if st < 400 else {}
+                if found:
+                    index.append({"url": url, "verdict": found.get("verdict"),
+                                  "coverage": found.get("coverageState"),
+                                  "last_crawled": (found.get("lastCrawlTime") or "")[:10] or None,
+                                  "google_canonical": found.get("googleCanonical")})
+            out["index_status"] = index
+            return out
+
     # ── Parsing / formatting (compact, for the model) ──────────────────────────
 
     @staticmethod

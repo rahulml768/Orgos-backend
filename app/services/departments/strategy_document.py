@@ -52,7 +52,10 @@ buyer will raise, each with the answer. "Tone": from the brand voice in the evid
 
 ## 4. Channel prioritization
 A ranked table | Rank | Channel | Why it fits this customer | Effort and cost | Owner | Needs | with five
-to eight channels, best first. Owner is the exact name and role, from the team list, of the person
+to eight channels, best first. When "site_seo" is in the evidence, the organic search row's "Why it
+fits" rests on what it measured - pages search engines can index, searches that already find the site,
+phrases with measured monthly searches, whether the site comes up for them - and says demand is not
+measured yet where nothing measured it. Owner is the exact name and role, from the team list, of the person
 whose role does that work - social posts are the social media manager's, email programmes the email
 marketing manager's, cold outreach the outreach specialist's, ads the ads manager's - or "Nobody yet".
 The director plans and reviews and owns no channel. Needs names an account from "connectable" that must
@@ -78,6 +81,14 @@ At most five short questions the evidence could not settle.
 Rules:
 - Say once, under the title, that the customer, channels and roadmap are proposals for the founder
   to confirm - not on every line.
+- This document owns who we go after, the positioning, the messaging and the channels. The content
+  strategy is written from it and owns topics, the publishing calendar and the search plan, so the
+  roadmap names programme actions (set up, connect, launch, test, review) and the content it calls for
+  ("the first two comparison pages - owner"), never a list of individual posts, titles or page fixes.
+- A search volume, ranking, click, impression or traffic figure comes only from "site_seo", and its
+  "web_results" are what a web search returns now, never a Google ranking.
+- Never write the evidence's own field names (site_seo, web_results, public_knowledge, site_facts,
+  foundation, connectable) in the document: say "the site crawl", "a web search" or "the site".
 - The customer is who the PRODUCT is for, as the company describes itself. A business shown on the
   site as an example of the product at work is a demonstration, not the company's customer.
 - Name a competitor only when the evidence names it. With none, describe the alternatives by kind
@@ -139,17 +150,24 @@ def write(company_id: str, goal: str, *, foundation: dict | None = None,
     stored in at most 6000 characters. Longer than that after a second try, it is not used.
     """
     from app.services.departments.marketing_setup import (
-        names_as_sourced, remove_unsupported, source_rules, split_sources, write_markdown)
+        _rivals_last, names_as_sourced, possessive_name, remove_unsupported, source_rules, split_sources,
+        write_markdown)
 
     ev = evidence(company_id)
     if foundation:
         ev["foundation"] = {k: str(v)[:3000] for k, v in foundation.items() if k in _FOUNDATION_READ}
-    # Sources gathered in the same run that the store does not hold (public knowledge of the company).
-    ev.update({k: v for k, v in (extra or {}).items() if v})
+    # Sources gathered in the same run that the store does not hold (public knowledge of the company,
+    # the site's search data), beside the company's own facts.
+    extra = {k: v for k, v in (extra or {}).items() if v}
+    ev = {**{k: ev[k] for k in ("company", "site_facts") if k in ev}, **extra, **ev}
     name = str((ev.get("company") or {}).get("name") or "the company").strip()
     primary, drafts = split_sources(ev)
-    evidence_text = json.dumps({"sources": primary, "our_earlier_drafts": drafts}, default=str,
-                               ensure_ascii=False)[:26000]
+    # The four-week plan before the other drafts and the rivals' pages last: in the old order the
+    # rivals' pages filled the length read and the plan was cut off, so the roadmap ignored it.
+    own, rivals = _rivals_last(primary, [])
+    plan = drafts.pop("four_week_plan", None)
+    evidence_text = json.dumps({"sources": own, "our_earlier_drafts": {"four_week_plan": plan, **drafts},
+                                "competitor_sources": rivals}, default=str, ensure_ascii=False)[:40000]
     sources_text = json.dumps(primary, default=str, ensure_ascii=False)
     prompt = _PROMPT.format(goal=goal.strip()[:600], name=name, evidence=evidence_text)
     prompt = prompt.replace("\n\nEVIDENCE:\n", "\n- " + source_rules() + "\n\nEVIDENCE:\n", 1)
@@ -176,8 +194,9 @@ def write(company_id: str, goal: str, *, foundation: dict | None = None,
         return ""
     # Checked against sources only: a guarantee an earlier draft invented is still invented.
     checked = remove_unsupported({"marketing_strategy": markdown}, {
-        k: primary.get(k) for k in ("company", "site_facts", "stated", "competitor_research",
-                                    "discovered_competitors", "team", "connected", "public_knowledge")},
+        k: primary.get(k) for k in ("company", "site_facts", "stated", "public_knowledge", "site_seo", "team",
+                                    "connected", "competitor_research", "discovered_competitors")},
         note=_PROPOSALS)
-    final = names_as_sourced(str(checked.get("marketing_strategy") or markdown), sources_text)
+    final = possessive_name(names_as_sourced(str(checked.get("marketing_strategy") or markdown), sources_text),
+                            name, sources_text)
     return "" if limit and len(final) > limit else final

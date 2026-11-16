@@ -18,6 +18,8 @@ def offline_progress(monkeypatch):
     monkeypatch.setattr('app.services.departments.public_knowledge.rival_profiles', lambda *a, **k: [])
     # The full strategy is a model call of its own; the documents these tests check stand without it.
     monkeypatch.setattr('app.services.departments.strategy_document.write', lambda *a, **kw: '')
+    # The site's search data is read over the network.
+    monkeypatch.setattr('app.services.departments.site_seo.gather', lambda *a, **k: {})
 
 
 def test_discovery_rejects_unsourced_quotes_and_own_site():
@@ -177,13 +179,31 @@ def test_an_overlong_first_answer_gets_a_second_try_that_says_why(monkeypatch):
     def fake(prompt, tokens=6000):
         if 'DOCUMENT TO WRITE: brand_voice' in prompt:
             seen.append(prompt)
-            return {'markdown': 'x' * (setup.DOC_CHARS + 1) if len(seen) == 1 else '# Brand Voice\nReadable.'}
+            return {'markdown': 'x' * (setup.DOC_CHARS + setup._OVER_BY + 1) if len(seen) == 1 else '# Brand Voice\nReadable.'}
         return {'markdown': 'Readable content for this document.'}
     monkeypatch.setattr(setup, 'ask_json', fake)
     monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
     docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None)
     assert len(docs) == 5 and 'REJECTED' in seen[1] and f'over {setup.DOC_CHARS}' in seen[1]
     assert next(d for d in docs if d['document_key'] == 'brand_voice')['content'] == '# Brand Voice\nReadable.'
+
+
+def test_a_first_answer_a_little_over_is_kept_rather_than_paid_for_twice(monkeypatch):
+    asked = []
+    monkeypatch.setattr(setup, 'ask_json', lambda p, t=6000: asked.append(p) or {'markdown': 'x' * (setup.DOC_CHARS + 500)})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None, keys=['brand_voice'])
+    assert len(asked) == 1 and len(docs[0]['content']) == setup.DOC_CHARS + 500
+
+
+def test_the_company_name_keeps_its_apostrophe():
+    fix = setup.possessive_name
+    assert fix('Proof of Client Co unified work and Client Cos unified workspace.', 'Client Co', 'Client Co sells') \
+        == "Proof of Client Co unified work and Client Co's unified workspace."
+    assert fix("Client Co's plan and Client Co’s plan.", 'Client Co', '') == "Client Co's plan and Client Co’s plan."
+    # A name the sources do write with an "s", or one that already ends in "s", is left alone.
+    assert fix('Client Cos plans', 'Client Co', 'All Client Cos plans') == 'Client Cos plans'
+    assert fix('Fleetfoots run', 'Fleetfoots', '') == 'Fleetfoots run'
 
 
 def test_each_document_is_written_on_its_own_with_its_own_brief(monkeypatch):
@@ -226,6 +246,24 @@ def test_the_shared_evidence_comes_before_the_documents_own_brief(monkeypatch):
     assert len(asked) == 5 and len(heads) == 1 and 'EVIDENCE:' in heads.pop()
 
 
+def test_the_content_strategy_reads_the_strategy_and_the_site_search_data(monkeypatch):
+    asked, checked = [], {}
+    monkeypatch.setattr(setup, 'ask_json', lambda p, t=6000: asked.append(p) or {'markdown': '# Content Strategy\nText.'})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: checked.update(e) or c)
+    seo = {'crawl': {'pages': [{'url': 'https://our.example/pricing', 'title_chars': 23}]}}
+    docs = setup.write_documents({'site_facts': 'Facts.', 'company': {'website': 'https://our.example'}}, [], None,
+                                 keys=['content_strategy'], after={'marketing_strategy': '## 3. Messaging framework\nPillar A',
+                                                                   'site_seo': seo})
+    prompt = asked[0]
+    # After the shared evidence, so the start of every document's prompt stays the same.
+    assert prompt.index('EVIDENCE:') < prompt.index('MARKETING STRATEGY') < prompt.index('SITE_SEO') \
+        < prompt.index('DOCUMENT TO WRITE: content_strategy')
+    assert 'never restate' in prompt and '"not measured"' in prompt
+    # The site's search data is a source the check reads; the strategy is a draft and is not.
+    assert checked['site_seo'] == seo and 'Pillar A' not in str(checked)
+    assert any(s['kind'] == 'site_seo' for s in docs[0]['sources'])
+
+
 def test_the_worker_writes_the_strategy_once_with_the_full_writer(monkeypatch):
     from app.repositories.company_repository import CompanyRepository
     from app.repositories.department_repository import DepartmentRepository
@@ -247,13 +285,19 @@ def test_the_worker_writes_the_strategy_once_with_the_full_writer(monkeypatch):
     monkeypatch.setattr(growth, 'gather', lambda _: {})
     monkeypatch.setattr(founder_plan, 'thread', lambda _: {'plan': {'weeks': [{'week': 1}]}})
 
-    def write(evidence, candidates, plan, team=None, note='', keys=None):
+    given = {}
+
+    def write(evidence, candidates, plan, team=None, note='', keys=None, after=None):
         asked.append(list(keys or []))
+        given.update(after or {})
         return [{'document_key': k, 'content': f'{k} text', 'sources': []} for k in keys]
     monkeypatch.setattr(setup, 'write_documents', write)
     monkeypatch.setattr(strategy_document, 'write', lambda *a, **kw: '# Full strategy')
+    monkeypatch.setattr('app.services.departments.site_seo.gather', lambda *a, **k: {'crawl': {'pages': []}})
     setup.MarketingSetup().run_one('a')
-    assert asked == [[k for k in setup.DOCUMENTS if k != 'marketing_strategy']]
+    # The content strategy is written last, from the strategy, so it can build on it instead of repeating it.
+    assert asked == [['product_information', 'competitor_analysis', 'brand_voice'], ['content_strategy']]
+    assert given == {'marketing_strategy': '# Full strategy', 'site_seo': {'crawl': {'pages': []}}}
     assert next(d for d in updates if d['document_key'] == 'marketing_strategy')['content'] == '# Full strategy'
     assert len(updates) == 5
 
