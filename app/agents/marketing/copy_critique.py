@@ -298,7 +298,7 @@ class CopyCritiqueMixin:
                 f"- Same channel ({channel or 'social'}); not longer than the original.\n"
                 'Return JSON: {"copy": str}',
                 max_tokens=1200, recall_query="what the company does",
-                critique_copy=False)
+                critique_copy=False, writing=True)
             out = str((data or {}).get("copy") or "").strip()
         except Exception as e:
             log.warning(f"refine removal failed: {e}")
@@ -340,7 +340,7 @@ class CopyCritiqueMixin:
                 f"- Same channel and length as the original ({channel or 'social'}).\n"
                 "Return JSON: {\"copy\": str, \"added\": str (one line: what information you "
                 "added and where it came from)}",
-                max_tokens=1400,
+                max_tokens=1400, writing=True,
                 # What is looked up is the GAP, not this instruction. With no query given
                 # the first eighty characters of the prompt were the query, so memory and
                 # the web were searched for "Rewrite this post so it carries the missing

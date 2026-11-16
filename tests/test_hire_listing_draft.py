@@ -48,7 +48,8 @@ def test_draft_uses_only_owner_terms(monkeypatch):
         choices = [type("C", (), {"message": message})()]
 
     def fake_llm(messages, *a, **k):
-        seen["prompt"] = messages[-1]["content"]
+        # The drafting call; a later pass over the draft must not overwrite what it was asked.
+        seen.setdefault("prompt", messages[-1]["content"])
         return FakeResp()
 
     monkeypatch.setattr("app.agents.base.llm", fake_llm)

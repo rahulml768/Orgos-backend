@@ -178,13 +178,17 @@ class SocialCopyMixin:
                     if raw.lower().rstrip("/") in explicit:
                         return raw + suffix
                     host, path = parts(raw)
-                    if own_host and host == own_host:
-                        if path == own_path:
+                    # The company's own app or sign-up host is the company's, not a stranger's.
+                    if own_host and (host == own_host or host.endswith("." + own_host)):
+                        if host == own_host and path == own_path:
                             return raw + suffix
                         return replacement + suffix
-                    return suffix
+                    return "\x00" + suffix
 
-                fixed[key] = re.sub(r"[ \t]{2,}", " ", self._SOCIAL_URL_RE.sub(replace, text)).strip()
+                text = self._SOCIAL_URL_RE.sub(replace, text)
+                # A link taken out leaves the word that pointed at it: "Start now at." read as cut.
+                text = re.sub(r"(?:\s+(?:at|on|via|visit|here|from|to)\b)?[ \t]*\x00", "", text, flags=re.I)
+                fixed[key] = re.sub(r"[ \t]{2,}", " ", text).strip()
             if not emoji_requested:
                 for key in ("copy", "cta"):
                     if fixed.get(key):
@@ -249,7 +253,7 @@ class SocialCopyMixin:
     #: "Agent Zeta" - none of which exists. The judge saw them and labelled them `other`,
     #: so the filter dropped them as description. A name is not a description: it asserts
     #: that a specific thing exists, and a reader can go and look for it.
-    _HELD_TO = frozenset({"guarantee", "roadmap", "number", "named"})
+    _HELD_TO = frozenset({"guarantee", "roadmap", "number", "named", "capability"})
 
     def claim_sources(self) -> str:
         """Everything we have actually said about ourselves, for a claim to be checked against."""
@@ -260,7 +264,9 @@ class SocialCopyMixin:
             if co.get("description"):
                 parts.append("WHAT THE FOUNDER TOLD US:\n" + str(co["description"])[:1200])
             if co.get("knowledge"):
-                parts.append("READ OFF OUR OWN SITE:\n" + str(co["knowledge"])[:2000])
+                # Whole enough to hold the feature list: cut at 2000, a feature named further
+                # down the site read as one the copy made up.
+                parts.append("READ OFF OUR OWN SITE:\n" + str(co["knowledge"])[:6000])
         except Exception as e:
             log.debug(f"claim sources unavailable: {e}")
         block = self._brand_profile_block()
@@ -284,7 +290,7 @@ class SocialCopyMixin:
                 "You are checking one piece of marketing copy before it is published, "
                 "against everything the company has actually said about itself.\n\n"
                 f"THE COPY:\n{body[:2000]}\n\n"
-                f"{sources[:4000]}\n\n"
+                f"{sources[:9000]}\n\n"
                 # THE TEST IS WHO COULD BE HELD TO IT. Asked whether a line was
                 # "supported by the sources", the judge flagged "the AI-agent market is
                 # still stuck on code snippets" - a view about the industry, which no
@@ -339,6 +345,12 @@ class SocialCopyMixin:
                 'agent, plan, tier, integration or customer. Use this whenever the copy '
                 'names a thing and that exact name is not in the sources - even if the '
                 'description beside it sounds plausible.\n'
+                # WHAT IT DOES, NOT HOW IT IS PUT. A post said our tasks re-plan themselves
+                # when the scope changes, another that a named feature tracks the runner's
+                # stride; both were "other" and passed, and neither is anywhere in the sources.
+                '  "capability" - something the copy says our product DOES - an automation, a '
+                'sync, a sensor, a step it takes by itself - that no source says it does. A '
+                'fresh wording of something the sources do say it does is "other".\n'
                 '  "other"     - anything else\n'
                 'Return JSON: {"claims": [{"quote": "the exact words", '
                 '"about": "us|world", "kind": "guarantee|roadmap|number|named|other", '
@@ -427,7 +439,9 @@ class SocialCopyMixin:
                 f"{sources}\n"
                 'Return JSON: {"posts": [{"platform": str, "copy": str, "hashtags": str}]}',
                 recall_query=f"social posts {topic}",
-                max_tokens=2800,
+                # The judge found the claim; taking it out is writing, and the model that could not
+                # see the claim was the one that kept it in when asked to remove it.
+                max_tokens=2800, writing=True,
             )
         except Exception as e:
             log.debug(f"sourced rewrite unavailable: {e}")
@@ -589,7 +603,16 @@ class SocialCopyMixin:
         parts.append(
             "MORE THAN ONE POST FOR THE SAME PLATFORM: each is a different post, not the "
             "same one reworded. Different first sentence, different point, different "
-            "ending. A tagline or sign-off appears in one of them at most.")
+            "ending. A tagline or sign-off appears in one of them at most.\n"
+            # Two posts on one feature both walked through brief, subtasks, dates, owners, chat
+            # and portal; read side by side they were one post, and a list of features is what
+            # made each read as functional rather than as worth a buyer's attention.
+            "Give each post its own ANGLE, one of: the outcome for the reader's business (time "
+            "back, fewer hand-offs, clear ownership); what the problem costs them today; one "
+            "concrete scene of the product at work; a proof point the facts give; an objection "
+            "answered. When a post is about our product, say the outcome first and the feature "
+            "as the reason it happens. Name at most two features in a post, and never walk two "
+            "posts through the same steps.")
         if recent:
             parts.append(
                 "These are how our recent posts OPENED. Start differently - a different "
@@ -743,7 +766,7 @@ class SocialCopyMixin:
                 f"The post:\n{copy}\n"
                 'Return JSON: {"copy": str, "hashtags": str}',
                 recall_query=f"social post {topic}",
-                max_tokens=1800,
+                max_tokens=1800, writing=True,
             ) or {}
         except Exception as e:
             log.warning(f"could not lengthen the {plat} post: {e}")
@@ -842,6 +865,31 @@ class SocialCopyMixin:
     #: separator is captured so re.split hands back the exact whitespace to rejoin with.
     _SENTENCE_SPLIT = re.compile(r"((?<=[.!?\u2026])[ \t]*\n+|(?<=[.!?\u2026])[ \t]+|\n+)")
 
+    #: Words a sentence cannot end on: cut after one, it reads as cut.
+    _DANGLING = frozenset(
+        "and or but nor so yet with without to the a an of for in on at by from into onto "
+        "where when while which that who whose your our their its his her my as than then "
+        "is are was were be will can".split())
+
+    @classmethod
+    def _end_at_clause(cls, cut: str, whole: str = "") -> str:
+        """`cut` (text already short enough) ended as a sentence: at its last clause break past
+        the whole sentences kept, else at its last word, with no word a sentence cannot end on."""
+        cut = cut.rstrip()
+        floor = len(whole)
+        clause = max(cut.rfind(", "), cut.rfind("; "), cut.rfind(": "), cut.rfind(" - "))
+        if clause > floor + 20:
+            cut = cut[:clause]
+        elif " " in cut[floor:]:
+            cut = cut.rsplit(" ", 1)[0]
+        words = cut.rstrip(" ,;:-—").split(" ")
+        while len(words) > 1 and words[-1].lower().strip(",;:.") in cls._DANGLING:
+            words.pop()
+        out = " ".join(words).rstrip(" ,;:-—")
+        if out and out[-1] not in ".!?…":
+            out += "."
+        return out if len(out) > len(whole) else whole
+
     @classmethod
     def _published_length(cls, copy: str, tags: str) -> int:
         """Length as the platform counts it - see enforce_post_limits."""
@@ -914,17 +962,15 @@ class SocialCopyMixin:
                     break
             whole = whole.strip()
 
-            # And the most text that fits, ending at a word.
-            part = copy[:max(room, 0)].rsplit(" ", 1)[0].rstrip(" ,;:-\u2014")
-            if part and part[-1] not in ".!?\u2026":
-                part += "."
-
             # NICER IS NOT THE SAME AS BETTER. A post whose first sentence is two words
             # has a sentence boundary right at the start, and taking it threw away four
             # hundred characters to save a full stop - 415 in, 13 out, under the cap and
-            # no longer a post. The clean ending is worth having only while it is not
-            # costing most of the room.
-            kept = whole if len(whole) >= 0.7 * len(part) else part
+            # no longer a post. Whole sentences are kept while they fill most of the room;
+            # past that, the next sentence is ended at its last clause, never mid-phrase:
+            # cut at a word, a post was published ending "right where your team chats and."
+            kept = whole
+            if len(whole) < 0.5 * room:
+                kept = cls._end_at_clause(copy[:max(room, 0)], whole)
 
             removed = copy[len(kept):].strip()
             p["copy"] = kept
@@ -1046,6 +1092,10 @@ class SocialCopyMixin:
             copy = str(p["copy"])
             needles = [c.split(": ", 1)[1] for c in unsourced_claims(copy, sources)
                        if ": " in c]
+            # An offer whose date has passed is cut too, however well sourced: it was true the
+            # day the site was read.
+            from app.services.content.claim_checks import ended_offers
+            needles += ended_offers(copy)
             if not allow_waitlist:
                 needles += [m.group(0) for m in self._WAITLIST_RE.finditer(copy)]
             if not needles:

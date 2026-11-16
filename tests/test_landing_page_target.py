@@ -21,7 +21,7 @@ def test_extract_url_from_text():
 
 def test_hosts_match():
     assert hosts_match("https://agentra.live", "agentra.live")
-    assert not hosts_match("https://agentra.live", "https://agentra.live")
+    assert not hosts_match("https://agentra.live", "https://ourco.example")
 
 
 def test_derive_brand_name_from_title():
@@ -35,8 +35,8 @@ def test_derive_brand_name_from_domain():
 def test_resolve_target_prefers_explicit():
     url = resolve_target_website(
         explicit="https://agentra.live",
-        task="landing page for agentra.live",
-        company_website="https://agentra.live",
+        task="landing page for ourco.example",
+        company_website="https://ourco.example",
     )
     assert url == "https://agentra.live"
 
@@ -45,7 +45,7 @@ def test_resolve_target_from_task_when_different_from_profile():
     url = resolve_target_website(
         explicit="",
         task="i want a landing page for https://agentra.live",
-        company_website="https://agentra.live",
+        company_website="https://ourco.example",
     )
     assert url == "https://agentra.live"
 
@@ -91,10 +91,10 @@ def test_foreign_site_task_skips_company_brand_context():
             self.company_id = "co"
 
         def _company_website(self):
-            return "https://agentra.live"
+            return "https://ourco.example"
 
         def _company_profile_line(self):
-            return "OUR COMPANY - Agentra"
+            return "OUR COMPANY - Ourco"
 
         def _extra_llm_context(self, recall_query: str) -> str:
             return "BRAND STRATEGY: AI Department-as-a-Service"
@@ -106,7 +106,7 @@ def test_foreign_site_task_skips_company_brand_context():
     agent = Dummy()
     agent._llm_json_ctx("write page", evidence="TARGET SITE CONTENT")
     assert "TARGET SITE CONTENT" in agent.seen_evidence
-    assert "Agentra" not in agent.seen_evidence
+    assert "Ourco" not in agent.seen_evidence
     assert "Department-as-a-Service" not in agent.seen_evidence
 
 
@@ -200,4 +200,4 @@ def test_professional_renderer_outputs_full_page_structure():
     assert "data.utm = utm" in html
     assert "gclid" in html
     assert "sessionStorage" in html
-    assert "Agentra" not in html
+    assert "Ourco" not in html

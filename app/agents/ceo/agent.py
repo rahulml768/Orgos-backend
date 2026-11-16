@@ -739,7 +739,14 @@ def _llm_call(
                 kwargs["max_tokens"] = 4096
             resp = get_zerog().chat.completions.create(**kwargs)
         else:
-            kwargs["model"] = GEMINI_MODEL
+            kwargs["model"] = model_override or GEMINI_MODEL
+            if _effort:
+                kwargs["reasoning_effort"] = _effort
+            if kwargs["model"].startswith("gemini-4"):
+                # A Gemini 4 model thinks inside the budget it answers from, as gpt-oss does on
+                # Cerebras above: a budget sized for the answer alone came back cut off.
+                kwargs["max_tokens"] = max(kwargs.get("max_tokens") or 0, 8000)
+                kwargs.setdefault("timeout", 120)
             resp = get_gemini().chat.completions.create(**kwargs)
     else:
         if model_override:

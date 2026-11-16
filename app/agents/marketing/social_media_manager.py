@@ -1743,7 +1743,7 @@ class SocialMediaManager(ContentBaseAgent):
             "Return JSON: {\"posts\": [{\"platform\": str, \"copy\": str, \"hashtags\": str, "
             "\"format\": str, \"char_count\": str, \"cta\": str}]}",
             recall_query=f"social posts {topic}",
-            max_tokens=2800,
+            max_tokens=2800, writing=True,
         )
         generated = data.get("posts") if isinstance(data, dict) else None
         posts = [p for p in (generated if isinstance(generated, list) else [])

@@ -48,7 +48,7 @@ class WriterFormatsMixin:
             "hidden damage or replaces an in-person check. Return article text only: no "
             "AI status, detector claims or quality notes inside the paragraph."
         )
-        data = self._llm_json_ctx(instruction, sources, max_tokens=1600,
+        data = self._llm_json_ctx(instruction, sources, max_tokens=1600, writing=True,
                                   include_company_context=not supplied_only, critique_copy=False)
         draft = str(data.get("paragraph") or "").strip()
         if not draft:
@@ -137,7 +137,7 @@ class WriterFormatsMixin:
             "\"preview_text\": str, \"body\": str (full email copy), "
             "\"cta_text\": str, \"cta_url_placeholder\": str, \"send_day\": str}]}",
             recall_query=f"email sequence {purpose} brand voice",
-            max_tokens=3200,
+            max_tokens=3200, writing=True,
         )
         emails = data.get("emails") or []
         if not emails:
@@ -147,8 +147,10 @@ class WriterFormatsMixin:
         # sequence doesn't land sounding generated. Subject lines are too short to gate.
         bodies = self._humanize_items([e.get("body") or "" for e in emails],
                                       destination="cold_email")
+        from app.services.content.claim_checks import ended_offers
         for e, b in zip(emails, bodies):
-            e["body"] = b
+            # An offer whose date has passed goes, as it does from a post.
+            e["body"] = self._drop_sentences(b, ended_offers(b))[0] if ended_offers(b) else b
 
         rows = [[e.get("email_number"), e.get("subject_line"), e.get("preview_text"),
                  e.get("body"), e.get("cta_text"), e.get("cta_url") or e.get("cta_url_placeholder"),
@@ -196,7 +198,7 @@ class WriterFormatsMixin:
             self._social_instruction(topic, platforms, args.get("posts_per_platform") or "2",
                                      args.get("tone") or "engaging", audience, language, pub),
             recall_query=f"social posts {topic} brand voice",
-            max_tokens=2800,
+            max_tokens=2800, writing=True,
         )
         posts = data.get("posts") or []
         if not posts:
@@ -340,7 +342,7 @@ class WriterFormatsMixin:
                            "confirm or cut them. Do not call them minor.")
         elif removed_claims:
             instruction = ("Before the posts, say that these sentences were cut because nothing "
-                           "on file backs them, and quote them: "
+                           "on file backs them or the offer they name has ended, and quote them: "
                            + "; ".join(" | ".join(r["removed"][:3])
                                        for r in removed_claims)[:600])
         else:
@@ -397,7 +399,7 @@ class WriterFormatsMixin:
             "testimonial/cta), \"heading\": str, \"content\": str}], "
             "\"headline\": str, \"summary\": str}",
             recall_query=f"case study {client} brand voice",
-            max_tokens=3000,
+            max_tokens=3000, writing=True,
         )
         sections = data.get("sections") or []
         if not sections:
@@ -444,7 +446,7 @@ class WriterFormatsMixin:
             f"{self._opt('audience', audience)}, angle: {angle}.\n"
             "Return JSON: {\"variants\": [{\"variant\": int, \"headline\": str, "
             "\"description\": str, \"cta\": str, \"hook\": str}]}",
-            recall_query=f"ad copy {channel} {product} brand voice",
+            recall_query=f"ad copy {channel} {product} brand voice", writing=True,
         )
         vs = data.get("variants") or []
         if not vs:
@@ -508,7 +510,7 @@ class WriterFormatsMixin:
             "Return JSON: {\"repurposed\": [{\"format\": str, \"title\": str, "
             "\"content\": str (full text), \"platform_notes\": str}]}",
             recall_query=f"repurpose {source_fmt} brand voice",
-            max_tokens=3200,
+            max_tokens=3200, writing=True,
         )
         items = data.get("repurposed") or []
         if not items:

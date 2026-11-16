@@ -37,7 +37,8 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
     _EVIDENCE_CHARS = 18000
 
 
-    def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800) -> dict:
+    def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800,
+                 writing: bool = False) -> dict:
         # Nested writing calls do not inherit the employee's specialty prompt.
         # Apply the same editorial standard to every format and revision.
         instruction += (
@@ -50,7 +51,8 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
             "sound human. Preserve the requested language, format, facts and exact CTA. "
             "Keep AI scores and process commentary out of the content itself."
         )
-        return super().llm_json(instruction, evidence, max_tokens=max_tokens)
+        return super().llm_json(instruction, evidence, max_tokens=max_tokens,
+                                **({"writing": True} if writing else {}))
 
     def _specialty_brief(self) -> str:
         return (

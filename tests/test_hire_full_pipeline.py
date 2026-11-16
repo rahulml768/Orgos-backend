@@ -72,6 +72,10 @@ def test_full_pipeline_human_to_publish(monkeypatch):
     opened = {}
 
     class FakeOpenHS:
+        # The real normaliser: the bootstrap now matches an open opening by it.
+        from app.services.hiring.common import role_match_key
+        role_match_key = staticmethod(role_match_key)
+
         def list_requisitions(self, *a, **k):
             return []
 

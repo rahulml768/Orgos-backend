@@ -330,3 +330,42 @@ def fabricated_proof(text: str, sources: str) -> list[str]:
     for m in _SOCIAL_PROOF_RE.finditer(text):
         add(f"unbacked social-proof claim: \"{m.group(0).strip()}\"")
     return out
+
+
+# ── Offers that have ended ───────────────────────────────────────────────────────
+# The facts a post is written from were read off the site on some earlier day. A post written
+# on 16 November offered "an extra 15% off when you check out before 5 October" because the
+# site's banner said so when it was read; the brief's own rule against ended offers was in the
+# prompt and lost. A date a reader can check is checked here instead.
+_MONTHS = {m: i for i, names in enumerate((
+    ("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",),
+    ("jun", "june"), ("jul", "july"), ("aug", "august"), ("sep", "sept", "september"),
+    ("oct", "october"), ("nov", "november"), ("dec", "december")), 1) for m in names}
+_MONTH = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+# Only a date given as the end of something: "before 5 October", "until Oct 5", "ends 5th October".
+_DEADLINE_RE = re.compile(
+    r"\b(?:before|until|till|through|by|ends?|ending|expires?|valid\s+(?:until|till|through)|last\s+day)\s+"
+    r"(?:(?:the|on)\s+)?(?:(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"|" + _MONTH
+    + r"\s+(\d{1,2})(?:st|nd|rd|th)?)(?:,?\s+(\d{4}))?", re.I)
+
+
+def ended_offers(text: str, today=None) -> list[str]:
+    """The deadline phrases in `text` whose date has passed, as written. A date without a year is
+    taken as this year's, unless that is more than four months gone - then it is next year's,
+    as "until 5 January" means in November."""
+    from datetime import date
+    today = today or date.today()
+    out = []
+    for m in _DEADLINE_RE.finditer(text or ""):
+        day, month = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+        key = month.lower().rstrip(".")
+        try:
+            when = date(int(m.group(5)) if m.group(5) else today.year,
+                        _MONTHS.get(key) or _MONTHS[key[:3]], int(day))
+        except (KeyError, ValueError):
+            continue
+        if not m.group(5) and (today - when).days > 120:
+            continue
+        if when < today:
+            out.append(m.group(0))
+    return out

@@ -321,7 +321,7 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
     def _llm_json_ctx(self, instruction: str, evidence: str = "",  # noqa: C901
                       *, max_tokens: int = 2400, recall_query: str = "",
                       include_company_context: bool = True,
-                      critique_copy: bool = True) -> dict:
+                      critique_copy: bool = True, writing: bool = False) -> dict:
         """Call the writing model with grounded context.
 
         `include_company_context=False` is for work explicitly commissioned for a
@@ -337,7 +337,8 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
             include_company_context = False
         enriched = self._grounded_context(instruction, evidence, recall_query=recall_query,
                                           include_company_context=include_company_context)
-        data = self.llm_json(instruction, enriched, max_tokens=max_tokens)
+        # Passed only when set, so an override or a stand-in written before it still fits.
+        data = self.llm_json(instruction, enriched, max_tokens=max_tokens, **({"writing": True} if writing else {}))
         if critique_copy and include_company_context:
             data = self._improve_copy_fields(
                 data, topic=(recall_query or instruction)[:80])

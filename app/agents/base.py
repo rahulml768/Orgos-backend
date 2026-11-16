@@ -155,7 +155,8 @@ def _consolidate_by_role(sub_tasks: list[dict]) -> list[dict]:
 
 def llm(messages: list, tools: list | None, temperature: float,
         max_tokens: int | None = None, *, tool_choice: str = "auto",
-        reasoning_effort: str | None = None, provider_override: str | None = None):
+        reasoning_effort: str | None = None, provider_override: str | None = None,
+        model_override: str | None = None):
     """Sync LLM call. Provider order follows LLM_PROVIDER:
       - 'groq': Groq primary, primary-provider fallback on rate-limit / malformed tool call.
       - 'deepseek': DeepSeek primary, Groq fallback.
@@ -186,7 +187,7 @@ def llm(messages: list, tools: list | None, temperature: float,
         pk = dict(kwargs)
         pk["max_tokens"] = max(pk.get("max_tokens") or 0, 4096)
         try:
-            return _llm_call(True, provider_override=provider_override, **pk)
+            return _llm_call(True, model_override, provider_override=provider_override, **pk)
         except Exception as e:
             if not _should_failover(e):
                 raise
@@ -2981,7 +2982,8 @@ class EmployeeAgent:
 
     def _marketing_foundation_block(self, department_name: str = "") -> str:
         if not department_name:
-            department_id = self.node.get('department_id')
+            # A context built without an agent row (a tool run on its own) has no department.
+            department_id = (getattr(self, "node", None) or {}).get('department_id')
             if not department_id:
                 return ''
             department_name = (self._agents.get_department(department_id) or {}).get('name', '')
@@ -3258,9 +3260,11 @@ class EmployeeAgent:
 
     # ── Shared helpers for specialist agents ──────────────────────────────────
 
-    def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800) -> dict:
+    def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800,
+                 writing: bool = False) -> dict:
         """Structured extraction shared by specialist agents. Returns a dict (or {}),
-        with a lenient salvage pass for truncated/garbled JSON."""
+        with a lenient salvage pass for truncated/garbled JSON. `writing` marks the call
+        that writes copy a person reads: it goes to the copy model when one is set."""
         import json as _json, re as _re
         msgs = [{"role": "system", "content":
                  "You output ONLY valid JSON, no prose. Use [] / \"\" for unknown values."}]
@@ -3279,8 +3283,14 @@ class EmployeeAgent:
                 else f"{instruction}\n\nEVIDENCE:\n{evidence[:self._EVIDENCE_CHARS]}")
         msgs.append({"role": "user", "content": user})
         try:
-            resp = llm(msgs, None, GROQ_TEMPERATURE_CHAT, max_tokens=max_tokens)
-            raw = (resp.choices[0].message.content or "").strip()
+            from app.services.content.prose_model import COPY_PROVIDERS, prose_complete
+            if writing and COPY_PROVIDERS:
+                # Falls back to the normal routing itself when every copy model fails.
+                raw = prose_complete(msgs, temperature=GROQ_TEMPERATURE_CHAT, max_tokens=max_tokens,
+                                     reasoning_effort="low", providers=COPY_PROVIDERS)
+            else:
+                resp = llm(msgs, None, GROQ_TEMPERATURE_CHAT, max_tokens=max_tokens)
+                raw = (resp.choices[0].message.content or "").strip()
             raw = _re.sub(r"^```(json)?|```$", "", raw, flags=_re.MULTILINE).strip()
             try:
                 data = _json.loads(raw)

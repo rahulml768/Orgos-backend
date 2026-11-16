@@ -38,6 +38,14 @@ ARTICLE_PROVIDERS = _chain("ARTICLE_LLM_PROVIDERS", "deepseek,gemini,cerebras")
 # should not be the only judge of its own unsupported assumptions.
 EDITOR_PROVIDERS = _chain("EDITOR_LLM_PROVIDERS", "grok,gemini,deepseek,cerebras")
 
+#: Short copy a person reads - social posts, emails, ad copy - and the rewrites that put new words
+#: in it. Measured on one brief each, gpt-oss wrote one 860-character paragraph per post and gave the
+#: product features the site never names (an automatic re-plan on scope change, a stride sensor);
+#: a Gemini 4 model kept to the site's facts and wrote posts a person would read. Empty: the normal
+#: routing writes them. The checks around the copy stay on the normal routing either way - the draft
+#: was an eighth of the cost and the checks the rest. An entry may name a model: "gemini:<model>".
+COPY_PROVIDERS = _chain("COPY_LLM_PROVIDERS", "")
+
 #: The most a cut-off answer is retried with. DeepSeek V4 thinks inside the budget it
 #: answers from: an Alamo article asked for 16,000 tokens stopped at "...before anything
 #: is scheduled," and its coach's JSON lost its closing brace.
@@ -54,17 +62,21 @@ def prose_complete(messages: list, *, temperature: float = 0.7,
     prose: an article, a whole revision) turns DeepSeek's deliberation off."""
     # Lazy: the agent runtime imports this module's callers.
     from app.agents.ceo.agent import _llm_call
-    for provider in (providers or PROSE_PROVIDERS):
+    for entry in (providers or PROSE_PROVIDERS):
+        provider, _, model = entry.partition(":")
         budgets = [max_tokens] + ([min(max_tokens * 2, _RETRY_MAX_TOKENS)]
                                   if max_tokens < _RETRY_MAX_TOKENS else [])
         for budget in budgets:
             try:
                 kwargs = {"messages": messages, "temperature": temperature,
                           "max_tokens": budget}
-                if reasoning_effort and provider == "cerebras":
+                # A named Gemini model is one that thinks; it takes the effort as Cerebras does.
+                if reasoning_effort and (provider == "cerebras" or (provider == "gemini" and model)):
                     kwargs["reasoning_effort"] = reasoning_effort
                 if not thinking and provider == "deepseek":
                     kwargs["thinking"] = False
+                if model:
+                    kwargs["model_override"] = model
                 resp = _llm_call(True, provider_override=provider, **kwargs)
                 choice = resp.choices[0]
                 out = (choice.message.content or "").strip()
