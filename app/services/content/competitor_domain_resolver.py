@@ -61,12 +61,12 @@ def _stems(text: str) -> set[str]:
 def probe_own_site(name: str, about: str = "") -> str | None:
     """The competitor's own host, found by visiting <name>.<tld> - for when search is refused.
 
-    With search down, "how are we different from Marblism and Sintra?" came back as "I cannot
+    With search down, "how are we different from <Rival> and <Rival>?" came back as "I cannot
     verify these companies exist", though both sites are one request away. A host counts when
     the visit lands on a domain carrying the name and the page is a live one, not parked or
     for sale. When several do, the one that describes itself in words closest to `about`
-    (what WE do) wins - measured, lindy.com is an electronics maker and lindy.ai the AI
-    employee product - and the earlier extension breaks a tie.
+    (what WE do) wins - one name's .com can be an electronics maker while its .ai is the
+    rival we mean - and the earlier extension breaks a tie.
     """
     slug = "".join(_tokens(name))
     if len(slug) < 3:

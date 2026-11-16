@@ -151,7 +151,7 @@ class ChaseService:
                 continue
 
             # Resolved per thread, from the address THEY wrote to - not from whichever
-            # mailbox happens to be primary. Kailash wrote to the work address; a reply
+            # mailbox happens to be primary. A contact wrote to the work address; a reply
             # from the personal one is a stranger answering.
             sender = self._sender(company_id, row.get("wrote_to"))
             if not sender.get("address"):
@@ -259,7 +259,7 @@ class ChaseService:
     def _sender(company_id: str, wrote_to: str | None) -> dict:
         """The mailbox that answers - the one THEY wrote to, or nothing.
 
-        Not the primary. Measured on the real threads this was built against: Kailash
+        Not the primary. Measured on the real threads this was built against: the contact
         wrote to the work address and the primary is the personal Gmail, so a draft built
         from the primary would have apologised to him from a mailbox he has never seen.
         `find_by_address` is the same lookup inbound routing already does, and using it

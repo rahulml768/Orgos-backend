@@ -11,6 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # and send each paragraph to DeepSeek. Set before app.core.config reads .env, which does
 # not override what is already in the environment.
 os.environ["AI_DETECTOR_PROVIDER"] = ""
+# Playbook documents and their claim check go to DeepSeek first; tests stub the small model, so they keep to it.
+os.environ["PLAYBOOK_MODEL"] = ""
 
 
 @pytest.fixture

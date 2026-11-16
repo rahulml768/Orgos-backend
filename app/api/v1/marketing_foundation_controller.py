@@ -68,7 +68,7 @@ def retry_setup(body: PrepareDocuments, auth: dict = Depends(get_current_user_wi
 
 class EditDocument(BaseModel):
     company_id: UUID
-    content: str = Field(max_length=6000)
+    content: str = Field(max_length=30000)  # migration 148; marketing_setup.STORED_CHARS
     version: int = Field(ge=1)
 
 

@@ -13,6 +13,9 @@ def offline_progress(monkeypatch):
     monkeypatch.setattr(setup, '_own_home_page', lambda name, host: [])
     monkeypatch.setattr('app.services.content.competitor_domain_resolver.probe_own_site',
                         lambda name, about='': None)
+    # Public knowledge is a model call of its own; these companies are not ones it knows.
+    monkeypatch.setattr('app.services.departments.public_knowledge.company_profile', lambda *a, **k: {})
+    monkeypatch.setattr('app.services.departments.public_knowledge.rival_profiles', lambda *a, **k: [])
     # The full strategy is a model call of its own; the documents these tests check stand without it.
     monkeypatch.setattr('app.services.departments.strategy_document.write', lambda *a, **kw: '')
 
@@ -131,8 +134,35 @@ def test_a_sentence_the_evidence_never_stated_is_removed_by_exact_text(monkeypat
     monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'remove': {'brand_voice': [
         'Founded by a founder tired of juggling many SaaS tools.', 'Not in the document at all, so ignored.']}})
     out = setup.remove_unsupported(docs, {})
-    assert 'juggling' not in out['brand_voice'] and 'Tone is calm.' in out['brand_voice']
-    assert 'Needs your input' in out['brand_voice']
+    # The sentence goes whole; an ask in the middle of a paragraph reads as a broken sentence.
+    assert out['brand_voice'] == 'Tone is calm. Short words.'
+
+
+def test_an_unsupported_part_of_a_bullet_takes_its_sentence_not_the_bullet(monkeypatch):
+    doc = {'competitor_analysis': (
+        '## Rival (rival.example)\n'
+        '- **Where we differ**: They lead with comfort. They sell a waterproof line nobody has seen.\n'
+        '- They guarantee next-day delivery everywhere.\n'
+        '## How we stand apart\n'
+        '- We ship every order the same day for free.\n'
+        '## Roadmap\n### Week 1\n- Plan the posts - Quinn\n')}
+    monkeypatch.setattr(setup, 'ask_json', lambda *a, **k: {'claims': [
+        {'text': 'a waterproof line nobody has seen', 'verdict': 'not_in_source', 'kind': 'hard', 'rewrite': ''},
+        {'text': 'They guarantee next-day delivery everywhere.', 'verdict': 'not_in_source', 'kind': 'hard', 'rewrite': ''},
+        {'text': 'We ship every order the same day for free.', 'verdict': 'not_in_source', 'kind': 'hard', 'rewrite': ''}]})
+    out = setup.remove_unsupported(doc, {})['competitor_analysis']
+    assert '- **Where we differ**: They lead with comfort.\n' in out
+    assert 'next-day' not in out and 'same day' not in out
+    assert out.count('Needs your input') == 1
+    assert '## How we stand apart\n_Needs your input: not recorded yet._\n## Roadmap\n### Week 1' in out
+
+
+def test_a_name_no_source_carries_is_pointed_out_to_the_checker(monkeypatch):
+    seen = []
+    monkeypatch.setattr(setup, 'ask_json', lambda p, t=6000: seen.append(p) or {'claims': []})
+    setup.remove_unsupported({'product_information': 'Shoes with ACME-TEX and Zoom-Foam soles.'},
+                             {'site_facts': 'Shoes with Zoom-Foam soles.'})
+    assert 'These names appear in no source: ACME-TEX.' in seen[0]
 
 
 def test_a_broken_checker_leaves_the_documents_untouched(monkeypatch):
@@ -144,15 +174,88 @@ def test_a_broken_checker_leaves_the_documents_untouched(monkeypatch):
 
 def test_an_overlong_first_answer_gets_a_second_try_that_says_why(monkeypatch):
     seen = []
-    good = {k: 'Readable content for this document.' for k in setup.DOCUMENTS}
-    bad = {**good, 'brand_voice': 'x' * 7000}
     def fake(prompt, tokens=6000):
-        seen.append(prompt)
-        return {'documents': bad if len(seen) == 1 else good}
+        if 'DOCUMENT TO WRITE: brand_voice' in prompt:
+            seen.append(prompt)
+            return {'markdown': 'x' * (setup.DOC_CHARS + 1) if len(seen) == 1 else '# Brand Voice\nReadable.'}
+        return {'markdown': 'Readable content for this document.'}
     monkeypatch.setattr(setup, 'ask_json', fake)
     monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
     docs = setup.write_documents({'company': {'website': 'https://our.example'}}, [], None)
-    assert len(docs) == 5 and 'REJECTED' in seen[1] and 'over 6000' in seen[1]
+    assert len(docs) == 5 and 'REJECTED' in seen[1] and f'over {setup.DOC_CHARS}' in seen[1]
+    assert next(d for d in docs if d['document_key'] == 'brand_voice')['content'] == '# Brand Voice\nReadable.'
+
+
+def test_each_document_is_written_on_its_own_with_its_own_brief(monkeypatch):
+    asked = []
+    monkeypatch.setattr(setup, 'ask_json', lambda p, t=6000: asked.append(p) or {'markdown': '# Doc\nText.'})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    setup.write_documents({'company': {'website': 'https://our.example'}}, [], None)
+    keys = sorted(p.split('DOCUMENT TO WRITE: ')[1].split('.')[0] for p in asked)
+    assert keys == sorted(setup.DOCUMENTS)
+    brand = next(p for p in asked if 'DOCUMENT TO WRITE: brand_voice' in p)
+    assert '## Sample posts' in brand and 'Positioning map' not in brand
+
+
+def test_a_long_document_is_checked_section_by_section_and_put_back_whole(monkeypatch):
+    doc = '# Title\nIntro.\n' + ''.join(f'## Part {i}\n' + 'word ' * 900 + '\n' for i in range(4))
+    assert ''.join(setup._sections(doc)) == doc and len(setup._sections(doc)) > 1
+    checked = []
+    monkeypatch.setattr(setup, '_check_one', lambda c, e, n='': checked.append(c) or c)
+    assert setup.remove_unsupported({'brand_voice': doc}, {}) == {'brand_voice': doc}
+    assert len(checked) == len(setup._sections(doc)) and all(len(c['brand_voice']) <= setup._CHECK_CHARS for c in checked)
+
+
+def test_each_part_is_checked_against_only_the_rivals_it_names(monkeypatch):
+    rivals = [{'name': 'Kickline', 'url': 'https://kickline.example', 'page_excerpt': 'K page'},
+              {'name': 'Fleetfoot', 'url': 'https://fleetfoot.example', 'page_excerpt': 'F page'},
+              {'earlier_discovery': [{'name': 'Oldco', 'url': 'https://oldco.example'}]}]
+    ev = {'recorded': {'site_facts': 'Our facts.'}, 'discovered': rivals}
+    only_k = setup._evidence_for('## Kickline (kickline.example)\n- They sell boots.', ev)
+    assert [r['name'] for r in only_k['discovered']] == ['Kickline'] and only_k['recorded'] == ev['recorded']
+    assert setup._evidence_for('## Tone\n- Calm and clear.', ev)['discovered'] == []
+    assert setup._evidence_for('Oldco and fleetfoot', ev)['discovered'] == [rivals[1], {'earlier_discovery': [rivals[2]['earlier_discovery'][0]]}]
+
+
+def test_the_shared_evidence_comes_before_the_documents_own_brief(monkeypatch):
+    asked = []
+    monkeypatch.setattr(setup, 'ask_json', lambda p, t=6000: asked.append(p) or {'markdown': '# Doc\nText.'})
+    monkeypatch.setattr(setup, 'remove_unsupported', lambda c, e: c)
+    setup.write_documents({'site_facts': 'Facts.'}, [], None)
+    heads = {p.split('DOCUMENT TO WRITE:')[0] for p in asked}
+    assert len(asked) == 5 and len(heads) == 1 and 'EVIDENCE:' in heads.pop()
+
+
+def test_the_worker_writes_the_strategy_once_with_the_full_writer(monkeypatch):
+    from app.repositories.company_repository import CompanyRepository
+    from app.repositories.department_repository import DepartmentRepository
+    from app.services.company.onboarding_service import OnboardingService
+    from app.services.company import growth_plan_service as growth
+    from app.services.departments import founder_plan, strategy_document
+    updates, asked = [], []
+    job = {'company_id': 'a', 'status': 'queued', 'attempts': 0, 'version': 1}
+    repo = SimpleNamespace(job=lambda _: job, claim_job=lambda _: dict(job, version=2),
+        list=lambda _: [{'document_key': k, 'status': 'draft', 'version': 1} for k in setup.DOCUMENTS],
+        prepare=lambda *args: None, progress_job=lambda *args: None,
+        replace_draft=lambda *args: updates.append(args[1]), finish_job=lambda *args: None)
+    monkeypatch.setattr(setup, 'MarketingFoundationRepository', lambda: repo)
+    monkeypatch.setattr(CompanyRepository, 'get_by_id', lambda *a: {'knowledge': 'Recorded facts'})
+    monkeypatch.setattr(DepartmentRepository, 'get_by_company', lambda *a: [{'name': 'Marketing', 'status': 'active'}])
+    monkeypatch.setattr(setup, 'discover', lambda _: [])
+    monkeypatch.setattr(OnboardingService, '_ensure_brand_strategy', lambda *a, **kw: {})
+    monkeypatch.setattr(OnboardingService, '_ensure_brand_voice', lambda *a, **kw: {})
+    monkeypatch.setattr(growth, 'gather', lambda _: {})
+    monkeypatch.setattr(founder_plan, 'thread', lambda _: {'plan': {'weeks': [{'week': 1}]}})
+
+    def write(evidence, candidates, plan, team=None, note='', keys=None):
+        asked.append(list(keys or []))
+        return [{'document_key': k, 'content': f'{k} text', 'sources': []} for k in keys]
+    monkeypatch.setattr(setup, 'write_documents', write)
+    monkeypatch.setattr(strategy_document, 'write', lambda *a, **kw: '# Full strategy')
+    setup.MarketingSetup().run_one('a')
+    assert asked == [[k for k in setup.DOCUMENTS if k != 'marketing_strategy']]
+    assert next(d for d in updates if d['document_key'] == 'marketing_strategy')['content'] == '# Full strategy'
+    assert len(updates) == 5
 
 
 def test_a_refused_search_is_told_to_the_reader_in_the_competitor_document(monkeypatch):

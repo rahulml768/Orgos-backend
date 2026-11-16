@@ -4369,7 +4369,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             ours = self._our_market()
             # The QUERY gets the market, never our own identity. The hint used to be the
             # first words of _our_market(), which open "We are <us>." - so the search for
-            # "Lindy official website We are Agentra ..." returned Agentra's own pages, and
+            # "<Rival> official website We are <us> ..." returned our own pages, and
             # five of seven well-known rivals came back "no official website found". Our
             # name and description stay in the JUDGING step below, where they disambiguate.
             try:

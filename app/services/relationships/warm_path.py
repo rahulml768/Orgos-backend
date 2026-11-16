@@ -55,8 +55,8 @@ FREEMAIL = frozenset({
 #: the commercial ones every company runs.
 #:
 #: A WARM PATH IS SOMEBODY YOU CAN ADDRESS BY NAME, and that is the whole test. The live
-#: run offered "Kailash Bisht (info@canvasclient.com)" - a real person's name, because
-#: Kailash happened to answer from the shared inbox that day. The founder cannot use it:
+#: run offered a real person's name beside a company's shared info@ inbox, because that
+#: person happened to answer from the shared inbox that day. The founder cannot use it:
 #: writing to info@ reaches whoever is on the rota, and opening with "we spoke" to a shared
 #: mailbox is worse than writing cold, because it claims a relationship in front of someone
 #: who has no idea what you mean.

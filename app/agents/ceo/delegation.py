@@ -43,9 +43,9 @@ log = get_logger(__name__)
 
 
 #: Two rules every joint plan is drafted and checked under. Measured on a Product Hunt launch
-#: plan: "HubSpot (max 5,000 emails/day)" and a Calendly link on an account with nothing
-#: connected, and "an early-access free trial for anyone who up-votes us" - which Product Hunt
-#: forbids, and which gets a launch removed.
+#: plan: an email tool with a sending limit and a booking link, on an account with nothing
+#: connected, and "an early-access free trial for anyone who up-votes us" - which launch sites
+#: forbid, and which gets a launch removed.
 _JOINT_PLAN_RULES = (
     "TOOLS: name a tool or platform the work runs on (a CRM, an email sender, a scheduler, a "
     "booking link) only when it is in CONNECTED TOOLS or the founder named it; otherwise say "
@@ -174,7 +174,7 @@ def _weekdays_fixed(text: str, today=None) -> str:
 def _catalog_tools_marked(text: str, connected: list[str], request: str) -> str:
     """Any tool from our own connector catalog that the plan names, and that is neither
     connected nor named by the founder, marked as not connected. The review's own list of
-    such tools came back empty on a plan that said "the existing email tool (e.g., HubSpot)"."""
+    such tools came back empty on a plan that named "the existing email tool" by brand."""
     try:
         from app.data.integration_catalog import CONNECTOR_CATALOG
         from app.agents.marketing.social_media_manager import _SOCIAL_PLATFORMS

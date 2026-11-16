@@ -56,8 +56,11 @@ to eight channels, best first. Owner is the exact name and role, from the team l
 whose role does that work - social posts are the social media manager's, email programmes the email
 marketing manager's, cold outreach the outreach specialist's, ads the ads manager's - or "Nobody yet".
 The director plans and reviews and owns no channel. Needs names an account from "connectable" that must
-be connected first, or "-" - never a new third-party tool to buy. Under the table, one line on what not
-to do yet, and why.
+be connected first, or "-" - never a new third-party tool to buy. Rank by where THIS customer actually
+spends time, including channels nobody on the team runs yet (owner "Nobody yet"): people buying for
+themselves are reached on visual social, video, creators' channels, the brand's own app, stores and
+email long before a professional network; never rank a channel higher because a team member happens
+to run it. Under the table, one line on what not to do yet, and why.
 
 ## 5. 30-day roadmap
 "### Week 1: <theme>" to "### Week 4: <theme>", each with three to six bullets written as
@@ -83,12 +86,22 @@ Rules:
   a response time or a guarantee. A proof point the evidence does not support is left out.
 - Read who the customer is from how the site describes the problem it solves and the person it speaks
   to, not only from a "target audience" line.
+- "public_knowledge" is what is widely published about a well-known company; use it for its range,
+  channels, programmes and long-standing position, marked "(public knowledge)" where a line rests on it.
+  For such a company the customer, positioning and messaging rest on that whole business; the products
+  its home page features this week are current promotions, named only as what the site features now.
+- Name a product, technology or programme only when a source names it; a name found only in our
+  earlier drafts or the four-week plan is not used. Never propose a new discount, giveaway, price
+  change or guarantee - ask it under "Decisions we need from you" instead.
+- Ages, training or buying frequency and income are written only when the evidence states them.
+- When a four-week plan's tasks do not fit a company of this size (re-designing a global brand's home
+  page), keep its weeks and owners but say which tasks you would change, rather than repeating them.
 - Owners come only from the team list. Never ask the founder for a password or credentials -
   accounts are connected on the Integrations page. Name a tool the company uses (a CMS, a CRM, a
   form builder) only when the evidence says they use it.
+- An account is "already connected" only when it is in "connected"; every other channel's account is
+  one to connect first, named under Needs.
 - Plain, specific and in full sentences. No hype and no advice that would fit any company.
-
-Return JSON {{"markdown": "<the whole document>"}}.
 
 EVIDENCE:
 {evidence}"""
@@ -118,7 +131,7 @@ def evidence(company_id: str) -> dict:
 
 
 def write(company_id: str, goal: str, *, foundation: dict | None = None,
-          limit: int | None = None) -> str:
+          limit: int | None = None, extra: dict | None = None) -> str:
     """The strategy as Markdown, with any sentence the evidence does not support taken out; empty on failure.
 
     `foundation` hands in documents written moments ago and not saved yet (the onboarding run
@@ -126,30 +139,32 @@ def write(company_id: str, goal: str, *, foundation: dict | None = None,
     stored in at most 6000 characters. Longer than that after a second try, it is not used.
     """
     from app.services.departments.marketing_setup import (
-        ask_json, names_as_sourced, remove_unsupported, source_rules, split_sources)
+        names_as_sourced, remove_unsupported, source_rules, split_sources, write_markdown)
 
     ev = evidence(company_id)
     if foundation:
         ev["foundation"] = {k: str(v)[:3000] for k, v in foundation.items() if k in _FOUNDATION_READ}
+    # Sources gathered in the same run that the store does not hold (public knowledge of the company).
+    ev.update({k: v for k, v in (extra or {}).items() if v})
     name = str((ev.get("company") or {}).get("name") or "the company").strip()
     primary, drafts = split_sources(ev)
     evidence_text = json.dumps({"sources": primary, "our_earlier_drafts": drafts}, default=str,
                                ensure_ascii=False)[:26000]
     sources_text = json.dumps(primary, default=str, ensure_ascii=False)
     prompt = _PROMPT.format(goal=goal.strip()[:600], name=name, evidence=evidence_text)
-    prompt = prompt.replace("\nReturn JSON {\"markdown\"", "\n- " + source_rules() + "\n\nReturn JSON {\"markdown\"", 1)
+    prompt = prompt.replace("\n\nEVIDENCE:\n", "\n- " + source_rules() + "\n\nEVIDENCE:\n", 1)
     # The model overshoots a length it is given by a fifth or more - asked for 5800 it wrote 6972,
     # then 6443, and the founder got the short strategy - so it is asked for three quarters.
     target = int(limit * 0.75) if limit else 0
     if limit:
-        prompt += (f"\nKEEP THE WHOLE DOCUMENT UNDER {target} CHARACTERS: short bullets, tables kept to "
-                   "the columns asked for, at most six channel rows and four bullets a week, no "
-                   "repetition between sections.")
+        prompt += (f"\nKEEP THE WHOLE DOCUMENT UNDER {target} CHARACTERS: tables kept to the columns "
+                   "asked for, at most eight channel rows and six bullets a week, no repetition "
+                   "between sections.")
     markdown, problem = "", ""
     for _ in range(3 if limit else 2):
         # A second try says what was missing: a model cannot see which heading it dropped.
-        answer = ask_json(prompt + (f"\nYOUR PREVIOUS ANSWER WAS REJECTED: {problem}" if problem else ""), 8000)
-        markdown = str((answer or {}).get("markdown") or "").strip()
+        markdown = write_markdown(prompt + (f"\nYOUR PREVIOUS ANSWER WAS REJECTED: {problem}" if problem else ""),
+                                  "", 16000)
         missing = [h for h in ("## 1.", "## 2.", "## 3.", "## 4.", "## 5.", "## 6.", "## 7.")
                    if h not in markdown]
         too_long = bool(limit) and len(markdown) > limit
@@ -162,7 +177,7 @@ def write(company_id: str, goal: str, *, foundation: dict | None = None,
     # Checked against sources only: a guarantee an earlier draft invented is still invented.
     checked = remove_unsupported({"marketing_strategy": markdown}, {
         k: primary.get(k) for k in ("company", "site_facts", "stated", "competitor_research",
-                                    "discovered_competitors", "team", "connected")},
+                                    "discovered_competitors", "team", "connected", "public_knowledge")},
         note=_PROPOSALS)
     final = names_as_sourced(str(checked.get("marketing_strategy") or markdown), sources_text)
     return "" if limit and len(final) > limit else final

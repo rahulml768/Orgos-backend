@@ -245,8 +245,8 @@ class BrandStrategist(ContentBaseAgent):
         site = self._brand_site_url()
         own = self._crawl_for_brand(site) if site else {}
         if own:
-            # The name is not evidence of a business model: "Canvas Client" counted "client" as a
-            # sign of a services firm, and its category and positioning were rewritten as an agency's.
+            # The name is not evidence of a business model: a product named with the word "client"
+            # counted as a services firm, and its category and positioning were rewritten as an agency's.
             own = {**own, "company_name": self._company_name()}
         comp_intel = []
         for c in competitors:
@@ -365,7 +365,7 @@ class BrandStrategist(ContentBaseAgent):
             return self._empty_llm("set_brand_strategy")
         if str(data.get("company_category") or "").strip().lower() in _BARE_CATEGORIES:
             # "product" is the business model the prompt asks it to settle first, not a category;
-            # Canvas Client's strategy went out with the category "product".
+            # one strategy went out with the category "product".
             fix = self._llm_json_ctx(
                 "Name the category this company should own, in two to six words a buyer would use "
                 "(for example 'agency work-management platform' or 'AI marketing team') - never "

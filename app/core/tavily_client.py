@@ -112,7 +112,7 @@ def _cache_put(key: tuple, results: list[dict]) -> None:
 #: When the search provider last refused us for a reason that is about the ACCOUNT - out
 #: of credit, over the plan limit, rate-limited - and not about the query. Every caller
 #: gets [] back either way, and without this an empty result reads as "nothing exists":
-#: onboarding logged "could not find an official website for 'Lindy'" for all seven named
+#: onboarding logged "could not find an official website" for all seven named
 #: competitors while the real reason was a used-up plan.
 _ACCOUNT_BLOCKED = {401, 402, 403, 429, 432, 433}
 _last_block: dict = {"at": 0.0, "status": 0}

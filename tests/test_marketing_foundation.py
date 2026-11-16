@@ -120,7 +120,7 @@ def test_full_document_context_and_empty_store():
 def test_edit_limits():
     from pydantic import ValidationError
     company_id = '11111111-1111-1111-1111-111111111111'
-    with pytest.raises(ValidationError): EditDocument(company_id=company_id, content='x' * 6001, version=1)
+    with pytest.raises(ValidationError): EditDocument(company_id=company_id, content='x' * 30001, version=1)
     with pytest.raises(ValidationError): EditDocument(company_id=company_id, content='ok', version=0)
     assert EditDocument(company_id=company_id, content='', version=1).content == ''
 

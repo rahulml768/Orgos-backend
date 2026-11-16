@@ -860,8 +860,8 @@ class ResearchEngine:
                                     and references_own_company(
                                         f"{finding.get('headline') or ''}\n{finding.get('detail') or ''}", external)]
                 # Findings that compare against us are dropped above, which on "how are we
-                # different from Marblism and Sintra" was every one of them: the founder was
-                # shown one line, ours, over a table whose Marblism and Sintra rows were filled
+                # different from these two rivals" was every one of them: the founder was
+                # shown one line, ours, over a table whose rival rows were filled
                 # from their own sites. Each other option says what its row says.
                 for row in data["rows"]:
                     option = str(row.get("option") or "")

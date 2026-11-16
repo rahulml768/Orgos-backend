@@ -12,7 +12,7 @@ def on_competitor_list(name, domain, competitors) -> str | None:
     """The tracked competitor this account IS, by name or by its domain's name - else None.
 
     The company's own watch-list is a record, not a judgement: an account on it is not
-    re-argued by a model reading a homepage. 'Sintra AI', 'sintra' and sintra.ai are one.
+    re-argued by a model reading a homepage. 'Acme AI', 'acme' and acme.ai are one.
     """
     own = {_plain(name), _plain(str(domain or "").split(".")[0])} - {""}
     for comp in competitors or []:

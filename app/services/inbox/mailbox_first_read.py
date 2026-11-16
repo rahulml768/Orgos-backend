@@ -111,8 +111,8 @@ def _summary(company_id: str, *, read: int, ingested: int) -> str:
                 .eq("company_id", company_id).eq("type", "person")
                 .limit(300).execute().data or [])
         # Deduped BY NAME, for display only. Two cards under one name are two people and
-        # the graph is right to keep them apart - but a sentence that reads "Kailash,
-        # Noah, Kailash" looks like a bug in the first thing Alex ever says. The
+        # the graph is right to keep them apart - but a sentence that names the same
+        # first name twice looks like a bug in the first thing Alex ever says. The
         # distinction matters when the founder asks about them, and Alex raises it then.
         seen: set[str] = set()
         for r in rows:

@@ -28,3 +28,12 @@ def test_an_unreachable_site_says_nothing(monkeypatch):
     page = SimpleNamespace(status_code=500, url="https://acme.io/", text="")
     monkeypatch.setattr(http_client, "get_client", lambda: SimpleNamespace(get=lambda *a, **k: page))
     assert tech_signals("https://acme.io") == []
+
+
+def test_asset_hosts_and_campaign_microsites_are_not_listed(monkeypatch):
+    html = ('<link href="https://prod-assets.stridewear.in/fonts.css"><a href="https://static.stridewear.in/x">x</a>'
+            '<a href="https://citynightrun.stridewear.in/">Run</a><a href="https://help.stridewear.in/">Help</a>')
+    page = SimpleNamespace(status_code=200, url="https://www.stridewear.in/", text=html)
+    monkeypatch.setattr(http_client, "get_client", lambda: SimpleNamespace(get=lambda *a, **k: page))
+    lines = tech_signals("https://www.stridewear.in")
+    assert lines == ["Help centre at help.stridewear.in"]

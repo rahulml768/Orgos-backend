@@ -205,12 +205,18 @@ class _GeminiCompletionsSync:
         max_tokens=500,
         tools=None,
         tool_choice=None,
+        timeout=60,
+        reasoning_effort=None,
         **_,
     ) -> _Completion:
         _refuse_if_quiet()
         payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
+        if reasoning_effort:
+            # Gemini thinks by default and bills it, without counting it in completion_tokens.
+            payload["reasoning_effort"] = reasoning_effort
         url, headers = _request_target()
-        with httpx.Client(timeout=60) as c:
+        # A whole document from a reasoning model takes minutes, not the seconds a reply does.
+        with httpx.Client(timeout=timeout) as c:
             res = c.post(url, headers=headers, json=payload)
         if res.status_code >= 400:
             _raise_http(res.status_code, res.text)

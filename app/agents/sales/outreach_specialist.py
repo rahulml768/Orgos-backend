@@ -609,9 +609,9 @@ class OutreachSpecialist(ContentBaseAgent):
                 "you do not actually have rather than promising or pointing to one.")
 
         # What it says about OUR product has to be something we have said about it.
-        # Measured: asked by a lead whether it works with HubSpot, a follow-up answered
-        # "Agentra's AI OS can sync with HubSpot's CRM and marketing tools" - in nothing
-        # the writer had read.
+        # Measured: asked by a lead whether it works with their CRM, a follow-up answered
+        # that our product syncs with that CRM's marketing tools - in nothing the writer
+        # had read.
         #
         # FLAGGED, NOT REFUSED. As a hard gate the judge cost more than it caught: on a
         # live run it refused "I'll confirm the options and get back to you" nine times,
@@ -782,10 +782,10 @@ class OutreachSpecialist(ContentBaseAgent):
             sentence = " ".join(str(c.get("sentence") or "").split())
             # No fact written out means the judge could not say what it claims - which
             # was every offer and every "I'll confirm" it flagged before this was asked.
-            # And only a sentence that states it: "you asked whether it works with HubSpot -
+            # And only a sentence that states it: "you asked whether it works with <your CRM> -
             # I'll confirm" names the topic and was blocked as if it had answered it. Asked
             # that as a yes/no ("stated as true?", "would the reader believe it?") the judge
-            # listed "Agentra can sync with HubSpot" as a claim and answered no - 3/3 on a
+            # listed "we sync with <your CRM>" as a claim and answered no - 3/3 on a
             # live draft. Named choices, it does not contradict itself.
             if (len(sentence.split()) >= 3 and len(str(c.get("asserts") or "").split()) >= 2
                     and str(c.get("treats_it_as") or "").strip().lower() == "states"

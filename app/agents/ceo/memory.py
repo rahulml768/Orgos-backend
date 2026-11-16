@@ -690,7 +690,7 @@ class MemoryMixin:
                 # that happens to appear in ordinary Hindi and English words.
                 if len(key) > 3:
                     out.append((key, r))
-        # Longest first, so "Kailash Bisht" is preferred over a bare "Kailash".
+        # Longest first, so a full name is preferred over the bare first name.
         out.sort(key=lambda kv: -len(kv[0]))
         self._people_cache[self.company_id] = (_t.time() + self._PEOPLE_TTL_S, out)
         return out

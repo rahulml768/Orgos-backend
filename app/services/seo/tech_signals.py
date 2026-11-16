@@ -1,8 +1,7 @@
 """What a company's own site shows about how it is built and what it plugs into.
 
-The product information document had nothing to say here. Another product reading the same
-homepage listed "web app at app.agentra.live, a separate API, Google sign-in, built with
-Next.js" - all of it plainly in the HTML. Each signal is read from the page, never guessed;
+The product information document had nothing to say here, while the HTML plainly showed a web
+app on its own subdomain, a separate API, Google sign-in and the framework it was built with. Each signal is read from the page, never guessed;
 a site that shows nothing gets an empty list.
 """
 
@@ -41,6 +40,10 @@ _SCRIPTS = (
 _SIGN_IN = re.compile(r"(?i)(?:sign\s*in|log\s*in|continue|sign\s*up)\s+with\s+(google|github|microsoft|apple|linkedin)"
                       r"|accounts\.google\.com")
 _HREF = re.compile(r"""href=["']([^"'#]+)["']""", re.I)
+_STATIC = re.compile(r"(?i)\.(?:css|js|mjs|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|mp4|webm|json|xml)$")
+_ASSET_HOST = re.compile(r"(?i)asset|cdn|static|^img|image|media|^fonts?$")
+_KINDS = {"app": "Web app", "api": "Separate API", "docs": "Documentation", "blog": "Blog",
+          "help": "Help centre", "status": "Status page"}
 
 
 def tech_signals(website: str) -> list[str]:
@@ -65,15 +68,18 @@ def tech_signals(website: str) -> list[str]:
     root = (urlsplit(str(r.url)).hostname or "").lower().removeprefix("www.")
     subs: list[str] = []
     for href in _HREF.findall(html):
-        host = (urlsplit(urljoin(str(r.url), href)).hostname or "").lower()
+        link = urlsplit(urljoin(str(r.url), href))
+        host = (link.hostname or "").lower()
+        # A host reached for stylesheets, images or fonts is where files are kept, not a part of
+        # the product, and listing it as one told the reader nothing.
+        if _STATIC.search(link.path) or _ASSET_HOST.search(host.split(".")[0]):
+            continue
         if host and host != root and host.endswith("." + root) and not host.startswith("www."):
             if host not in subs:
                 subs.append(host)
-    for host in subs[:5]:
-        part = host.split(".")[0]
-        what = {"app": "Web app", "api": "Separate API", "docs": "Documentation", "blog": "Blog",
-                "help": "Help centre", "status": "Status page"}.get(part)
-        out.append(f"{what} at {host}" if what else f"Also links to {host}")
+    # Only a subdomain whose name says what it is: a campaign microsite linked from the home page
+    # says nothing about how the product is built.
+    out.extend([f"{_KINDS[h.split('.')[0]]} at {h}" for h in subs if h.split(".")[0] in _KINDS][:5])
     providers = sorted({(m.group(1) or "google").title() for m in _SIGN_IN.finditer(html)})
     if providers:
         out.append(" and ".join(providers) + " sign-in")

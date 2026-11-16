@@ -1,5 +1,7 @@
 """The playbook keeps names as its sources spell them, never treats the company's own sites as rivals,
 and judges consumer rivals as rivals. No network, no model."""
+import pytest
+
 from app.services.departments import marketing_setup as ms
 
 
@@ -60,7 +62,7 @@ def test_earlier_drafts_give_direction_but_never_count_as_proof(monkeypatch):
     assert set(primary) == {"site_facts"} and set(drafts) == {"strategy", "foundation"}
     seen = {}
     monkeypatch.setattr(ms, "ask_json", lambda p, t=6000: (
-        {"documents": {k: "# Doc\nSome text." for k in ms.DOCUMENTS}} if "Prepare five" in p
+        {"documents": {k: "# Doc\nSome text." for k in ms.DOCUMENTS}} if "Prepare one" in p
         else (seen.setdefault("judge", p) and {"remove": {}})))
     ms.write_documents({"site_facts": "Delivery is available on Sunday.",
                         "strategy": {"positioning": "guaranteed Sunday delivery"}}, [], {"weeks": []})
@@ -220,9 +222,134 @@ def test_the_market_named_by_the_query_planner_goes_into_every_search_of_that_di
 def test_the_companys_own_facts_reach_the_checker_however_much_rival_text_there_is(monkeypatch):
     seen = []
     monkeypatch.setattr(ms, "ask_json", lambda p, t=6000: (
-        {"documents": {k: "# Doc\nSome text." for k in ms.DOCUMENTS}} if "Prepare five" in p
+        {"documents": {k: "# Doc\nSome text." for k in ms.DOCUMENTS}} if "Prepare one" in p
         else (seen.append(p) or {"claims": []})))
     rivals = [{"name": f"R{i}", "url": f"https://r{i}.example", "quote": "q",
                "page_excerpt": "x" * 1500, "more_pages": [{"url": "u", "content": "y" * 1000}] * 2} for i in range(6)]
     ms.write_documents({"site_facts": "Guarantees: NOT STATED"}, rivals, {"weeks": []})
     assert seen and all("Guarantees: NOT STATED" in p.split("DOCUMENT:")[0] for p in seen)
+
+
+def test_a_rewrite_of_a_labelled_line_keeps_the_whole_label(monkeypatch):
+    doc = {"competitor_analysis": "- **Where they overlap with us**: Both sell shoes to every runner alive.\n- end"}
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
+        {"text": "**Where they overlap with us**: Both sell shoes to every runner alive.",
+         "verdict": "stronger_than_source", "kind": "soft", "rewrite": "Both sell running shoes."}]})
+    out = ms.remove_unsupported(doc, {})["competitor_analysis"]
+    assert out.startswith("- **Where they overlap with us**: Both sell running shoes.")
+
+
+def test_a_claim_copied_without_its_bold_still_finds_its_line(monkeypatch):
+    doc = {"product_information": "## Key Features\n1. **Free shipping** on all online orders.\n2. **Sunday delivery** guarantee for all.\n"}
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
+        {"text": "Sunday delivery guarantee for all.", "verdict": "stronger_than_source", "kind": "hard",
+         "rewrite": "Sunday delivery is available."}]})
+    out = ms.remove_unsupported(doc, {})["product_information"]
+    assert "guarantee" not in out and "2. Sunday delivery is available." in out
+
+
+def test_a_numbered_list_with_an_item_taken_out_counts_from_one():
+    text = "## Moves\n2. Second\n   detail of it\n3. Third\n\nAfter the list.\n5. A new list"
+    assert ms._renumber(text) == "## Moves\n1. Second\n   detail of it\n2. Third\n\nAfter the list.\n1. A new list"
+
+
+def test_the_writer_falls_back_to_the_small_model_when_deepseek_fails(monkeypatch):
+    monkeypatch.setenv("PLAYBOOK_MODEL", "deepseek")
+    import app.core.deepseek_client as ds
+    monkeypatch.setattr(ds, "get_deepseek", lambda: (_ for _ in ()).throw(RuntimeError("down")))
+    monkeypatch.setattr(ms, "ask_json", lambda p, t=6000: {"markdown": "# Doc\nFrom the small model."})
+    assert ms.write_markdown("Write it.", "brand_voice") == "# Doc\nFrom the small model."
+
+
+def test_an_ordinary_word_starting_a_sentence_is_not_corrected_to_a_name():
+    src = "Casey, Outreach Specialist. Blake, Content Writer. Shoes with ZoomFoam soles."
+    text = "Case studies come later. Write the draft. ZomFoam soles, as the site says."
+    assert ms.names_as_sourced(text, src) == "Case studies come later. Write the draft. ZoomFoam soles, as the site says."
+
+
+def test_a_leftover_that_only_points_back_is_cut_with_its_sentence(monkeypatch):
+    doc = {"brand_voice": "## Avoid\n- Do not name the old shoe from the draft. No writer uses it.\n- Keep it plain and short for every reader.\n"}
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": [
+        {"text": "Do not name the old shoe from the draft.", "verdict": "not_in_source", "kind": "hard", "rewrite": ""}]})
+    out = ms.remove_unsupported(doc, {})["brand_voice"]
+    assert "No writer uses it" not in out and "- Keep it plain and short for every reader." in out
+
+
+def test_rival_pages_go_after_the_plan_and_only_once(monkeypatch):
+    asked = []
+    monkeypatch.setattr(ms, "ask_json", lambda p, t=6000: asked.append(p) or {"markdown": "# Doc\nText."})
+    monkeypatch.setattr(ms, "remove_unsupported", lambda c, e: c)
+    rival = {"name": "R", "url": "https://r.example", "quote": "q", "page_excerpt": "x" * 30000}
+    ms.write_documents({"site_facts": "Facts.", "competitor_research": [rival]}, [rival],
+                       {"weeks": [{"week": 1, "theme": "Plan theme"}]}, ["Quinn - Social Media Manager"])
+    prompt = asked[0]
+    assert "Plan theme" in prompt and "Quinn" in prompt
+    assert prompt.count("https://r.example") == 1 and prompt.index("Plan theme") < prompt.index("https://r.example")
+
+
+def test_the_writer_can_be_a_gemini_model_named_in_the_setting(monkeypatch):
+    from types import SimpleNamespace
+    import app.core.gemini_client as gem
+    monkeypatch.setenv("PLAYBOOK_MODEL", "gemini:gemini-4-carbon")
+    seen = {}
+
+    def create(**kw):
+        seen.update(kw)
+        msg = SimpleNamespace(content="# Brand Voice\n" + "A line in this voice. " * 20)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=None)
+    monkeypatch.setattr(gem, "get_gemini", lambda: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: pytest.fail("the small model is only the fallback"))
+    assert ms.write_markdown("Write it.", "brand_voice").startswith("# Brand Voice")
+    assert seen["model"] == "gemini-4-carbon" and seen["timeout"] >= 300
+
+
+def test_a_busy_gemini_is_waited_for_and_a_spent_one_is_not(monkeypatch):
+    from types import SimpleNamespace
+    import app.core.gemini_client as gem
+    monkeypatch.setenv("PLAYBOOK_MODEL", "gemini:gemini-4-carbon")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    calls = []
+
+    def create(**kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            raise RuntimeError("Gemini error 503: overloaded")
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"claims": []}'))], usage=None)
+    monkeypatch.setattr(gem, "get_gemini", lambda: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    monkeypatch.setattr(gem, "_QUIET_UNTIL", 0.0)
+    assert ms.ask_json_judge("Check it.") == {"claims": []}
+    assert len(calls) == 2 and calls[1]["reasoning_effort"] == "low"
+    import time
+    monkeypatch.setattr(gem, "_QUIET_UNTIL", time.monotonic() + 900)
+    monkeypatch.setattr(ms, "ask_json", lambda *a, **k: {"claims": ["small model"]})
+    assert ms.ask_json_judge("Check it.") == {"claims": ["small model"]}
+
+
+def test_a_document_cut_off_by_the_budget_is_written_again_not_kept(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setenv("PLAYBOOK_MODEL", "deepseek")
+    import app.core.deepseek_client as ds
+    budgets = []
+
+    def create(**kw):
+        budgets.append(kw["max_tokens"])
+        cut = len(budgets) == 1
+        msg = SimpleNamespace(content="# Doc\n" + ("Half a sen" if cut else "A whole sentence. " * 30))
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="length" if cut else "stop")], usage=None)
+    monkeypatch.setattr(ds, "get_deepseek", lambda: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    out = ms.write_markdown("Write it.", "brand_voice", 8000)
+    assert budgets == [8000, 16000] and out.endswith("A whole sentence.")
+
+
+def test_a_file_a_rival_hosts_is_not_its_selling_page():
+    hits = [{"url": "http://blog.rival.example/wp-content/uploads/2019/01/team.pdf", "content": "Premium performance footwear for athletes of all types and races."},
+            {"url": "https://rival2.example/shoes", "content": "Premium performance footwear for athletes of all types and races."}]
+    cands = [{"name": "Rival", "url": hits[0]["url"], "quote": "Premium performance footwear for athletes of all types and races."},
+             {"name": "Rival2", "url": hits[1]["url"], "quote": "Premium performance footwear for athletes of all types and races."}]
+    assert [c["name"] for c in ms.grounded_candidates(cands, hits, "https://us.example")] == ["Rival2"]
+
+
+def test_a_capitals_heading_in_the_sources_does_not_rewrite_an_ordinary_word():
+    src = "FEATURES\nShoes with GORE-TEX uppers."
+    assert ms.names_as_sourced("Featured running shoe.", src) == "Featured running shoe."
+    assert ms.names_as_sourced("GORE-TX uppers.", src) == "GORE-TEX uppers."

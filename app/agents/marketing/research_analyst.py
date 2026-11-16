@@ -23,7 +23,7 @@ log = get_logger(__name__)
 # CRM providers the analyst can push leads to once connected via Pipedream.
 _CRM_PROVIDERS = ("hubspot", "salesforce", "zoho_crm")
 
-#: A capitalised name in a request ("...different from Marblism and Sintra?").
+#: A capitalised name in a request ("...how are we different from <Rival> and <Rival>?").
 _NAME = re.compile(r"\b[A-Z][A-Za-z0-9]{3,}\b")
 #: Words that start a request or a question and are never a company.
 _NOT_A_NAME = frozenset({
@@ -37,7 +37,7 @@ _NOT_A_NAME = frozenset({
 def sites_while_search_is_down(company_id: str, named: list[str], ours: str, about: str) -> dict:
     """Name -> own host for the companies a piece of research is about, found without search.
 
-    Search refused, research on Marblism and Sintra came back as "I cannot verify these
+    Search refused, research on two named rivals came back as "I cannot verify these
     companies exist" or a comparison with one row, ours. Their sites are one request away.
     Competitors already on file are used as they are; a named one is found by visiting it.
     """
@@ -645,8 +645,8 @@ class ResearchAnalyst(EmployeeAgent):
     def _tool_compare_matrix(self, args: dict):
         title = (args.get("title") or "").strip()
         options = [str(o).strip() for o in (args.get("options") or []) if str(o).strip()]
-        # The companies the request names are always compared. Asked "how are we different
-        # from Marblism and Sintra?", the model chose Copy.ai, Jasper and MarketMuse instead.
+        # The companies the request names are always compared. Asked how we differ from two
+        # named rivals, the model chose three unrelated writing tools instead.
         named = [n for n in dict.fromkeys(_NAME.findall(getattr(self, "_task", "") or ""))
                  if n.lower() not in _NOT_A_NAME
                  and not any(n.casefold() in o.casefold() for o in options)]
@@ -679,7 +679,7 @@ class ResearchAnalyst(EmployeeAgent):
             context["own_company"] = identity
             context["our_company"] = profile_text(identity)
         # Search refused: the companies being compared are read from their own sites. A
-        # comparison with Marblism and Sintra came back with one row - ours.
+        # comparison with two named rivals came back with one row - ours.
         from app.core.tavily_client import unavailable_reason
         if unavailable_reason(within_s=3600):
             sites = sites_while_search_is_down(
