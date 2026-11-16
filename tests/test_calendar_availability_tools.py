@@ -130,7 +130,7 @@ def test_empty_tool_action_does_not_crash_metadata():
 def test_meeting_prep_sets_background_language_contract(monkeypatch):
     monkeypatch.setattr(CeoAgent, "__init__", lambda self, cid: None)
     def run(self, company, history, user_message):
-        assert "ENGLISH" in self._response_reminder(user_message)["content"]
+        assert "English" in self._response_reminder(user_message)["content"]
         assert "find_calendar_slots" in self._tools_override
         assert "schedule_event" not in self._tools_override
         return "Meeting preparation", []

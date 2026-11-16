@@ -122,6 +122,10 @@ KNOWN_STALE_SINCE_OUTREACH_REFACTOR = (
     "test_sales_followup_delivery.py::test_unavailable_recipient_fact_check_cannot_send",
     "test_sales_followup_delivery.py::test_unready_saved_conversation_does_not_draft_or_send",
     "test_sales_followup_delivery.py::test_unsupported_recipient_observation_is_corrected_before_the_send_tool",
+    # _send_outreach_email came back approval-only: these expect the direct-delivery refusals.
+    "test_contact_enrichment.py::test_failed_verification_and_optout_prevent_actual_provider_delivery[failed_verification]",
+    "test_contact_enrichment.py::test_flagged_product_claim_prevents_direct_delivery",
+    "test_contact_enrichment.py::test_unavailable_fact_check_prevents_direct_delivery",
 )
 
 

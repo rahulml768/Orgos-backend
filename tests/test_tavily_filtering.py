@@ -1,6 +1,14 @@
 """Tavily client filtering - mocks the HTTP call, so no network / no cost."""
 import httpx
+import pytest
 import app.core.tavily_client as tav
+
+
+@pytest.fixture(autouse=True)
+def _keyed_and_uncached(monkeypatch):
+    # CI has no key and would return [] before the mocked call; a cached result would skip it.
+    monkeypatch.setattr(tav, "TAVILY_API_KEY", "test-key")
+    monkeypatch.setattr(tav, "_cache", {})
 
 
 def _fake_response(payload_capture=None):
@@ -27,8 +35,8 @@ def test_score_filtering_drops_low(monkeypatch):
 
 
 def test_answer_is_kept_but_never_outranks_a_real_source(monkeypatch):
-    """Tavily's AI summary has no URL and can be flatly wrong - asked for Ahrefs' founding
-    year it said 2018 (really 2010/2011). It used to be inserted FIRST with score 1.0, so it
+    """Tavily's AI summary has no URL and can be flatly wrong - asked for a company's founding
+    year it gave the wrong year. It used to be inserted FIRST with score 1.0, so it
     outranked every real page and the research synthesis cited a neighbouring result's URL
     for it, manufacturing an official-looking source for a guess. Keep it, rank it last."""
     monkeypatch.setattr(tav, "_tavily_post", _fake_response())
@@ -67,8 +75,8 @@ def test_max_results_cap(monkeypatch):
 def test_include_and_exclude_domains_in_payload(monkeypatch):
     captured = {}
     monkeypatch.setattr(tav, "_tavily_post", _fake_response(captured))
-    tav.web_search("q", include_domains=["blog.hubspot.com"], exclude_domains=["spam.com"])
-    assert captured["include_domains"] == ["blog.hubspot.com"]
+    tav.web_search("q", include_domains=["blog.example.com"], exclude_domains=["spam.com"])
+    assert captured["include_domains"] == ["blog.example.com"]
     assert "spam.com" in captured["exclude_domains"]
     assert "pinterest.com" in captured["exclude_domains"]  # default junk excluded
 

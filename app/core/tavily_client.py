@@ -263,7 +263,7 @@ def web_search(
             break
 
     # Tavily's own AI summary of the query - NOT a search result. It carries no URL and can
-    # be flatly wrong: asked for Ahrefs' founding year it answered 2018 (really 2010/2011).
+    # be flatly wrong: asked for a company's founding year it answered a different year.
     # It used to be inserted FIRST with score 1.0, so it outranked every real page, and the
     # research synthesis took it as the top fact and attached the NEXT result's URL to it -
     # manufacturing an official-looking citation for a guess. Kept because it is useful for
