@@ -22,6 +22,7 @@ def agent_for_batch(responses, task="Write LinkedIn and Twitter posts, text-only
     agent.grow_thin = lambda posts, *a: posts
     agent.humanize_social = lambda posts: posts
     agent.dedupe_within_platform = lambda posts: posts
+    agent.edit_social_set = lambda posts, *a: posts
     agent.ensure_publish_language = lambda posts, *a: posts
     agent.enforce_post_limits = lambda *a: []
     agent.drop_invented_specifics = lambda posts: []

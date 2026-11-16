@@ -1798,6 +1798,8 @@ class SocialMediaManager(ContentBaseAgent):
         # and before the URL, language and limit checks, which then run on what ships.
         posts = self.humanize_social(posts)
         posts = self.dedupe_within_platform(posts)
+        # Read as a set once it is all written - see edit_social_set.
+        posts = self.edit_social_set(posts, topic)
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
         )
@@ -1830,7 +1832,8 @@ class SocialMediaManager(ContentBaseAgent):
             )
             if retry.get("posts"):
                 posts = self.merge_rewrite(posts, retry["posts"],
-                                           [o["platform"] for o in over])
+                                           [o["platform"] for o in over],
+                                           [i for i, p in enumerate(posts) if isinstance(p, dict) and p.get("over_limit_by")])
                 posts = self.strip_social_dashes(posts)
             over = self.enforce_post_limits(posts, self.account_post_limits())
             if over:
@@ -1861,6 +1864,7 @@ class SocialMediaManager(ContentBaseAgent):
             return self._err("adapt_posts_for_platforms",
                              "The draft is incomplete for: " + ", ".join(sorted(asked - present)))
 
+        self.fill_post_fields(posts)
         # Stored first: _store_drafts is what pairs each post with its image, and the
         # preview card should show the same pairing that was saved.
         self._store_drafts(topic, posts)

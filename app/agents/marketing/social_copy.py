@@ -450,7 +450,8 @@ class SocialCopyMixin:
         if not rewritten:
             return flagged
         before = {id(p): p for p in posts}
-        merged = self.merge_rewrite(posts, rewritten, plats)
+        merged = self.merge_rewrite(posts, rewritten, plats,
+                                    [i for i, p in enumerate(posts) if isinstance(p, dict) and p.get("unsourced")])
         posts[:] = merged
         for p in posts:
             if isinstance(p, dict) and id(p) not in before:
@@ -499,7 +500,9 @@ class SocialCopyMixin:
             max_tokens=2800,
         )
         if retry.get("posts"):
-            posts = self.merge_rewrite(posts, retry["posts"], plats)
+            wrong = {id(p) for p in bad}
+            posts = self.merge_rewrite(posts, retry["posts"], plats,
+                                       [i for i, p in enumerate(posts) if id(p) in wrong])
         still = self.posts_wrong_publish_language(posts)
         if still:
             log.warning("publish-language rewrite left %s post(s) in Hinglish", len(still))
@@ -784,7 +787,7 @@ class SocialCopyMixin:
         return merged
 
     @staticmethod
-    def merge_rewrite(original: list, rewritten: list, platforms) -> list:
+    def merge_rewrite(original: list, rewritten: list, platforms, targets=None) -> list:
         """Keep the rewrite only for the platforms it was asked about.
 
         A rewrite prompt names the posts that need changing and says to leave the rest
@@ -803,13 +806,145 @@ class SocialCopyMixin:
             plat = str(p.get("platform") or "").strip().lower()
             if plat in wanted:
                 queues.setdefault(plat, []).append(p)
+        # `targets` are the posts that were sent to be rewritten. Without it, a rewrite of the
+        # second of two tweets was put on the first, and the set came back with the same tweet twice.
+        eligible = set(targets) if targets is not None else None
         out: list = []
-        for p in original or []:
+        for i, p in enumerate(original or []):
             plat = (str(p.get("platform") or "").strip().lower()
                     if isinstance(p, dict) else "")
-            queue = queues.get(plat)
-            out.append(queue.pop(0) if queue else p)
+            queue = queues.get(plat) if eligible is None or i in eligible else None
+            # Laid over the original, not put in its place: a rewrite asked for the copy
+            # returned only the copy, and the post lost its number, format and hashtags.
+            out.append({**p, **{k: v for k, v in queue.pop(0).items() if v not in (None, "")}}
+                       if queue else p)
         return out
+
+    @staticmethod
+    def fill_post_fields(posts: list) -> list:
+        """Every post numbered within its platform and carrying a format, whichever step wrote it."""
+        seen: dict = {}
+        for p in posts or []:
+            if not isinstance(p, dict):
+                continue
+            plat = str(p.get("platform") or "").strip().lower()
+            seen[plat] = seen.get(plat, 0) + 1
+            if not p.get("post_number"):
+                p["post_number"] = seen[plat]
+            if not p.get("format_hint") and p.get("format"):
+                p["format_hint"] = p["format"]
+        return posts
+
+    def edit_social_set(self, posts: list, topic: str = "") -> list:
+        """One editor's read of the whole set before the founder sees it.
+
+        Each post was written, grown and humanised on its own, and the faults a reader sees
+        are in the set: two LinkedIn posts walked through the same five steps, one named four
+        features in a row, one joined two clauses with a comma. Rules in the brief did not
+        stop it; a read of the finished set does. Nothing the editor adds may be a new fact:
+        an edit carrying a figure, name or proof the post and the sources lack is dropped.
+        """
+        import json as _json
+        from app.services.content.claim_checks import invented_in_rewrite, unsourced_claims as specifics
+        live = [(i, p) for i, p in enumerate(posts or [])
+                if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+        if not live:
+            return posts
+        try:
+            data = self._llm_json_ctx(
+                "You are the editor reading this set of social posts before the founder sees it. "
+                "Fix only what breaks one of these, and return every post:\n"
+                "- Every sentence is complete and grammatical: no comma joining two sentences, "
+                "nothing ending on a word like 'and'.\n"
+                "- At most two product features named in a post: keep the two that carry its "
+                "point and cut the rest.\n"
+                "- Two posts on the same platform do not make the same point or walk through the "
+                "same steps: give the weaker one another angle - the outcome for the reader's "
+                "business, what the problem costs them today, one concrete scene, a proof point "
+                "from the facts, or an objection answered.\n"
+                "- The outcome for the reader comes before the feature that produces it.\n"
+                "- LinkedIn reads as short paragraphs with a blank line between them; X as one or "
+                "two tight sentences.\n"
+                "Add no fact, number, name, price, offer or link that is not already in the post "
+                "or the facts given. Keep each post's platform and length band.\n"
+                'Return JSON: {"posts": [{"index": int, "copy": str}]}',
+                evidence=_json.dumps([{"index": i, "platform": p.get("platform"), "copy": p.get("copy")}
+                                      for i, p in live], ensure_ascii=False),
+                recall_query=f"social posts {topic}", max_tokens=3200, critique_copy=False, writing=True)
+        except Exception as exc:
+            log.warning(f"set edit unavailable: {exc}")
+            data = {}
+        try:
+            sources = str(self.claim_sources() or "")
+        except Exception:
+            sources = ""
+        out = [dict(p) if isinstance(p, dict) else p for p in posts]
+        indices = {i for i, _ in live}
+        for row in (data.get("posts") if isinstance(data, dict) else None) or []:
+            if not isinstance(row, dict) or type(row.get("index")) is not int or row["index"] not in indices:
+                continue
+            before = str(out[row["index"]].get("copy") or "")
+            after = self.plain_social(row.get("copy")) if isinstance(row.get("copy"), str) else ""
+            if not after.strip() or after == before:
+                continue
+            added = set(specifics(after, sources)) - set(specifics(before, sources))
+            if added or invented_in_rewrite(before, after, sources):
+                log.info(f"set edit dropped for post {row['index']}: it added {sorted(added)[:3]}")
+                continue
+            out[row["index"]]["copy"] = after
+            indices.discard(row["index"])
+        return self._two_features_at_most(out, topic, sources)
+
+    def _two_features_at_most(self, posts: list, topic: str, sources: str) -> list:
+        """Posts naming more than two features, rewritten with the list in front of the writer.
+
+        Told "at most two features" in the brief and again by the editor, a post still named
+        eight. A rule the writer is given is weaker than a count it is shown, so the features
+        are counted first - a cheap read - and only a post over two is written again."""
+        import json as _json
+        from app.services.content.claim_checks import invented_in_rewrite, unsourced_claims as specifics
+        live = [(i, p) for i, p in enumerate(posts) if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+        try:
+            counted = self.llm_json(
+                "For each post, list the features of the company's own product it names: a named part "
+                "of the product, a capability or a plan inclusion. A benefit, a price or the company's "
+                'name is not a feature. Return JSON: {"posts": [{"index": int, "features": [str]}]}',
+                _json.dumps([{"index": i, "copy": p.get("copy")} for i, p in live], ensure_ascii=False),
+                max_tokens=1500)
+        except Exception as exc:
+            log.debug(f"feature count unavailable: {exc}")
+            return posts
+        over = {}
+        for row in (counted.get("posts") if isinstance(counted, dict) else None) or []:
+            if isinstance(row, dict) and type(row.get("index")) is int and 0 <= row["index"] < len(posts):
+                names = [str(f).strip() for f in row.get("features") or [] if str(f).strip()]
+                if len(names) > 2:
+                    over[row["index"]] = names
+        if not over:
+            return posts
+        try:
+            data = self._llm_json_ctx(
+                "Each post below names more than two features of our product; the list is under "
+                "'features'. Rewrite each to name only the two that best carry its point and say what "
+                "they do for the reader. Cut the others whole - no list of them, no 'and more'. Keep the "
+                "platform, the opening line, the length band and every fact that stays. Add no fact.\n"
+                'Return JSON: {"posts": [{"index": int, "copy": str}]}',
+                evidence=_json.dumps([{"index": i, "platform": posts[i].get("platform"), "copy": posts[i].get("copy"),
+                                       "features": names} for i, names in over.items()], ensure_ascii=False),
+                recall_query=f"social posts {topic}", max_tokens=3200, critique_copy=False, writing=True)
+        except Exception as exc:
+            log.warning(f"feature rewrite unavailable: {exc}")
+            return posts
+        for row in (data.get("posts") if isinstance(data, dict) else None) or []:
+            if not isinstance(row, dict) or row.get("index") not in over:
+                continue
+            before = str(posts[row["index"]].get("copy") or "")
+            after = self.plain_social(row.get("copy")) if isinstance(row.get("copy"), str) else ""
+            if not after.strip() or set(specifics(after, sources)) - set(specifics(before, sources)) \
+                    or invented_in_rewrite(before, after, sources):
+                continue
+            posts[row["index"]]["copy"] = after
+        return posts
 
     def account_post_limits(self) -> dict:
         """Platform limits for THIS workspace: the defaults, with any override applied.

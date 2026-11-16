@@ -213,6 +213,8 @@ class WriterFormatsMixin:
         posts = self.grow_thin(posts, self.post_targets(), topic)
         posts = self.humanize_social(posts)
         posts = self.dedupe_within_platform(posts)
+        # Read as a set once it is all written - see edit_social_set.
+        posts = self.edit_social_set(posts, topic)
         posts = self.ground_social_urls(posts, source)
         posts = self.ensure_publish_language(posts, topic)
 
@@ -228,6 +230,7 @@ class WriterFormatsMixin:
         unsourced = self.ensure_sourced(posts, topic)
         if unsourced:
             log.info(f"unsourced claims in {len(unsourced)} post(s) for '{topic}'")
+        self.fill_post_fields(posts)
         return self._social_result(topic, platforms, posts, over, trimmed, unsourced,
                                    removed_claims)
 
@@ -316,7 +319,8 @@ class WriterFormatsMixin:
             max_tokens=2800,
         )
         if retry.get("posts"):
-            posts = self.merge_rewrite(posts, retry["posts"], [o["platform"] for o in over])
+            posts = self.merge_rewrite(posts, retry["posts"], [o["platform"] for o in over],
+                                       [i for i, p in enumerate(posts) if isinstance(p, dict) and p.get("over_limit_by")])
             posts = self.strip_social_dashes(posts)
         limits = self.account_post_limits()
         over = self.enforce_post_limits(posts, limits)

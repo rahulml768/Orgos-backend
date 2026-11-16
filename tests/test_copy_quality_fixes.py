@@ -124,3 +124,65 @@ def test_a_gemini_4_model_gets_room_to_think_before_it_answers(monkeypatch):
                     reasoning_effort="low")
     assert sent["model"] == "gemini-4-hydrogen" and sent["max_tokens"] == 8000
     assert sent["reasoning_effort"] == "low" and sent["timeout"] == 120
+
+
+def test_a_rewrite_is_laid_over_the_post_and_keeps_what_it_did_not_return():
+    original = [{"platform": "Instagram", "post_number": 1, "copy": "Old.", "hashtags": "#Run", "format_hint": "carousel"}]
+    out = Writer.merge_rewrite(original, [{"platform": "Instagram", "copy": "New.", "hashtags": ""}], ["Instagram"])
+    assert out == [{"platform": "Instagram", "post_number": 1, "copy": "New.", "hashtags": "#Run", "format_hint": "carousel"}]
+
+
+def test_every_post_is_numbered_within_its_platform():
+    posts = Writer.fill_post_fields([{"platform": "X", "copy": "a"}, {"platform": "X", "copy": "b", "format": "text-only"},
+                                     {"platform": "LinkedIn", "copy": "c", "post_number": 4}])
+    assert [p["post_number"] for p in posts] == [1, 2, 4] and posts[1]["format_hint"] == "text-only"
+
+
+def test_the_set_edit_keeps_fixes_and_drops_an_edit_that_adds_a_fact():
+    w = Writer()
+    w.claim_sources = lambda: "Our Co builds subtasks from a brief. Starter is $24 a month."
+    posts = [{"platform": "LinkedIn", "copy": "Our Co takes that brief, builds subtasks."},
+             {"platform": "Twitter", "copy": "Our Co builds subtasks from a brief."}]
+    asked = {}
+
+    def editor(instruction, evidence="", **kw):
+        asked.update(kw)
+        return {"posts": [{"index": 0, "copy": "Our Co takes that brief and builds the subtasks."},
+                          {"index": 1, "copy": "Our Co builds subtasks from a brief, and 3,000 teams use it."}]}
+    w._llm_json_ctx = editor
+    out = w.edit_social_set(posts, "briefs")
+    assert out[0]["copy"] == "Our Co takes that brief and builds the subtasks."
+    # A count no source gives is a new claim, so that edit is not taken.
+    assert out[1]["copy"] == "Our Co builds subtasks from a brief."
+    assert asked["writing"] is True and asked["critique_copy"] is False
+    assert posts[0]["copy"] == "Our Co takes that brief, builds subtasks."   # the caller's list is not changed in place
+
+
+def test_a_post_naming_more_than_two_features_is_rewritten_with_the_list_in_front_of_it():
+    w = Writer()
+    w.claim_sources = lambda: "Our Co has Task Builder, Team Chat, Client Portals and Boards."
+    stacked = "Our Co gives you Task Builder, Team Chat, Client Portals and Boards in one place."
+    posts = [{"platform": "LinkedIn", "copy": stacked}, {"platform": "Twitter", "copy": "Task Builder plans the brief."}]
+    sent = {}
+    w.llm_json = lambda instruction, evidence="", **k: {"posts": [
+        {"index": 0, "features": ["Task Builder", "Team Chat", "Client Portals", "Boards"]},
+        {"index": 1, "features": ["Task Builder"]}]}
+
+    def rewrite(instruction, evidence="", **kw):
+        sent["evidence"], sent["writing"] = evidence, kw.get("writing")
+        return {"posts": [{"index": 0, "copy": "Task Builder turns the brief into a plan, and Client Portals keep the client in it."}]}
+    w._llm_json_ctx = rewrite
+    out = w._two_features_at_most(posts, "briefs", w.claim_sources())
+    assert out[0]["copy"].startswith("Task Builder turns the brief") and out[1]["copy"] == "Task Builder plans the brief."
+    # Only the post over two goes back, with its features listed, to the copy model.
+    assert '"Boards"' in sent["evidence"] and "plans the brief" not in sent["evidence"] and sent["writing"] is True
+    # A rewrite that adds a figure is not taken.
+    w._llm_json_ctx = lambda *a, **k: {"posts": [{"index": 0, "copy": "Task Builder and Team Chat, used by 9,000 teams."}]}
+    posts[0]["copy"] = stacked
+    assert w._two_features_at_most(posts, "briefs", w.claim_sources())[0]["copy"] == stacked
+
+
+def test_a_rewrite_of_the_second_tweet_lands_on_the_second_tweet():
+    original = [{"platform": "Twitter", "copy": "First tweet."}, {"platform": "Twitter", "copy": "Second, flagged."}]
+    out = Writer.merge_rewrite(original, [{"platform": "Twitter", "copy": "Second, fixed."}], ["Twitter"], [1])
+    assert [p["copy"] for p in out] == ["First tweet.", "Second, fixed."]
