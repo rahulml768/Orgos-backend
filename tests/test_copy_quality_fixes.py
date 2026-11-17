@@ -138,7 +138,9 @@ def test_every_post_is_numbered_within_its_platform():
     assert [p["post_number"] for p in posts] == [1, 2, 4] and posts[1]["format_hint"] == "text-only"
 
 
-def test_the_set_edit_keeps_fixes_and_drops_an_edit_that_adds_a_fact():
+def test_the_set_edit_keeps_fixes_and_drops_an_edit_that_adds_a_fact(monkeypatch):
+    from app.services.content import prose_model
+    monkeypatch.setattr(prose_model, "COPY_PROVIDERS", ["gemini:strong"])
     w = Writer()
     w.claim_sources = lambda: "Our Co builds subtasks from a brief. Starter is $24 a month."
     posts = [{"platform": "LinkedIn", "copy": "Our Co takes that brief, builds subtasks."},
@@ -146,6 +148,8 @@ def test_the_set_edit_keeps_fixes_and_drops_an_edit_that_adds_a_fact():
     asked = {}
 
     def editor(instruction, evidence="", **kw):
+        if asked:   # the editor's call; the judge's calls after it are tested on their own
+            return {}
         asked.update(kw)
         return {"posts": [{"index": 0, "copy": "Our Co takes that brief and builds the subtasks."},
                           {"index": 1, "copy": "Our Co builds subtasks from a brief, and 3,000 teams use it."}]}
@@ -169,13 +173,15 @@ def test_a_post_naming_more_than_two_features_is_rewritten_with_the_list_in_fron
         {"index": 1, "features": ["Task Builder"]}]}
 
     def rewrite(instruction, evidence="", **kw):
-        sent["evidence"], sent["writing"] = evidence, kw.get("writing")
+        sent["evidence"], sent["writing"], sent["facts"] = instruction, kw.get("writing"), evidence
         return {"posts": [{"index": 0, "copy": "Task Builder turns the brief into a plan, and Client Portals keep the client in it."}]}
     w._llm_json_ctx = rewrite
     out = w._two_features_at_most(posts, "briefs", w.claim_sources())
     assert out[0]["copy"].startswith("Task Builder turns the brief") and out[1]["copy"] == "Task Builder plans the brief."
     # Only the post over two goes back, with its features listed, to the copy model.
     assert '"Boards"' in sent["evidence"] and "plans the brief" not in sent["evidence"] and sent["writing"] is True
+    # In the instruction, which is never cut: as evidence the posts went after the whole company context and were.
+    assert "Boards" not in sent["facts"]
     # A rewrite that adds a figure is not taken.
     w._llm_json_ctx = lambda *a, **k: {"posts": [{"index": 0, "copy": "Task Builder and Team Chat, used by 9,000 teams."}]}
     posts[0]["copy"] = stacked
@@ -186,3 +192,96 @@ def test_a_rewrite_of_the_second_tweet_lands_on_the_second_tweet():
     original = [{"platform": "Twitter", "copy": "First tweet."}, {"platform": "Twitter", "copy": "Second, flagged."}]
     out = Writer.merge_rewrite(original, [{"platform": "Twitter", "copy": "Second, fixed."}], ["Twitter"], [1])
     assert [p["copy"] for p in out] == ["First tweet.", "Second, fixed."]
+
+
+def test_the_first_draft_goes_to_the_draft_model_and_the_rewrites_to_the_copy_model(monkeypatch):
+    from app.agents.base import EmployeeAgent
+    from app.services.content import prose_model
+    agent = EmployeeAgent.__new__(EmployeeAgent)
+    agent.node = {"role": "content_writer"}
+    used = []
+    monkeypatch.setattr(prose_model, "COPY_PROVIDERS", ["gemini:light"])
+    monkeypatch.setattr(prose_model, "DRAFT_PROVIDERS", ["gemini:strong"])
+    monkeypatch.setattr(prose_model, "prose_complete", lambda msgs, **k: used.append(k["providers"]) or "{}")
+    agent.llm_json("Draft the posts.", writing="draft")
+    agent.llm_json("Lengthen this post.", writing=True)
+    assert used == [["gemini:strong"], ["gemini:light"]]
+    # With no draft model set, the draft is written on the copy model.
+    monkeypatch.setattr(prose_model, "DRAFT_PROVIDERS", [])
+    agent.llm_json("Draft the posts.", writing="draft")
+    assert used[-1] == ["gemini:light"]
+
+
+def test_the_critic_judges_against_what_the_company_has_said_not_one_line():
+    from app.agents.marketing.copy_critique import CopyCritiqueMixin
+
+    class Critic(CopyCritiqueMixin):
+        def claim_sources(self):
+            return "READ OFF OUR OWN SITE: No credit card required. You review the tasks before they are final."
+    c = Critic()
+    seen = {}
+    c.refine = lambda text, **k: seen.update(k) or {"copy": text}
+    c.improve_before_showing("No credit card required to start, and you review every task first.", channel="Twitter")
+    assert "No credit card required" in seen["sources"] and seen["channel"] == "Twitter"
+
+
+def test_the_judge_picks_an_opening_and_sends_a_low_scorer_back_with_one_fix(monkeypatch):
+    from app.services.content import prose_model
+    monkeypatch.setattr(prose_model, "COPY_PROVIDERS", ["gemini:strong"])
+    monkeypatch.setenv("SOCIAL_JUDGE", "1")
+    w = Writer()
+    sources = "Our Co builds subtasks from a brief. Starter is $24 a month."
+    posts = [{"platform": "LinkedIn", "copy": "Here is our tool. Our Co builds subtasks from a brief."},
+             {"platform": "Twitter", "copy": "Our Co builds subtasks from a brief."}]
+    calls = []
+
+    def model(instruction, evidence="", **kw):
+        calls.append(kw.get("writing"))
+        if "three different opening lines" in instruction:
+            return {"posts": [{"index": 0, "hooks": ["Your brief should start the work, not more admin.",
+                                                     "9,000 agencies stopped typing tasks by hand.", "Plain."]},
+                              {"index": 1, "hooks": ["Used by 9,000 teams."]}]}
+        if "head of content" in instruction:
+            return {"posts": [{"index": 0, "best_opening": 1, "score": 9.0, "fix": ""},
+                              {"index": 1, "best_opening": 1, "score": 6.0, "fix": "Say what it saves the reader."}]}
+        return {"posts": [{"index": 1, "copy": "Our Co builds subtasks from a brief, so kickoff starts sooner."}]}
+    w._llm_json_ctx = model
+    out = w._sharpen_set(posts, "briefs", sources)
+    assert out[0]["copy"] == "Your brief should start the work, not more admin. Our Co builds subtasks from a brief."
+    # An opening carrying a figure no source gives is not taken; the low scorer gets its one fix.
+    assert out[1]["copy"] == "Our Co builds subtasks from a brief, so kickoff starts sooner."
+    assert calls == [True, "judge", True]
+
+
+def test_a_critic_told_to_leave_claims_alone_does_not_rewrite_them_out():
+    from app.agents.marketing.copy_critique import CopyCritiqueMixin
+
+    class Critic(CopyCritiqueMixin):
+        pass
+    c = Critic()
+    c.critique = lambda text, **k: {"score": 5.0, "scorable": True, "publishable": False,
+                                    "fix": "Remove the claim.", "removes": ["made-up line"]}
+    c._rewrite_without = lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not rewrite"))
+    out = c.refine("A post with a made-up line.", claims=False)
+    assert out["copy"] == "A post with a made-up line." and "claim check" in out["rounds"][-1]["stopped"]
+
+
+def test_without_a_copy_model_the_judge_does_not_run(monkeypatch):
+    from app.services.content import prose_model
+    monkeypatch.setattr(prose_model, "COPY_PROVIDERS", [])
+    w = Writer()
+    w._llm_json_ctx = lambda *a, **k: (_ for _ in ()).throw(AssertionError("no judge without a copy model"))
+    posts = [{"platform": "Twitter", "copy": "Our Co builds subtasks from a brief."}]
+    assert w._sharpen_set(posts, "briefs", "") == posts
+
+
+def test_the_judge_stays_off_until_it_is_switched_on_and_the_set_edit_needs_a_copy_model(monkeypatch):
+    from app.services.content import prose_model
+    w = Writer()
+    w._llm_json_ctx = lambda *a, **k: (_ for _ in ()).throw(AssertionError("no model call expected"))
+    posts = [{"platform": "Twitter", "copy": "Our Co builds subtasks from a brief."}]
+    monkeypatch.setattr(prose_model, "COPY_PROVIDERS", ["gemini:strong"])
+    monkeypatch.delenv("SOCIAL_JUDGE", raising=False)
+    assert w._sharpen_set(posts, "briefs", "") == posts
+    monkeypatch.setattr(prose_model, "COPY_PROVIDERS", [])
+    assert w.edit_social_set(posts, "briefs") == posts

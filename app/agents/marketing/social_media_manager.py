@@ -1743,7 +1743,7 @@ class SocialMediaManager(ContentBaseAgent):
             "Return JSON: {\"posts\": [{\"platform\": str, \"copy\": str, \"hashtags\": str, "
             "\"format\": str, \"char_count\": str, \"cta\": str}]}",
             recall_query=f"social posts {topic}",
-            max_tokens=2800, writing=True,
+            max_tokens=2800, writing="draft", critique_copy=False,
         )
         generated = data.get("posts") if isinstance(data, dict) else None
         posts = [p for p in (generated if isinstance(generated, list) else [])
@@ -1799,6 +1799,10 @@ class SocialMediaManager(ContentBaseAgent):
         posts = self.humanize_social(posts)
         posts = self.dedupe_within_platform(posts)
         # Read as a set once it is all written - see edit_social_set.
+        # The critic reads each post once, finished - not the draft and then the grown copy again -
+        # and before the set's editor and judge, so the last word is the stronger reader's.
+        if not self._task_targets_foreign_site():   # judged against who WE are, so not for another brand
+            posts = self._improve_copy_fields(posts, topic=topic, claims=False)
         posts = self.edit_social_set(posts, topic)
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
@@ -1828,7 +1832,7 @@ class SocialMediaManager(ContentBaseAgent):
                 'Return JSON: {"posts": [{"platform": str, "copy": str, "hashtags": str, '
                 '"format": str, "char_count": str, "cta": str}]}',
                 recall_query=f"social posts {topic}",
-                max_tokens=2800,
+                max_tokens=2800, critique_copy=False,
             )
             if retry.get("posts"):
                 posts = self.merge_rewrite(posts, retry["posts"],

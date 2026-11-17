@@ -79,7 +79,7 @@ class SocialCopyMixin:
                 'Return JSON: {"posts": [{"platform": str, "copy": str, '
                 '"hashtags": str, "cta": str, "format": str}]}',
                 recall_query=f"social posts {topic}",
-                max_tokens=1800,
+                max_tokens=1800, critique_copy=False,
             )
         except Exception as e:
             log.warning(f"missing social platform retry failed: {e}")
@@ -115,8 +115,8 @@ class SocialCopyMixin:
                 "with a different relevant angle, opening and structure; keep verified "
                 "product facts. Changing hashtags alone is insufficient.\n"
                 + self.social_channel_brief([p["platform"] for p in targets])
-                + '\nReturn JSON: {"posts": [{"index": int, "copy": str, "hashtags": str, "cta": str}]}',
-                evidence=json.dumps(targets, ensure_ascii=False),
+                + '\nReturn JSON: {"posts": [{"index": int, "copy": str, "hashtags": str, "cta": str}]}'
+                + self._posts_block(json.dumps(targets, ensure_ascii=False)),
                 recall_query=f"social posts {topic}", max_tokens=2200, critique_copy=False)
         except Exception as exc:
             log.warning(f"channel rewrite unavailable: {exc}")
@@ -441,7 +441,7 @@ class SocialCopyMixin:
                 recall_query=f"social posts {topic}",
                 # The judge found the claim; taking it out is writing, and the model that could not
                 # see the claim was the one that kept it in when asked to remove it.
-                max_tokens=2800, writing=True,
+                max_tokens=2800, writing=True, critique_copy=False,
             )
         except Exception as e:
             log.debug(f"sourced rewrite unavailable: {e}")
@@ -497,7 +497,7 @@ class SocialCopyMixin:
             f"The posts: {_json.dumps(bad)[:2500]}\n"
             'Return JSON: {"posts": [{"platform": str, "copy": str, "hashtags": str}]}',
             recall_query=f"social posts {topic}",
-            max_tokens=2800,
+            max_tokens=2800, critique_copy=False,
         )
         if retry.get("posts"):
             wrong = {id(p) for p in bad}
@@ -769,7 +769,7 @@ class SocialCopyMixin:
                 f"The post:\n{copy}\n"
                 'Return JSON: {"copy": str, "hashtags": str}',
                 recall_query=f"social post {topic}",
-                max_tokens=1800, writing=True,
+                max_tokens=1800, writing=True, critique_copy=False,
             ) or {}
         except Exception as e:
             log.warning(f"could not lengthen the {plat} post: {e}")
@@ -821,6 +821,13 @@ class SocialCopyMixin:
         return out
 
     @staticmethod
+    def _posts_block(posts_json: str) -> str:
+        """The posts a set-level call works on, inside the instruction. Passed as evidence they went
+        after the company's whole context and were cut off with it: the judge and the editor were sent
+        no posts at all and returned none."""
+        return "\n\nTHE POSTS - the copy to work on; the facts about the company follow as EVIDENCE:\n" + posts_json
+
+    @staticmethod
     def fill_post_fields(posts: list) -> list:
         """Every post numbered within its platform and carrying a format, whichever step wrote it."""
         seen: dict = {}
@@ -845,10 +852,13 @@ class SocialCopyMixin:
         an edit carrying a figure, name or proof the post and the sources lack is dropped.
         """
         import json as _json
+        from app.services.content import prose_model
         from app.services.content.claim_checks import invented_in_rewrite, unsourced_claims as specifics
         live = [(i, p) for i, p in enumerate(posts or [])
                 if isinstance(p, dict) and str(p.get("copy") or "").strip()]
-        if not live:
+        # From the copy model only. Rewritten by the routing that runs the checks, a set came back
+        # shorter and flatter than it went in: the weaker reader smoothing the stronger writer.
+        if not live or not prose_model.COPY_PROVIDERS:
             return posts
         try:
             data = self._llm_json_ctx(
@@ -867,9 +877,9 @@ class SocialCopyMixin:
                 "two tight sentences.\n"
                 "Add no fact, number, name, price, offer or link that is not already in the post "
                 "or the facts given. Keep each post's platform and length band.\n"
-                'Return JSON: {"posts": [{"index": int, "copy": str}]}',
-                evidence=_json.dumps([{"index": i, "platform": p.get("platform"), "copy": p.get("copy")}
-                                      for i, p in live], ensure_ascii=False),
+                'Return JSON: {"posts": [{"index": int, "copy": str}]}'
+                + self._posts_block(_json.dumps([{"index": i, "platform": p.get("platform"), "copy": p.get("copy")}
+                                      for i, p in live], ensure_ascii=False)),
                 recall_query=f"social posts {topic}", max_tokens=3200, critique_copy=False, writing=True)
         except Exception as exc:
             log.warning(f"set edit unavailable: {exc}")
@@ -893,7 +903,120 @@ class SocialCopyMixin:
                 continue
             out[row["index"]]["copy"] = after
             indices.discard(row["index"])
-        return self._two_features_at_most(out, topic, sources)
+        return self._sharpen_set(self._two_features_at_most(out, topic, sources), topic, sources)
+
+    #: Out of ten: a post under this goes back once more, with the one change that would raise it most.
+    _PREMIUM_SCORE = 8.5
+    #: The judge's five questions - the ones a head of content asks of a post before it goes out.
+    _RUBRIC = ("hook (would this reader stop scrolling for the first line), clarity (one point, said "
+               "plainly), differentiation (could a rival publish it unchanged? then low), credibility "
+               "(only what the facts support, nothing hyped), cta (one clear next step)")
+
+    @staticmethod
+    def _opening(copy: str) -> str:
+        """A post's first sentence, or its first line when that line has no full stop."""
+        first = (copy or "").strip().split("\n", 1)[0]
+        m = re.match(r"(.+?[.!?…])(?=\s|$)", first)
+        return (m.group(1) if m else first).strip()
+
+    def _sharpen_set(self, posts: list, topic: str, sources: str) -> list:
+        """Three openings for each post, a judge that scores the set and picks the best one, and one
+        more pass for a post still under the bar.
+
+        A person writes five first lines and keeps one; the writer wrote one and every later step
+        smoothed it. The judge is the copy model, not the routing that runs the checks: a weaker
+        reader cannot tell which of three openings is the better one. Nothing it picks or fixes may
+        add a fact - an opening or a fix carrying one is not taken."""
+        import json as _json
+        from app.services.content.claim_checks import invented_in_rewrite, unsourced_claims as specifics
+        from app.services.content import prose_model
+        live = [(i, p) for i, p in enumerate(posts) if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+        # Only with a copy model to judge with: on the routing that runs the checks, the judge and its
+        # fixes would be the weaker reader rewriting the stronger writer. And only when switched on
+        # (SOCIAL_JUDGE=1): measured once, it more than doubled a set's cost, opened three of four posts
+        # on the same angle, and one picked opening carried a time saving no source gives.
+        import os
+        if not live or not prose_model.COPY_PROVIDERS or os.getenv("SOCIAL_JUDGE", "").strip() != "1":
+            return posts
+
+        def adds_a_fact(before: str, after: str) -> bool:
+            return bool(set(specifics(after, sources)) - set(specifics(before, sources))
+                        or invented_in_rewrite(before, after, sources))
+
+        options: dict[int, list[str]] = {}
+        try:
+            hooks = self._llm_json_ctx(
+                "For each post, write three different opening lines that could replace its first line. Each "
+                "says the post's own point to this reader in one sentence under 150 characters, and each takes "
+                "a different way in: the outcome for them, what the problem costs them today, a question about "
+                "their working day, or a plain truth most people in their field get wrong. No statistic, name, "
+                "offer or claim the post does not already make.\n"
+                'Return JSON: {"posts": [{"index": int, "hooks": [str, str, str]}]}'
+                + self._posts_block(_json.dumps([{"index": i, "platform": p.get("platform"), "copy": p.get("copy")}
+                                      for i, p in live], ensure_ascii=False)),
+                recall_query=f"social posts {topic}", max_tokens=2000, critique_copy=False, writing=True)
+            for row in (hooks.get("posts") if isinstance(hooks, dict) else None) or []:
+                if isinstance(row, dict) and type(row.get("index")) is int:
+                    options[row["index"]] = [self.plain_social(h) for h in row.get("hooks") or []
+                                             if isinstance(h, str) and h.strip()][:3]
+        except Exception as exc:
+            log.debug(f"openings unavailable: {exc}")
+        try:
+            verdict = self._llm_json_ctx(
+                "You are the head of content reading social posts before the founder sees them. Score each "
+                f"post 0-10 on {self._RUBRIC}; 'score' is the average of the five. Pick the best of its "
+                "'openings' (0 is the post's own first line). When the score is under "
+                f"{self._PREMIUM_SCORE}, write 'fix': the one concrete change that would raise it most, using "
+                "only the facts given.\n"
+                'Return JSON: {"posts": [{"index": int, "best_opening": int, "hook": number, "clarity": number, '
+                '"differentiation": number, "credibility": number, "cta": number, "score": number, "fix": str}]}'
+                + self._posts_block(_json.dumps([{"index": i, "platform": p.get("platform"), "copy": p.get("copy"),
+                                       "openings": [self._opening(p["copy"])] + options.get(i, [])}
+                                      for i, p in live], ensure_ascii=False)),
+                recall_query=f"social posts {topic}", max_tokens=2400, critique_copy=False, writing="judge")
+        except Exception as exc:
+            log.warning(f"set judge unavailable: {exc}")
+            return posts
+        to_fix: dict[int, str] = {}
+        for row in (verdict.get("posts") if isinstance(verdict, dict) else None) or []:
+            i = row.get("index") if isinstance(row, dict) else None
+            if type(i) is not int or not 0 <= i < len(posts) or not isinstance(posts[i], dict):
+                continue
+            copy = str(posts[i].get("copy") or "")
+            pick = row.get("best_opening")
+            if type(pick) is int and 1 <= pick <= len(options.get(i, [])):
+                opened = copy.replace(self._opening(copy), options[i][pick - 1], 1)
+                if opened != copy and not adds_a_fact(copy, opened):
+                    posts[i]["copy"] = opened
+            try:
+                score = float(row.get("score"))
+            except (TypeError, ValueError):
+                score = None
+            log.info(f"set judge: post {i} scored {score}")
+            if score is not None and score < self._PREMIUM_SCORE and str(row.get("fix") or "").strip():
+                to_fix[i] = str(row["fix"]).strip()[:400]
+        if not to_fix:
+            return posts
+        try:
+            data = self._llm_json_ctx(
+                "Each post below scored under the bar for going to the founder. Make the change in its 'fix' "
+                "and nothing else: keep its opening line, platform, length band and every fact it states. "
+                "Add no fact, number, name, price, offer or link.\n"
+                'Return JSON: {"posts": [{"index": int, "copy": str}]}'
+                + self._posts_block(_json.dumps([{"index": i, "platform": posts[i].get("platform"), "copy": posts[i].get("copy"),
+                                       "fix": fix} for i, fix in to_fix.items()], ensure_ascii=False)),
+                recall_query=f"social posts {topic}", max_tokens=3200, critique_copy=False, writing=True)
+        except Exception as exc:
+            log.warning(f"judge fix unavailable: {exc}")
+            return posts
+        for row in (data.get("posts") if isinstance(data, dict) else None) or []:
+            if not isinstance(row, dict) or row.get("index") not in to_fix:
+                continue
+            before = str(posts[row["index"]].get("copy") or "")
+            after = self.plain_social(row.get("copy")) if isinstance(row.get("copy"), str) else ""
+            if after.strip() and not adds_a_fact(before, after):
+                posts[row["index"]]["copy"] = after
+        return posts
 
     def _two_features_at_most(self, posts: list, topic: str, sources: str) -> list:
         """Posts naming more than two features, rewritten with the list in front of the writer.
@@ -928,9 +1051,9 @@ class SocialCopyMixin:
                 "'features'. Rewrite each to name only the two that best carry its point and say what "
                 "they do for the reader. Cut the others whole - no list of them, no 'and more'. Keep the "
                 "platform, the opening line, the length band and every fact that stays. Add no fact.\n"
-                'Return JSON: {"posts": [{"index": int, "copy": str}]}',
-                evidence=_json.dumps([{"index": i, "platform": posts[i].get("platform"), "copy": posts[i].get("copy"),
-                                       "features": names} for i, names in over.items()], ensure_ascii=False),
+                'Return JSON: {"posts": [{"index": int, "copy": str}]}'
+                + self._posts_block(_json.dumps([{"index": i, "platform": posts[i].get("platform"), "copy": posts[i].get("copy"),
+                                       "features": names} for i, names in over.items()], ensure_ascii=False)),
                 recall_query=f"social posts {topic}", max_tokens=3200, critique_copy=False, writing=True)
         except Exception as exc:
             log.warning(f"feature rewrite unavailable: {exc}")

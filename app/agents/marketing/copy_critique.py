@@ -127,7 +127,7 @@ class CopyCritiqueMixin:
     REFINE_ROUNDS = 2
 
     def refine(self, copy: str, *, sources: str = "", channel: str = "",
-               topic: str = "", rounds: int | None = None) -> dict:
+               topic: str = "", rounds: int | None = None, claims: bool = True) -> dict:
         """Critique it, go and LEARN the missing thing, rewrite, judge again.
 
         The loop goes through RESEARCH, and that is the whole design. "Score it, rewrite,
@@ -169,6 +169,11 @@ class CopyCritiqueMixin:
                 break
 
             removes = [str(r) for r in (verdict.get("removes") or []) if str(r).strip()]
+            if removes and not claims:
+                # The caller's own claim check takes these out, reading more of what the company
+                # has said than this critic does; a second removal here only cost a rewrite.
+                trail.append({"round": n, "stopped": "unsupported claims are left to the claim check"})
+                break
             if removes:
                 # Claims the sources do not contain come OUT, and taking a claim out needs
                 # no new information. This used to go looking for evidence first and stop
@@ -216,7 +221,7 @@ class CopyCritiqueMixin:
                 "improved": best_score > (trail[0].get("score") or 0.0)}
 
     def improve_before_showing(self, copy: str, *, channel: str = "",
-                               topic: str = "", rounds: int = 1) -> str:
+                               topic: str = "", rounds: int = 1, claims: bool = True) -> str:
         """Put copy through the critic on its way to the founder.
 
         `refine` was written, tested and then never called from anywhere in the product.
@@ -236,7 +241,15 @@ class CopyCritiqueMixin:
         if not text:
             return copy
         try:
-            out = self.refine(text, channel=channel, topic=topic, rounds=rounds)
+            # What the company has said about itself, whole - the same the claim check reads. Judged
+            # against the one-line profile, the critic called "no credit card required" and "you
+            # review the tasks before they are final" invented, both on the site, and had them cut.
+            try:
+                sources = str(self.claim_sources() or "") if hasattr(self, "claim_sources") else ""
+            except Exception:
+                sources = ""
+            out = self.refine(text, sources=sources, channel=channel, topic=topic, rounds=rounds,
+                              **({} if claims else {"claims": False}))
         except Exception as e:
             log.warning(f"improve_before_showing skipped: {e}")
             return copy
@@ -387,7 +400,8 @@ class CopyCritiqueMixin:
     #: on one tool call; the first few are what the founder reads first anyway.
     _COPY_MAX_FIELDS = 4
 
-    def _improve_copy_fields(self, data, *, topic: str = "", _budget: list | None = None):
+    def _improve_copy_fields(self, data, *, topic: str = "", _budget: list | None = None,
+                             claims: bool = True):
         """Run the critic over the prose in a tool's result, wherever it sits.
 
         Wired HERE, at the one call every content tool already goes through, rather than
@@ -410,7 +424,7 @@ class CopyCritiqueMixin:
         if budget[0] <= 0:
             return data
         if isinstance(data, list):
-            return [self._improve_copy_fields(v, topic=topic, _budget=budget) for v in data]
+            return [self._improve_copy_fields(v, topic=topic, _budget=budget, claims=claims) for v in data]
         if not isinstance(data, dict):
             return data
 
@@ -418,11 +432,12 @@ class CopyCritiqueMixin:
         out = {}
         for k, v in data.items():
             if isinstance(v, (dict, list)):
-                out[k] = self._improve_copy_fields(v, topic=topic, _budget=budget)
+                out[k] = self._improve_copy_fields(v, topic=topic, _budget=budget, claims=claims)
             elif (isinstance(v, str) and k in self._COPY_KEYS
                     and len(v.strip()) >= self._COPY_MIN_CHARS and budget[0] > 0):
                 budget[0] -= 1
-                out[k] = self.improve_before_showing(v, channel=channel, topic=topic)
+                out[k] = self.improve_before_showing(v, channel=channel, topic=topic,
+                                                     **({} if claims else {"claims": False}))
             else:
                 out[k] = v
         return out

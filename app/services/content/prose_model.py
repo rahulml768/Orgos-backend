@@ -46,6 +46,10 @@ EDITOR_PROVIDERS = _chain("EDITOR_LLM_PROVIDERS", "grok,gemini,deepseek,cerebras
 #: was an eighth of the cost and the checks the rest. An entry may name a model: "gemini:<model>".
 COPY_PROVIDERS = _chain("COPY_LLM_PROVIDERS", "")
 
+#: The first draft of a piece, when it should come from a stronger model than the rewrites around
+#: it: the draft decides what a post says, and the rewrites only fix it. Empty: COPY_PROVIDERS.
+DRAFT_PROVIDERS = _chain("DRAFT_LLM_PROVIDERS", "")
+
 #: The most a cut-off answer is retried with. DeepSeek V4 thinks inside the budget it
 #: answers from: an Alamo article asked for 16,000 tokens stopped at "...before anything
 #: is scheduled," and its coach's JSON lost its closing brace.

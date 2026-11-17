@@ -3261,10 +3261,11 @@ class EmployeeAgent:
     # ── Shared helpers for specialist agents ──────────────────────────────────
 
     def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800,
-                 writing: bool = False) -> dict:
+                 writing: bool | str = False) -> dict:
         """Structured extraction shared by specialist agents. Returns a dict (or {}),
         with a lenient salvage pass for truncated/garbled JSON. `writing` marks the call
-        that writes copy a person reads: it goes to the copy model when one is set."""
+        that writes copy a person reads: it goes to the copy model when one is set, and
+        "draft" - the first draft of a piece - to the draft model before that."""
         import json as _json, re as _re
         msgs = [{"role": "system", "content":
                  "You output ONLY valid JSON, no prose. Use [] / \"\" for unknown values."}]
@@ -3283,11 +3284,12 @@ class EmployeeAgent:
                 else f"{instruction}\n\nEVIDENCE:\n{evidence[:self._EVIDENCE_CHARS]}")
         msgs.append({"role": "user", "content": user})
         try:
-            from app.services.content.prose_model import COPY_PROVIDERS, prose_complete
-            if writing and COPY_PROVIDERS:
+            from app.services.content.prose_model import COPY_PROVIDERS, DRAFT_PROVIDERS, prose_complete
+            chain = (DRAFT_PROVIDERS if writing == "draft" and DRAFT_PROVIDERS else COPY_PROVIDERS) if writing else []
+            if chain:
                 # Falls back to the normal routing itself when every copy model fails.
                 raw = prose_complete(msgs, temperature=GROQ_TEMPERATURE_CHAT, max_tokens=max_tokens,
-                                     reasoning_effort="low", providers=COPY_PROVIDERS)
+                                     reasoning_effort="low", providers=chain)
             else:
                 resp = llm(msgs, None, GROQ_TEMPERATURE_CHAT, max_tokens=max_tokens)
                 raw = (resp.choices[0].message.content or "").strip()

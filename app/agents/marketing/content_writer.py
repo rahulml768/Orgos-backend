@@ -38,7 +38,7 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
 
 
     def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800,
-                 writing: bool = False) -> dict:
+                 writing: bool | str = False) -> dict:
         # Nested writing calls do not inherit the employee's specialty prompt.
         # Apply the same editorial standard to every format and revision.
         instruction += (
@@ -52,7 +52,7 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
             "Keep AI scores and process commentary out of the content itself."
         )
         return super().llm_json(instruction, evidence, max_tokens=max_tokens,
-                                **({"writing": True} if writing else {}))
+                                **({"writing": writing} if writing else {}))
 
     def _specialty_brief(self) -> str:
         return (

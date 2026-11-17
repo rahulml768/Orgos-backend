@@ -48,7 +48,7 @@ class WriterFormatsMixin:
             "hidden damage or replaces an in-person check. Return article text only: no "
             "AI status, detector claims or quality notes inside the paragraph."
         )
-        data = self._llm_json_ctx(instruction, sources, max_tokens=1600, writing=True,
+        data = self._llm_json_ctx(instruction, sources, max_tokens=1600, writing="draft",
                                   include_company_context=not supplied_only, critique_copy=False)
         draft = str(data.get("paragraph") or "").strip()
         if not draft:
@@ -137,7 +137,7 @@ class WriterFormatsMixin:
             "\"preview_text\": str, \"body\": str (full email copy), "
             "\"cta_text\": str, \"cta_url_placeholder\": str, \"send_day\": str}]}",
             recall_query=f"email sequence {purpose} brand voice",
-            max_tokens=3200, writing=True,
+            max_tokens=3200, writing="draft",
         )
         emails = data.get("emails") or []
         if not emails:
@@ -198,7 +198,7 @@ class WriterFormatsMixin:
             self._social_instruction(topic, platforms, args.get("posts_per_platform") or "2",
                                      args.get("tone") or "engaging", audience, language, pub),
             recall_query=f"social posts {topic} brand voice",
-            max_tokens=2800, writing=True,
+            max_tokens=2800, writing="draft", critique_copy=False,
         )
         posts = data.get("posts") or []
         if not posts:
@@ -214,6 +214,10 @@ class WriterFormatsMixin:
         posts = self.humanize_social(posts)
         posts = self.dedupe_within_platform(posts)
         # Read as a set once it is all written - see edit_social_set.
+        # The critic reads each post once, finished - not the draft and then the grown copy again -
+        # and before the set's editor and judge, so the last word is the stronger reader's.
+        if not self._task_targets_foreign_site():   # judged against who WE are, so not for another brand
+            posts = self._improve_copy_fields(posts, topic=topic, claims=False)
         posts = self.edit_social_set(posts, topic)
         posts = self.ground_social_urls(posts, source)
         posts = self.ensure_publish_language(posts, topic)
@@ -316,7 +320,7 @@ class WriterFormatsMixin:
             'Return JSON: {"posts": [{"platform": str, "post_number": str, '
             '"copy": str, "hashtags": str, "cta": str, "format_hint": str}]}',
             recall_query=f"social posts {topic}",
-            max_tokens=2800,
+            max_tokens=2800, critique_copy=False,
         )
         if retry.get("posts"):
             posts = self.merge_rewrite(posts, retry["posts"], [o["platform"] for o in over],
@@ -403,7 +407,7 @@ class WriterFormatsMixin:
             "testimonial/cta), \"heading\": str, \"content\": str}], "
             "\"headline\": str, \"summary\": str}",
             recall_query=f"case study {client} brand voice",
-            max_tokens=3000, writing=True,
+            max_tokens=3000, writing="draft",
         )
         sections = data.get("sections") or []
         if not sections:
@@ -450,7 +454,7 @@ class WriterFormatsMixin:
             f"{self._opt('audience', audience)}, angle: {angle}.\n"
             "Return JSON: {\"variants\": [{\"variant\": int, \"headline\": str, "
             "\"description\": str, \"cta\": str, \"hook\": str}]}",
-            recall_query=f"ad copy {channel} {product} brand voice", writing=True,
+            recall_query=f"ad copy {channel} {product} brand voice", writing="draft",
         )
         vs = data.get("variants") or []
         if not vs:
@@ -514,7 +518,7 @@ class WriterFormatsMixin:
             "Return JSON: {\"repurposed\": [{\"format\": str, \"title\": str, "
             "\"content\": str (full text), \"platform_notes\": str}]}",
             recall_query=f"repurpose {source_fmt} brand voice",
-            max_tokens=3200, writing=True,
+            max_tokens=3200, writing="draft",
         )
         items = data.get("repurposed") or []
         if not items:
