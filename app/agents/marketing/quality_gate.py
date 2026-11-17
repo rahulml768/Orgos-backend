@@ -103,9 +103,12 @@ class QualityGateMixin:
 
     _AUDIT_COPY = (
         "You check copy before a client publishes it. Report ONLY:\n"
-        "1. client_claim - anything said about the client company (what it offers, where "
-        "it works, how its crew works, who runs it, prices, timelines, guarantees) that the "
-        "material does not support.\n"
+        # Read as "the client's", our own articles went unchecked: one said our product sends
+        # clients automatic review reminders, which nothing on our site says it does.
+        "1. client_claim - anything said about the company the copy is for - ours, or the "
+        "client company named in a CLIENT block - (what it offers, what its product does or "
+        "includes, where it works, how its crew works, who runs it, prices, timelines, "
+        "security, guarantees) that the material does not support.\n"
         "2. invented_specific - a figure, price, duration, percentage, or a named law, "
         "agency, programme or person that appears in no source.\n"
         "3. brief - a requirement of the brief the copy breaks (title, format, ending). "
@@ -281,6 +284,66 @@ class QualityGateMixin:
             issues.append(f'{kind}: "{quote[:160]}" - {str(item.get("why") or "")[:200]}')
         return ("needs_revision" if issues else "reviewed"), issues
 
+    #: In an article of ours: the most product features it names, and the most of its body - in words,
+    #: before the FAQ and the close - that paragraphs about the product may take. Told "a fifth of the
+    #: article at most", one named twelve features, with the plan and its price, across four sections.
+    #: Counted by sections instead, a draft whose three product paragraphs were 15% of it was sent back
+    #: three times and never passed.
+    _ARTICLE_FEATURES = 4
+    _ARTICLE_PRODUCT_SHARE = 0.25
+
+    @staticmethod
+    def _named_features(text: str, features: list[str]) -> list[str]:
+        """The features from `features` that `text` names as a name - capitalised as the company
+        writes it, so "project management" in a sentence is not the feature "Project Management"."""
+        out: list[str] = []
+        for name in features:
+            stem = name.strip()
+            stem = stem[:-1] if len(stem) > 3 and stem.endswith("s") else stem
+            if stem and re.search(r"(?<![\w-])" + re.escape(stem) + r"s?(?![\w-])", text or "") and name not in out:
+                out.append(name)
+        return out
+
+    def _our_article_faults(self, text: str) -> list[str]:
+        """What an article of ours gets wrong about our place in it, as fixes: the features it names
+        past the limit, its share of the body past the limit, and a missing close. Counted,
+        because the brief already says "a fifth of the article at most" and a draft read past it."""
+        if not hasattr(self, "product_features") or self._task_targets_foreign_site():
+            return []
+        try:
+            from app.services.content import founder_voice
+            told = founder_voice.as_source(self.company_id)
+            material = str(self.claim_sources() or "")
+            features = self.product_features(material.replace(told, "") if told else material)
+            ours = (self._company_name() or "").strip()
+        except Exception as e:
+            log.debug(f"product share not counted: {e}")
+            return []
+        names = [n for n in features if n.strip()]
+        out: list[str] = []
+        named = self._named_features(text, names)
+        if len(named) > self._ARTICLE_FEATURES:
+            out.append(f"The article names {len(named)} of our product's features: {', '.join(named)}. Keep the "
+                       f"{self._ARTICLE_FEATURES} or fewer that carry its point and cut the rest whole - no list "
+                       "of them; the rest of the article is advice that stands on its own.")
+        faq = re.search(r"(?mi)^#{2,3}\s+(?:frequently asked questions|faqs?)\b", text or "")
+        body = (text or "")[:faq.start()] if faq else (text or "")
+        paras = [p.strip() for p in re.split(r"\n\s*\n", re.sub(r"(?m)^#.*$", "", body)) if p.strip()]
+        words = sum(len(p.split()) for p in paras) or 1
+        ours_paras = [p for p in paras if (ours and ours in p) or self._named_features(p, names)]
+        share = sum(len(p.split()) for p in ours_paras) / words
+        if words > 300 and share > self._ARTICLE_PRODUCT_SHARE:
+            out.append(f"Paragraphs about our product are {share:.0%} of the article before the FAQ, past a "
+                       f"{self._ARTICLE_PRODUCT_SHARE:.0%} share. Keep it where it is the natural answer and make "
+                       "the others advice a reader can use without it: "
+                       + " | ".join(f'"{p[:90]}"' for p in ours_paras[:5]))
+        # Told "a short close with one call to action", a draft ended on its last FAQ answer.
+        tail = (text or "")[-600:]
+        if ours and ours not in tail and not re.search(r"https?://|\b[\w-]+\.[a-z]{2,}\b", tail):
+            out.append(f"The article ends without its close. After the FAQ, add one short paragraph that says "
+                       f"what to do next, with one call to action to {ours}.")
+        return out
+
     def _check_copy(self, text: str, *, request: str, sources: str, keywords: list,
                     floor: int | None, expect_faq: bool = False, ceiling: int | None = None,
                     keyword_min: dict | None = None):
@@ -318,6 +381,8 @@ class QualityGateMixin:
         invented = (unsourced_claims(text, sources) + fabricated_proof(text, sources)
                     + unsourced_billing(text, sources))
         blocking += [f"Not in any source - remove it or make it general: {c}" for c in invented]
+        if expect_faq:   # an article; a case study is about the product by design
+            blocking += self._our_article_faults(text)
         # "[PLACEHOLDER - needs a real figure]" is the marker left on purpose where a fact
         # is missing - blocking it would push a fix round to invent the figure. It is
         # counted in the report instead. Any other bracketed note is the writer's own.
@@ -487,13 +552,15 @@ class QualityGateMixin:
         """The draft edited to `prompt`; "" when the edit adds a fact, drops a keyword or
         comes back cut off."""
         from app.services.content.editorial import refuse_edit
-        from app.services.content.prose_model import prose_complete
+        from app.services.content.prose_model import ARTICLE_PROVIDERS, prose_complete
+        # The writer revising its own copy, on the model that wrote it: on the general prose chain a
+        # weaker model was rewriting the stronger one's draft.
         out = self._unfence(prose_complete(
             [{"role": "system", "content": self._REVISE},
              {"role": "user", "content":
                  f"{brief}\n\nMATERIAL (the only source of facts):\n{material}"
                  f"\n\nINSTRUCTIONS:\n{prompt}\n\nTHE COPY TO REVISE:\n{draft}"}],
-            temperature=0.5, max_tokens=16000, thinking=False))
+            temperature=0.5, max_tokens=16000, thinking=False, providers=ARTICLE_PROVIDERS))
         refused = refuse_edit(draft, out, keywords) if out else "empty reply"
         if refused:
             log.info(f"revision not used: {refused}")

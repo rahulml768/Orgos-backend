@@ -79,6 +79,10 @@ def prose_complete(messages: list, *, temperature: float = 0.7,
                     kwargs["reasoning_effort"] = reasoning_effort
                 if not thinking and provider == "deepseek":
                     kwargs["thinking"] = False
+                # The same ask of a Gemini model that thinks: an article's ten calls spent 40,000 of
+                # their 55,000 output tokens deliberating, over half of what the article cost.
+                if not thinking and provider == "gemini" and model and not reasoning_effort:
+                    kwargs["reasoning_effort"] = "low"
                 if model:
                     kwargs["model_override"] = model
                 resp = _llm_call(True, provider_override=provider, **kwargs)

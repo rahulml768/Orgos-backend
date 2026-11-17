@@ -550,22 +550,29 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
         """What the article is and the rules it keeps - read by the writer and the coach."""
         limit = f", never more than {ceiling}" if ceiling else ""
         uses = "; ".join(f"'{k}' at least {n} times" for k, n in (keyword_min or {}).items())
+        # With no keyword named or researched the topic stood in for one, and a fourteen-word
+        # headline was worked into the opening as "must evaluate how agencies turn a client brief...".
+        keyword = kw if kw and kw.strip().lower() != topic.strip().lower() else ""
         return (
-            f"THE ASSIGNMENT: a full article titled or about '{topic}', target keyword "
-            f"'{kw}'{self._opt_list('secondary keywords', secondary)}"
+            f"THE ASSIGNMENT: a full article titled or about '{topic}'"
+            + (f", target keyword '{keyword}'" if keyword else "")
+            + f"{self._opt_list('secondary keywords', secondary)}"
             f"{self._opt('audience', audience)}, tone: {tone}, about {target} words{limit}.\n"
             f"{dest_brief}\n"
             "THE TITLE: when the founder gave the topic as a headline, that headline is the "
             "H1 exactly as they wrote it - nothing added to it, not even the keyword.\n"
             + (f"KEYWORD USE: {uses}.\n" if uses else "")
-            + "KEYWORDS: the target keyword goes in the H1 when the H1 is yours to write, and "
-            "once early, inside a sentence that develops the reader's problem - never as a "
-            "sentence of its own. Past that, a keyword appears only where it is the wording a "
-            "person would use; the same exact phrase repeated reads as written around a "
-            "keyword list, so later mentions say it the way people do. A keyword goes in a "
-            "subheading only when it is the question a reader would type. Never listed, never "
-            "bold. A keyword the founder named and the article leaves out is a brief not met.\n"
-            "HEADINGS promise what their section delivers: a heading that names tools, steps "
+            + ("KEYWORDS: the target keyword goes in the H1 when the H1 is yours to write, and "
+               "once early, inside a sentence that develops the reader's problem - never as a "
+               "sentence of its own. Past that, a keyword appears only where it is the wording a "
+               "person would use; the same exact phrase repeated reads as written around a "
+               "keyword list, so later mentions say it the way people do. A keyword goes in a "
+               "subheading only when it is the question a reader would type. Never listed, never "
+               "bold. A keyword the founder named and the article leaves out is a brief not met.\n"
+               if keyword or secondary else
+               "KEYWORDS: none was named. Write about the topic in the words a reader would use; "
+               "the headline is not repeated word for word in the body.\n")
+            + "HEADINGS promise what their section delivers: a heading that names tools, steps "
             "or costs is followed by those tools, steps or costs; otherwise the heading says "
             "what the section actually covers.\n"
             "WHEN THE ARTICLE IS OURS (no CLIENT block): it is useful to a reader who never "
@@ -652,7 +659,9 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
         "- For a company's article: one natural invitation to talk to the company mid-way, "
         "and a short close with one call to action - never labelled or headed as one.\n"
         "- '## Frequently Asked Questions' near the end: three or four questions as ### "
-        "headings, each answered in two or three sentences of advice.\n"
+        "headings, each answered in two or three sentences of advice. Ask only what the "
+        "material answers: a question it leaves open - security, compliance, an integration "
+        "it does not name - is left out, not answered in general terms.\n"
         "- When the material says who runs the company, a two-sentence author bio from "
         "those facts alone.\n"
         "- No AI status, word counts or notes in the article; no horizontal rules, emoji, em "
@@ -857,6 +866,26 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
             written[key] = out
         return out
 
+    #: The founder's answers, where they bear on the topic. Written from the site alone, an article
+    #: had no view of its own and opened on a generalisation about "operational friction".
+    _FOUNDER_BRIEF = (
+        "\nTHE FOUNDER'S OWN WORDS are in the material. Where they bear on the topic, the opening "
+        "starts from the founder's story or the moment on screen, told as what happened at this "
+        "company (never as a customer's), and the article argues the founder's view of what the "
+        "field gets wrong, with the reasoning, as its point of view. Retell them; add nothing to "
+        "them.\n")
+
+    def _founder_told(self) -> str:
+        """The founder's own answers for an article of ours; "" for a client's or when none were given."""
+        if self._task_targets_foreign_site():
+            return ""
+        try:
+            from app.services.content import founder_voice
+            return founder_voice.as_source(self.company_id)
+        except Exception as e:
+            log.debug(f"founder answers unavailable: {e}")
+            return ""
+
     def _write_blog_post_once(self, topic: str, args: dict, request: str):
 
         kw = args.get("target_keyword") or topic
@@ -896,6 +925,11 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
                 brief, evidence + self._serp_brief(serp)
                 + self._guidance_block(f"{topic} {self._task}"),
                 recall_query=f"blog post {topic} brand voice")
+        told = self._founder_told()
+        if told:
+            # In the material, so the checks count it as said; in the brief, so the article uses it.
+            brief += self._FOUNDER_BRIEF
+            grounding = f"{grounding}\n\n{told}"
         keywords = [k for k in [kw, *secondary] if k and k != topic]
         done = self._simple_article(topic, brief, grounding, target, keywords, floor, request,
                                     ceiling, keyword_min)
