@@ -18,13 +18,17 @@ def access(auth: dict, rbac: dict, *, write: bool = False) -> str:
     return auth['session']['active_company_id']
 
 
+def can_edit(rbac) -> bool:
+    return bool(rbac.get('is_full_access') or any(
+        str(d.get('name') or '').lower() == 'marketing' and d.get('authority_type') == 'head'
+        for d in rbac.get('departments', [])))
+
+
 def view(rows, rbac, setup=None):
     return {'documents': [dict(row, title=DOCUMENTS[row['document_key']]) for row in
                          sorted(rows, key=lambda row: list(DOCUMENTS).index(row['document_key']))],
             'setup': setup,
-            'can_edit': bool(rbac.get('is_full_access') or any(
-                str(d.get('name') or '').lower() == 'marketing' and d.get('authority_type') == 'head'
-                for d in rbac.get('departments', [])))}
+            'can_edit': can_edit(rbac)}
 
 
 @router.get('')
@@ -84,3 +88,32 @@ def edit_document(key: str, body: EditDocument, auth: dict = Depends(get_current
     except FoundationConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     return success(data=dict(row, title=DOCUMENTS[key]))
+
+
+class VoiceAnswer(BaseModel):
+    company_id: UUID
+    answer: str = Field(max_length=1200)  # founder_voice.MAX_CHARS
+
+
+@router.get('/voice')
+def get_founder_voice(auth: dict = Depends(get_current_user_with_session), rbac: dict = Depends(get_rbac_context)):
+    """The three questions only the founder can answer, with their answers so far."""
+    from app.services.content import founder_voice
+    company_id = access(auth, rbac)
+    return success(data={'questions': founder_voice.questions(company_id), 'can_edit': can_edit(rbac),
+                         'max_chars': founder_voice.MAX_CHARS})
+
+
+@router.put('/voice/{key}')
+def save_founder_voice(key: str, body: VoiceAnswer, auth: dict = Depends(get_current_user_with_session),
+                       rbac: dict = Depends(get_rbac_context)):
+    from app.services.content import founder_voice
+    company_id = access(auth, rbac, write=True)
+    same_workspace(company_id, body.company_id)
+    try:
+        item = founder_voice.save(company_id, key, body.answer)
+    except KeyError:
+        raise HTTPException(404, 'Unknown question')
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return success(data=item)

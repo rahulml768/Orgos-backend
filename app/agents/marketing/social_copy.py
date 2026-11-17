@@ -272,7 +272,88 @@ class SocialCopyMixin:
         block = self._brand_profile_block()
         if block:
             parts.append("OUR AGREED STRATEGY:\n" + block[:1500])
+        # The founder's own answers are something the company has said: a post retelling one is sourced.
+        try:
+            from app.services.content import founder_voice
+            told = founder_voice.as_source(self.company_id)
+            if told:
+                parts.append(told)
+        except Exception as e:
+            log.debug(f"founder answers unavailable: {e}")
         return "\n\n".join(parts)
+
+    #: Playbook angles per company: (what the documents were when read, when, the angles).
+    _ANGLE_CACHE: dict = {}
+    #: The playbook sections a post's way in is taken from, per document.
+    _ANGLE_SECTIONS = {"marketing_strategy": ("ideal customer", "messaging"),
+                       "competitor_analysis": ("stand apart", "how we win", "exposed"),
+                       "product_information": ("target customers",)}
+
+    @staticmethod
+    def _sections_about(markdown: str, words: tuple, limit: int = 2500) -> str:
+        """The "## " sections of a document whose heading names one of `words`."""
+        out = []
+        for part in re.split(r"(?m)^(?=## )", markdown or ""):
+            head = part.split("\n", 1)[0].lower()
+            if part.startswith("## ") and any(w in head for w in words):
+                out.append(part.strip())
+        return "\n\n".join(out)[:limit]
+
+    def post_angles(self, topic: str = "", turn: int = 0) -> list[str]:
+        """Ways into a post: the founder's own answers and what the playbook says the buyer feels,
+        doubts and weighs, taken in turn so every other post opens on the founder. Posts written from
+        the site alone all made the one point the site makes. `turn` moves where each list starts,
+        so one set does not open where the last did."""
+        founder: list[str] = []
+        try:
+            from app.services.content import founder_voice
+            founder = founder_voice.as_angles(self.company_id)
+        except Exception as e:
+            log.debug(f"founder answers unavailable: {e}")
+        playbook = self._playbook_angles(topic)
+        founder = founder[turn % len(founder):] + founder[:turn % len(founder)] if founder else []
+        playbook = playbook[turn % len(playbook):] + playbook[:turn % len(playbook)] if playbook else []
+        out: list[str] = []
+        for i in range(max(len(founder), len(playbook))):
+            out += founder[i:i + 1] + playbook[i:i + 1]
+        return out[:8]
+
+    def _playbook_angles(self, topic: str = "") -> list[str]:
+        import json as _json
+        import time
+        try:
+            from app.repositories.marketing_foundation_repository import MarketingFoundationRepository
+            docs = {d.get("document_key"): d for d in MarketingFoundationRepository().list(self.company_id) or []}
+        except Exception as e:
+            log.debug(f"playbook unavailable for angles: {e}")
+            return []
+        picked = {k: self._sections_about(str((docs.get(k) or {}).get("content") or ""), words)
+                  for k, words in self._ANGLE_SECTIONS.items()}
+        picked = {k: v for k, v in picked.items() if v}
+        if not picked:
+            return []
+        stamp = "|".join(f"{k}:{(docs[k] or {}).get('version')}:{(docs[k] or {}).get('updated_at')}" for k in sorted(picked))
+        topic = " ".join(str(topic or "").split())[:200]
+        hit = self._ANGLE_CACHE.get((self.company_id, topic.lower()))
+        if hit and hit[0] == stamp and time.time() - hit[1] < 6 * 3600:
+            return hit[2]
+        try:
+            # Read for the topic: angles read for the company in general were taken over the topic, and two
+            # of four posts asked about one feature never mentioned it.
+            about = f" about this topic: {topic}. Every angle must be a way into that topic" if topic else ""
+            out = self.llm_json(
+                f"From these playbook sections, list six different angles a social post for this company{about} could "
+                "take. Each is one line naming one: a pain the buyer feels, a doubt the buyer has with its "
+                "answer, how this company differs from the kind of alternative the buyer weighs (never a "
+                "rival's name), or a messaging pillar. Only what the sections say - no figure or name they do "
+                'not give. Return JSON {"angles": [str]}',
+                _json.dumps(picked, ensure_ascii=False)[:6500], max_tokens=1500)
+            angles = [" ".join(a.split())[:220] for a in (out.get("angles") or []) if isinstance(a, str) and a.strip()][:6]
+        except Exception as e:
+            log.debug(f"playbook angles not read: {e}")
+            angles = []
+        self._ANGLE_CACHE[(self.company_id, topic.lower())] = (stamp, time.time(), angles)
+        return angles
 
     def unsourced_claims(self, text: str) -> list[str]:
         """Claims this copy makes about US that our own sources do not support.
@@ -423,10 +504,12 @@ class SocialCopyMixin:
         plats = [str(p.get("platform") or "") for p in bad]
         sources = ""
         try:
-            sources = str(self.claim_sources() or "")[:3000]
+            # Whole: cut at 3000, the founder's answers at the end were missing from what the rewrite read.
+            sources = str(self.claim_sources() or "")[:9000]
         except Exception:
             pass
-        log.info("rewriting %s post(s) to remove claims the sources do not support", len(bad))
+        log.info("rewriting %s post(s) to remove claims the sources do not support: %s", len(bad),
+                 [(p.get("platform"), p.get("unsourced")) for p in bad])
         try:
             retry = self._llm_json_ctx(
                 "These posts make claims about the company that its own sources do not support. "
@@ -510,7 +593,7 @@ class SocialCopyMixin:
 
     def social_shape_brief(self, *, recent: list[str] | None = None,
                            announcement: bool = False,
-                           target_len: int | None = None) -> str:
+                           target_len: int | None = None, topic: str = "") -> str:
         """What a company's feed should read like. Shared, because both writers write one.
 
         Three things, and none of them is a template - a shape, not a script:
@@ -616,6 +699,26 @@ class SocialCopyMixin:
             "answered. When a post is about our product, say the outcome first and the feature "
             "as the reason it happens. Name at most two features in a post, and never walk two "
             "posts through the same steps.")
+        # Turned by what went out last, so the next set does not open where the last did. A count of
+        # recent posts stops moving once the feed is longer than the window it is read from.
+        turn = len(recent or []) + sum(map(ord, str((recent or [""])[0])[:40]))
+        try:
+            angles = self.post_angles(topic, turn)
+        except Exception as e:
+            log.debug(f"angles unavailable: {e}")
+            angles = []
+        if angles:
+            # Given as the subject, an angle replaced the topic: two of four posts asked about one
+            # feature never mentioned it. Given as a list to pick from "in order, skipping any that does
+            # not fit", the founder's sharpest line was skipped in every post: each post is now handed one.
+            parts.append(
+                "ANGLES - the topic stays what every post is about; an angle is only the way into it, in "
+                "place of the general angles above. The first post you return takes angle 1, the second "
+                "angle 2, and so on. A founder's angle is taken unless it has nothing to do with the topic, "
+                "and the post opens on it: retell or quote the founder's words, never add to them. A "
+                "playbook angle that does not fit the topic gives way to the next unused one. Put the number "
+                "of the angle each post takes in its \"angle\" field.\n"
+                + "\n".join(f"{n}. {a}" for n, a in enumerate(angles, 1)))
         if recent:
             parts.append(
                 "These are how our recent posts OPENED. Start differently - a different "
@@ -853,28 +956,38 @@ class SocialCopyMixin:
         """
         import json as _json
         from app.services.content import prose_model
-        from app.services.content.claim_checks import invented_in_rewrite, unsourced_claims as specifics
+        from app.services.content.claim_checks import (invented_in_rewrite, unsourced_claims as specifics,
+                                                        unsourced_time_amounts as times)
         live = [(i, p) for i, p in enumerate(posts or [])
                 if isinstance(p, dict) and str(p.get("copy") or "").strip()]
         # From the copy model only. Rewritten by the routing that runs the checks, a set came back
         # shorter and flatter than it went in: the weaker reader smoothing the stronger writer.
         if not live or not prose_model.COPY_PROVIDERS:
             return posts
+        about = " ".join(str(topic or "").split())[:200]
         try:
             data = self._llm_json_ctx(
                 "You are the editor reading this set of social posts before the founder sees it. "
-                "Fix only what breaks one of these, and return every post:\n"
+                + (f"Every post is about: {about}.\n" if about else "")
+                + "Fix only what breaks one of these, and return every post:\n"
                 "- Every sentence is complete and grammatical: no comma joining two sentences, "
                 "nothing ending on a word like 'and'.\n"
                 "- At most two product features named in a post: keep the two that carry its "
                 "point and cut the rest.\n"
+                "- Every post is about the topic above; one that drifted to something else is brought "
+                "back to it.\n"
+                "- The first line is one only this company could post. A slogan or an instruction any "
+                "company in the field could post unchanged is replaced by the post's own most specific "
+                "line: the founder's view, one concrete moment of the product, or what the problem "
+                "costs the reader today.\n"
                 "- Two posts on the same platform do not make the same point or walk through the "
                 "same steps: give the weaker one another angle - the outcome for the reader's "
                 "business, what the problem costs them today, one concrete scene, a proof point "
                 "from the facts, or an objection answered.\n"
                 "- The outcome for the reader comes before the feature that produces it.\n"
-                "- LinkedIn reads as short paragraphs with a blank line between them; X as one or "
-                "two tight sentences.\n"
+                # "One or two tight sentences" took a 210-character tweet down to 108.
+                "- LinkedIn reads as short paragraphs with a blank line between them; X as two or "
+                "three sentences that use most of its length.\n"
                 "Add no fact, number, name, price, offer or link that is not already in the post "
                 "or the facts given. Keep each post's platform and length band.\n"
                 'Return JSON: {"posts": [{"index": int, "copy": str}]}'
@@ -897,13 +1010,15 @@ class SocialCopyMixin:
             after = self.plain_social(row.get("copy")) if isinstance(row.get("copy"), str) else ""
             if not after.strip() or after == before:
                 continue
-            added = set(specifics(after, sources)) - set(specifics(before, sources))
-            if added or invented_in_rewrite(before, after, sources):
-                log.info(f"set edit dropped for post {row['index']}: it added {sorted(added)[:3]}")
+            added = sorted(set(specifics(after, sources)) - set(specifics(before, sources))
+                           | set(times(after, sources)) - set(times(before, sources)))
+            made_up = invented_in_rewrite(before, after, sources)
+            if added or made_up:
+                log.info(f"set edit dropped for post {row['index']}: it added {(added + made_up)[:3]}")
                 continue
             out[row["index"]]["copy"] = after
             indices.discard(row["index"])
-        return self._sharpen_set(self._two_features_at_most(out, topic, sources), topic, sources)
+        return self._sharpen_set(self._fix_set_faults(out, topic, sources), topic, sources)
 
     #: Out of ten: a post under this goes back once more, with the one change that would raise it most.
     _PREMIUM_SCORE = 8.5
@@ -1018,56 +1133,255 @@ class SocialCopyMixin:
                 posts[row["index"]]["copy"] = after
         return posts
 
-    def _two_features_at_most(self, posts: list, topic: str, sources: str) -> list:
-        """Posts naming more than two features, rewritten with the list in front of the writer.
+    #: Under this share of its platform's target, a post is sent back to be written to length. The
+    #: editor and the claim rewrite each cut posts that grow_thin had grown: a tweet ended at 108 of 200.
+    _SHORT_SHARE = 0.8
 
-        Told "at most two features" in the brief and again by the editor, a post still named
-        eight. A rule the writer is given is weaker than a count it is shown, so the features
-        are counted first - a cheap read - and only a post over two is written again."""
-        import json as _json
-        from app.services.content.claim_checks import invented_in_rewrite, unsourced_claims as specifics
-        live = [(i, p) for i, p in enumerate(posts) if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+    @staticmethod
+    def _said_twice(live: list, common: str = "") -> dict[int, str]:
+        """Per post, a phrase it shares with an earlier post on the same platform: two LinkedIn posts in
+        one set both ended "no credit card required to start" and both said "review and adjust every
+        detail before finalizing". Words of the topic and the company's name are expected in every post
+        and do not count; a phrase counts when it carries two words of its own."""
+        skip = set(re.findall(r"[a-z0-9$']+", (common or "").lower()))
+        out: dict[int, str] = {}
+        seen: dict[str, list] = {}
+        for i, p in live:
+            words = re.findall(r"[a-z0-9$']+", str(p.get("copy") or "").lower())
+            plat = str(p.get("platform") or "").strip().lower()
+            for earlier in seen.get(plat, []):
+                grams = {tuple(earlier[k:k + 4]) for k in range(len(earlier) - 3)}
+                hit = [k for k in range(len(words) - 3) if tuple(words[k:k + 4]) in grams
+                       and sum(len(w) > 3 and w not in skip for w in words[k:k + 4]) >= 2]
+                spans: list[str] = []
+                for k in hit:
+                    if k - 1 not in hit:      # the start of a run of shared four-word steps
+                        end = k
+                        while end + 1 in hit:
+                            end += 1
+                        spans.append(" ".join(words[k:end + 4]))
+                if spans:
+                    out[i] = '" and "'.join(sorted(spans, key=lambda t: -len(t.split()))[:2])
+                    break
+            seen.setdefault(plat, []).append(words)
+        return out
+
+    #: Feature names per company, read off its own material: (what that material was, when, the names).
+    _FEATURE_CACHE: dict = {}
+
+    @staticmethod
+    def _feature_key(text: str) -> str:
+        """A feature name as compared: lower case, each word without a trailing s ("Kanban board" is
+        "Kanban Boards")."""
+        return " ".join(w[:-1] if len(w) > 3 and w.endswith("s") else w
+                        for w in re.findall(r"[a-z0-9]+", (text or "").lower()))
+
+    def product_features(self, material: str) -> list[str]:
+        """The names of the product's features, as the company's own material writes them. Read once and
+        kept: counting what a post names is then the same count every time, which a model reading each
+        post was not - in one run it found no feature in a post naming four."""
+        import hashlib
+        import time
+        material = (material or "").strip()
+        if not material:
+            return []
+        stamp = hashlib.sha1(material.encode("utf-8")).hexdigest()
+        hit = self._FEATURE_CACHE.get(getattr(self, "company_id", ""))
+        if hit and hit[0] == stamp and time.time() - hit[1] < 6 * 3600:
+            return hit[2]
         try:
-            counted = self.llm_json(
-                "For each post, list the features of the company's own product it names: a named part "
-                "of the product, a capability or a plan inclusion. A benefit, a price or the company's "
-                'name is not a feature. Return JSON: {"posts": [{"index": int, "features": [str]}]}',
+            out = self.llm_json(
+                "List the names of this product's features as the material below writes them. A feature is a "
+                "part of the product a buyer could use on its own: a named tool or module, or an integration "
+                "with another product. Not a plan, a price, a benefit, or the company's or product's own name. "
+                'Return JSON: {"features": [str]}', material[:8000], max_tokens=1200)
+            names = [" ".join(str(n).split())[:60] for n in (out.get("features") or []) if str(n).strip()][:40]
+        except Exception as exc:
+            log.debug(f"feature names not read: {exc}")
+            names = []
+        self._FEATURE_CACHE[getattr(self, "company_id", "")] = (stamp, time.time(), names)
+        return names
+
+    def _features_in(self, copy: str, features: list[str]) -> list[str]:
+        """The features from `features` that `copy` names, each once."""
+        text = f" {self._feature_key(copy)} "
+        out: list[str] = []
+        for name in features:
+            key = self._feature_key(name)
+            if key and f" {key} " in text and name not in out:
+                out.append(name)
+        return out
+
+    def _fix_set_faults(self, posts: list, topic: str, sources: str) -> list:
+        """The faults a read of the finished set keeps finding, shown to the writer instead of asked about.
+
+        Told "at most two features" in the brief and again by the editor, a post still named five; told
+        the topic, one of four posts about a feature never named it; the editor and the claim rewrite
+        each cut posts the brief had sized. A rule the writer is given is weaker than a fault it is shown.
+        So the features a post names are counted against the company's own list of them; a cheap read
+        finds the names it gives and whether it is on the topic; its length, any amount of time it
+        states without a source and any phrase it repeats from a post on the same platform are measured;
+        and only a post with a fault is written again, told which. A fix that names more features than
+        the post did is not taken: told to write a short post to length, the writer filled it with them.
+        Each read is logged, so a fault that gets through can be traced to the step that let it.
+
+        Whether a first line is one any company could post is left to the editor. Asked here, the cheap
+        read called the founder's own story a slogan in two runs of three."""
+        import json as _json
+        from app.services.content.claim_checks import (invented_in_rewrite, unsourced_claims as specifics,
+                                                        unsourced_time_amounts)
+        live = [(i, p) for i, p in enumerate(posts) if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+        if not live:
+            return posts
+        about = " ".join(str(topic or "").split())[:200]
+        try:
+            read = self.llm_json(
+                ((f"For each post, 'on_topic' is false when the post is not about this topic: {about}. ")
+                 if about else "For each post, ")
+                + "'names' lists every other company, product, app or person the post names by name.\n"
+                'Return JSON: {"posts": [{"index": int, "on_topic": bool, "names": [str]}]}',
                 _json.dumps([{"index": i, "copy": p.get("copy")} for i, p in live], ensure_ascii=False),
                 max_tokens=1500)
         except Exception as exc:
-            log.debug(f"feature count unavailable: {exc}")
-            return posts
-        over = {}
-        for row in (counted.get("posts") if isinstance(counted, dict) else None) or []:
-            if isinstance(row, dict) and type(row.get("index")) is int and 0 <= row["index"] < len(posts):
-                names = [str(f).strip() for f in row.get("features") or [] if str(f).strip()]
-                if len(names) > 2:
-                    over[row["index"]] = names
-        if not over:
+            log.debug(f"set read unavailable: {exc}")
+            read = {}
+        rows = {r["index"]: r for r in (read.get("posts") if isinstance(read, dict) else None) or []
+                if isinstance(r, dict) and type(r.get("index")) is int}
+        bands, caps = self.post_targets(), self.account_post_limits()
+        aims: dict[int, tuple] = {}
+        # The features are the company's: the founder's answers tell the story of the tools it replaced.
+        try:
+            from app.services.content import founder_voice
+            told = founder_voice.as_source(self.company_id)
+        except Exception:
+            told = ""
+        features = self.product_features((sources or "").replace(told, "") if told else (sources or ""))
+        main = [f for f in features if f" {self._feature_key(f)} " in f" {self._feature_key(about)} "]
+        try:
+            ours = str(getattr(self, "_company_name", lambda: "")() or "").strip().lower()
+        except Exception:
+            ours = ""
+        said_twice = self._said_twice(live, f"{about} {ours}")
+        everything = f"{sources or ''} {about}".lower()
+        faults: dict[int, list[str]] = {}
+        for i, p in live:
+            row, copy = rows.get(i) or {}, str(p.get("copy") or "")
+            named = self._features_in(copy, features)
+            plat = str(p.get("platform") or "").strip().lower()
+            lo, hi = bands.get(plat) or (0, 0)
+            # Counted as published, hashtags and all: a tweet written to its band went over 280 with its tags,
+            # and the cut that followed was made by the weaker reader and flattened its first line.
+            cap, tags = caps.get(plat) or 0, str(p.get("hashtags") or "").strip()
+            published = self._published_length(copy, tags)
+            room = int(cap * 0.9) - (published - len(copy)) if cap else 0
+            if hi:
+                aims[i] = (min(lo, room), min(hi, room)) if room > 0 else (lo, hi)
+            found = []
+            if cap and published > cap:
+                found.append(f"It is {published} characters with its hashtags and the limit is {cap}. Cut a sentence "
+                             f"so it lands under {int(cap * 0.9)} with them; keep the hashtags and the first line.")
+            if len(named) > 2:
+                keep = f" - {main[0]} first -" if main and main[0] in named else ""
+                found.append(f"It names {len(named)} features: {', '.join(named)}. Keep the two that best carry "
+                             f"its point{keep} and say what they do for the reader; cut the others whole - no "
+                             "list of them, no 'and more'.")
+            for said in unsourced_time_amounts(copy, sources)[:1]:
+                found.append(f"It says \"{said}\", an amount of time no fact gives. Say what happens without "
+                             "putting a time on it.")
+            # The founder wrote "a chat app" and the post said a real one's name. The read finds names; whether
+            # one is ours to say is decided here, against what the company and the founder actually wrote.
+            strange = [str(n).strip() for n in row.get("names") or []
+                       if str(n).strip() and str(n).strip().lower() not in everything and copy.count(str(n).strip())]
+            if strange:
+                found.append(f"It names {', '.join(strange[:3])}, which no fact gives. Say it without the name.")
+            if said_twice.get(i):
+                found.append(f"It repeats \"{said_twice[i]}\" from another post on the same platform. Say that part "
+                             "differently or leave it to the other post.")
+            if about and row.get("on_topic") is False:
+                found.append(f"It is not about the topic: {about}. Bring it back to that topic.")
+            if lo and len(copy) < lo * self._SHORT_SHARE:
+                found.append(f"It is {len(copy)} characters and this platform aims for {lo}-{hi}. Write it to "
+                             "that length with what it is missing - a moment from the reader's day, or what the "
+                             "problem costs them - not with another feature and not with filler.")
+            log.info(f"set read: post {i} {p.get('platform')} angle={p.get('angle')} chars={len(copy)} "
+                     f"features={named} on_topic={row.get('on_topic')} names={strange} "
+                     f"repeats={said_twice.get(i, '')!r} faults={len(found)} opens={copy[:70]!r}")
+            if found:
+                faults[i] = found
+        if not faults:
             return posts
         try:
+            # The aim goes with each post: a post cut down to two features came back at 426 of a 700 aim.
             data = self._llm_json_ctx(
-                "Each post below names more than two features of our product; the list is under "
-                "'features'. Rewrite each to name only the two that best carry its point and say what "
-                "they do for the reader. Cut the others whole - no list of them, no 'and more'. Keep the "
-                "platform, the opening line, the length band and every fact that stays. Add no fact.\n"
+                "Each post below has the faults listed under 'fix'. Make those changes and nothing else: keep its "
+                "platform, its opening line and every fact that stays, and land it inside its 'aim' in "
+                "characters. Name no feature the post does not already name. Add no fact, number, name, price, "
+                "offer or link that is not in the post or the facts given.\n"
                 'Return JSON: {"posts": [{"index": int, "copy": str}]}'
                 + self._posts_block(_json.dumps([{"index": i, "platform": posts[i].get("platform"), "copy": posts[i].get("copy"),
-                                       "features": names} for i, names in over.items()], ensure_ascii=False)),
+                                       "fix": found, **({"aim": f"{aims[i][0]}-{aims[i][1]}"} if aims.get(i) else {})}
+                                      for i, found in faults.items()], ensure_ascii=False)),
                 recall_query=f"social posts {topic}", max_tokens=3200, critique_copy=False, writing=True)
         except Exception as exc:
-            log.warning(f"feature rewrite unavailable: {exc}")
+            log.warning(f"set fix unavailable: {exc}")
             return posts
         for row in (data.get("posts") if isinstance(data, dict) else None) or []:
-            if not isinstance(row, dict) or row.get("index") not in over:
+            if not isinstance(row, dict) or row.get("index") not in faults:
                 continue
             before = str(posts[row["index"]].get("copy") or "")
             after = self.plain_social(row.get("copy")) if isinstance(row.get("copy"), str) else ""
-            if not after.strip() or set(specifics(after, sources)) - set(specifics(before, sources)) \
-                    or invented_in_rewrite(before, after, sources):
+            if not after.strip():
+                continue
+            added = sorted(set(specifics(after, sources)) - set(specifics(before, sources)))
+            made_up = invented_in_rewrite(before, after, sources)
+            now = self._features_in(after, features)
+            more = [f for f in now if f not in self._features_in(before, features)]
+            # Told to reach its length with "a moment from the reader's day", a fix wrote "you spent an hour".
+            took = [t for t in unsourced_time_amounts(after, sources) if t not in unsourced_time_amounts(before, sources)]
+            if added or made_up or took or (more and len(now) > 2):
+                log.info(f"set fix dropped for post {row['index']}: it added {(added + made_up + took + more)[:3]}")
                 continue
             posts[row["index"]]["copy"] = after
         return posts
+
+    def rewrite_over_limit(self, posts: list, topic: str = "") -> list:
+        """One rewrite of the posts over their platform's limit, sent alone and put back by index.
+
+        Sent as the whole set cut at 2,500 characters, the last tweet of four fell off the end: the model
+        rewrote the tweet it could see, that went back in the missing one's place, and the set went out
+        with the same tweet twice, both numbered 1. Run after enforce_post_limits has marked them."""
+        import json as _json
+        limits = self.account_post_limits()
+        idx = [i for i, p in enumerate(posts or []) if isinstance(p, dict) and p.get("over_limit_by")]
+        if not idx:
+            return posts
+        items = []
+        for i in idx:
+            cap = limits.get(str(posts[i].get("platform") or "").strip().lower()) or 0
+            # AIM UNDER THE CAP: asked to fit 280, a rewrite came back at 301, then 288.
+            items.append({"index": i, "platform": posts[i].get("platform"), "copy": posts[i].get("copy"),
+                          "hashtags": posts[i].get("hashtags"), "length_with_hashtags": posts[i].get("char_count"),
+                          **({"write_under": int(cap * 0.9)} if cap else {})})
+        try:
+            data = self._llm_json_ctx(
+                "These posts are too long to publish: each is over its platform's limit counted WITH its hashtags. "
+                "Rewrite each to land under its 'write_under' characters with its hashtags, keeping the same point "
+                "and the same voice. Do not drop the hashtags to make room - cut a sentence.\n"
+                'Return JSON: {"posts": [{"index": int, "copy": str, "hashtags": str}]}'
+                + self._posts_block(_json.dumps(items, ensure_ascii=False)),
+                recall_query=f"social posts {topic}", max_tokens=2800, critique_copy=False)
+        except Exception as exc:
+            log.warning(f"over-limit rewrite unavailable: {exc}")
+            return posts
+        out = list(posts)
+        for row in (data.get("posts") if isinstance(data, dict) else None) or []:
+            if not isinstance(row, dict) or row.get("index") not in idx or not str(row.get("copy") or "").strip():
+                continue
+            tags = row.get("hashtags")
+            out[row["index"]] = {**out[row["index"]], "copy": row["copy"],
+                                 **({"hashtags": tags} if isinstance(tags, str) and tags.strip() else {})}
+        log.info(f"over-limit rewrite for post(s) {idx}")
+        return self.strip_social_dashes(out)
 
     def account_post_limits(self) -> dict:
         """Platform limits for THIS workspace: the defaults, with any override applied.

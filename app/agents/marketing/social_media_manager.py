@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import re
 
-import json
 
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.marketing.content_base import ContentBaseAgent
@@ -1728,7 +1727,7 @@ class SocialMediaManager(ContentBaseAgent):
             + f"{('Source copy: ' + source[:500]) if source else 'Use existing copy from context.'}\n"
             # One brief for both writers - see ContentBase.social_shape_brief.
             + self.social_shape_brief(recent=recent, announcement=announce,
-                                      target_len=asked_len or None) + "\n\n"
+                                      target_len=asked_len or None, topic=topic) + "\n\n"
             + publish_language_instruction(self._task or "", topic) + "\n"
             # THE CEILINGS THIS ACCOUNT HAS. This sentence used to name 3000/280/2200
             # while the brief above it named whatever the account actually has - two
@@ -1804,6 +1803,7 @@ class SocialMediaManager(ContentBaseAgent):
         if not self._task_targets_foreign_site():   # judged against who WE are, so not for another brand
             posts = self._improve_copy_fields(posts, topic=topic, claims=False)
         posts = self.edit_social_set(posts, topic)
+        posts = self.strip_social_dashes(posts)   # the editor writes them back in
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
         )
@@ -1816,29 +1816,9 @@ class SocialMediaManager(ContentBaseAgent):
         trimmed: list = []
         over = self.enforce_post_limits(posts, self.account_post_limits())
         if over:
-            detail = "; ".join(
-                f"{o['platform']} is {o['actual']} characters against a {o['limit']} "
-                # AIM UNDER THE CAP. Asked to fit 280 the rewrite came back at 301, then
-                # 288 - a model writing to a ceiling lands on it or just past it. A target
-                # with headroom is the same instruction with room to be slightly wrong.
-                f"limit - rewrite it to land under {int(o['limit'] * 0.9)} characters"
-                for o in over)
-            retry = self._llm_json_ctx(
-                f"These posts are too long to publish: {detail}.\n"
-                "Rewrite ONLY those, keeping the same point and the same voice, short "
-                "enough to fit WITH their hashtags. Do not drop the hashtags to make "
-                "room - cut the sentence.\n"
-                f"The posts: {json.dumps(posts)[:2500]}\n"
-                'Return JSON: {"posts": [{"platform": str, "copy": str, "hashtags": str, '
-                '"format": str, "char_count": str, "cta": str}]}',
-                recall_query=f"social posts {topic}",
-                max_tokens=2800, critique_copy=False,
-            )
-            if retry.get("posts"):
-                posts = self.merge_rewrite(posts, retry["posts"],
-                                           [o["platform"] for o in over],
-                                           [i for i, p in enumerate(posts) if isinstance(p, dict) and p.get("over_limit_by")])
-                posts = self.strip_social_dashes(posts)
+            detail = "; ".join(f"{o['platform']} is {o['actual']} characters against a {o['limit']} limit"
+                               for o in over)
+            posts = self.rewrite_over_limit(posts, topic)   # sent alone and put back by index
             over = self.enforce_post_limits(posts, self.account_post_limits())
             if over:
                 # The rewrite has had its turn and the post still cannot be published.

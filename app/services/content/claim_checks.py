@@ -201,6 +201,33 @@ _ANON_CUSTOMER_RE = re.compile(
     r"(?:startup|client|customer|company|business|brand|team|agency|smb|firm)s?\b",
     re.IGNORECASE,
 )
+#: A result told as having happened. "When a client sends a brief, the tool automatically lists the
+#: subtasks" is a scenario, not a customer's result: read with any outcome word in the next 240
+#: characters, every rewrite of an agency's post that kept "a client" was thrown away as invented.
+_TOLD_RESULT_RE = re.compile(
+    r"\b(cut|lifted|doubled|tripled|halved|reduced|accelerated|shrank|shrunk|saved|grew|boosted|"
+    r"increased|slashed|automated|onboarded|lowered|improved|helped)\b", re.IGNORECASE)
+
+
+#: An amount of time spelled out: "the first hour", "half a day". Figures in digits are caught with
+#: every other number; in words, "eats up the first hour of every new project" went out with no
+#: source for the hour. Only hours and whole days, so "three posts a week" is not read as one.
+_TIME_AMOUNT_RE = re.compile(
+    r"\b(?:an?|one|two|three|four|five|six|several|the first|half an?|an extra)\s+hours?\b"
+    r"|\b(?:half a|a full|a whole|an entire)\s+(?:day|week)\b", re.IGNORECASE)
+
+
+def unsourced_time_amounts(text: str, sources: str) -> list[str]:
+    """Amounts of time in `text`, in words, that `sources` never gives."""
+    src = (sources or "").lower()
+    return [m.group(0) for m in _TIME_AMOUNT_RE.finditer(text or "") if m.group(0).lower() not in src]
+
+
+def _sentence_around(text: str, start: int, end: int) -> str:
+    """The sentence that holds text[start:end]."""
+    left = max(text.rfind(c, 0, start) for c in ".!?\n") + 1
+    rights = [i for i in (text.find(c, end) for c in ".!?\n") if i != -1]
+    return text[left:min(rights) if rights else len(text)]
 
 
 #: A bracketed note left in long copy - anything in square brackets that is not a link.
@@ -273,8 +300,7 @@ def invented_in_rewrite(before: str, after: str, sources: str) -> list[str]:
         phrase = m.group(0)
         if phrase.lower() in old.lower() or phrase.lower() in src_low:
             continue
-        tail = new[m.end():m.end() + 240]
-        if _RESULT_VERB_RE.search(tail) or _RESULT_VERB_RE.search(new[max(0, m.start() - 120):m.start()]):
+        if _TOLD_RESULT_RE.search(_sentence_around(new, m.start(), m.end())):
             out.append(f"invented customer result for {phrase!r}")
             break
 
@@ -325,10 +351,12 @@ def fabricated_proof(text: str, sources: str) -> list[str]:
         if nums and not all(n in src_nums for n in nums):
             add(f"unsourced scale claim: \"{m.group(0).strip()}\"")
 
-    # 5. Unquantified social-proof/endorsement claims - only legitimate with a real
-    #    testimonial in the sources, which (by 2 and 3 finding none) there is not.
+    # 5. Unquantified social-proof/endorsement claims - only legitimate when the company says
+    #    it itself. A site reading "Trusted by 500+ teams" had every post that repeated it
+    #    thrown away as invented; a number added to it is still caught by 4.
     for m in _SOCIAL_PROOF_RE.finditer(text):
-        add(f"unbacked social-proof claim: \"{m.group(0).strip()}\"")
+        if m.group(0).strip().lower() not in src_low:
+            add(f"unbacked social-proof claim: \"{m.group(0).strip()}\"")
     return out
 
 

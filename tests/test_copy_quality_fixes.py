@@ -162,30 +162,156 @@ def test_the_set_edit_keeps_fixes_and_drops_an_edit_that_adds_a_fact(monkeypatch
     assert posts[0]["copy"] == "Our Co takes that brief, builds subtasks."   # the caller's list is not changed in place
 
 
+def _reads(features, rows):
+    """A stand-in for the cheap reads: the company's feature list, then the per-post read."""
+    asked = []
+
+    def llm_json(instruction, evidence="", **k):
+        asked.append(instruction)
+        return {"features": features} if "names of this product's features" in instruction else {"posts": rows}
+    return llm_json, asked
+
+
 def test_a_post_naming_more_than_two_features_is_rewritten_with_the_list_in_front_of_it():
     w = Writer()
+    w._FEATURE_CACHE = {}
+    w.post_targets = lambda *a: {}
     w.claim_sources = lambda: "Our Co has Task Builder, Team Chat, Client Portals and Boards."
     stacked = "Our Co gives you Task Builder, Team Chat, Client Portals and Boards in one place."
     posts = [{"platform": "LinkedIn", "copy": stacked}, {"platform": "Twitter", "copy": "Task Builder plans the brief."}]
     sent = {}
-    w.llm_json = lambda instruction, evidence="", **k: {"posts": [
-        {"index": 0, "features": ["Task Builder", "Team Chat", "Client Portals", "Boards"]},
-        {"index": 1, "features": ["Task Builder"]}]}
+    # Counted against the company's own list, by code: the same count every time.
+    w.llm_json, asked = _reads(["Task Builder", "Team Chat", "Client Portals", "Boards"], [])
 
     def rewrite(instruction, evidence="", **kw):
         sent["evidence"], sent["writing"], sent["facts"] = instruction, kw.get("writing"), evidence
         return {"posts": [{"index": 0, "copy": "Task Builder turns the brief into a plan, and Client Portals keep the client in it."}]}
     w._llm_json_ctx = rewrite
-    out = w._two_features_at_most(posts, "briefs", w.claim_sources())
+    out = w._fix_set_faults(posts, "how Task Builder plans a brief", w.claim_sources())
     assert out[0]["copy"].startswith("Task Builder turns the brief") and out[1]["copy"] == "Task Builder plans the brief."
-    # Only the post over two goes back, with its features listed, to the copy model.
-    assert '"Boards"' in sent["evidence"] and "plans the brief" not in sent["evidence"] and sent["writing"] is True
+    # Only the post over two goes back, with its features listed and the topic's own first, to the copy model.
+    assert "4 features: Task Builder, Team Chat, Client Portals, Boards." in sent["evidence"]
+    assert "Task Builder first" in sent["evidence"] and "plans the brief" not in sent["evidence"] and sent["writing"] is True
     # In the instruction, which is never cut: as evidence the posts went after the whole company context and were.
     assert "Boards" not in sent["facts"]
     # A rewrite that adds a figure is not taken.
     w._llm_json_ctx = lambda *a, **k: {"posts": [{"index": 0, "copy": "Task Builder and Team Chat, used by 9,000 teams."}]}
     posts[0]["copy"] = stacked
-    assert w._two_features_at_most(posts, "briefs", w.claim_sources())[0]["copy"] == stacked
+    assert w._fix_set_faults(posts, "briefs", w.claim_sources())[0]["copy"] == stacked
+    # The list is read once for the same material.
+    assert sum("names of this product's features" in a for a in asked) == 1
+
+
+def test_a_post_off_the_topic_far_too_short_or_putting_a_time_on_things_is_told_which_and_fixed():
+    w = Writer()
+    w._FEATURE_CACHE = {}
+    w.post_targets = lambda *a: {"twitter": (200, 260), "linkedin": (700, 1300)}
+    w.account_post_limits = lambda: {"twitter": 280, "linkedin": 3000}
+    w.claim_sources = lambda: "Our Co turns a brief into subtasks. Client Portals show progress. Kanban Boards."
+    long_li = "Our Co turns a brief into subtasks with owners and dates. " * 13
+    full_tweet = "Our Co turns a brief into subtasks with owners and dates, so every kickoff starts on time. " * 3
+    posts = [{"platform": "Twitter", "copy": "Keep clients informed. Client portals show progress."},
+             {"platform": "LinkedIn", "copy": long_li},
+             {"platform": "LinkedIn", "copy": long_li + "It eats up the first hour of every project."},
+             {"platform": "LinkedIn", "copy": long_li + "Task Builder, Client Portals, a Kanban board and one workspace."},
+             {"platform": "Twitter", "copy": full_tweet.strip(), "hashtags": "#AgencyOps #SaaS"}]
+    w.llm_json, _ = _reads(["Task Builder", "Client Portals", "Kanban Boards", "Team Chat"], [
+        {"index": 0, "on_topic": False}, {"index": 1, "on_topic": True},
+        {"index": 2, "on_topic": True}, {"index": 3, "on_topic": True}, {"index": 4, "on_topic": True}])
+    sent = {}
+
+    def rewrite(instruction, evidence="", **kw):
+        sent["instruction"] = instruction
+        return {"posts": [{"index": 0, "copy": "A brief should not wait a morning. Our Co turns a brief into subtasks."},
+                          {"index": 2, "copy": long_li + "It eats into the start of every project."},
+                          # Written to length with a time no source gives: not taken.
+                          {"index": 4, "copy": "You spent an hour on setup. Our Co turns a brief into subtasks."},
+                          # Told to reach its length, a post filled itself with features: not taken.
+                          {"index": 3, "copy": long_li + "Client Portals, Kanban Boards, Task Builder and Team Chat."}]}
+    w._llm_json_ctx = rewrite
+    out = w._fix_set_faults(posts, "turning a brief into subtasks", w.claim_sources())
+    told = sent["instruction"]
+    # Off the topic, far under the platform's aim, and a time no source gives are each named for that post.
+    assert "not about the topic: turning a brief into subtasks" in told
+    assert "characters and this platform aims for 200-260" in told and '"aim": "200-252"' in told
+    # A tweet over 280 with its hashtags is cut by the copy model, aiming under the limit with room for its tags.
+    assert "with its hashtags and the limit is 280" in told and '"aim": "200-234"' in told
+    assert "not with another feature" in told and "Name no feature the post does not already name" in told
+    assert 'It says \\"the first hour\\"' in told
+    # "a Kanban board" is the company's "Kanban Boards"; "one workspace" is not a feature.
+    assert "3 features: Task Builder, Client Portals, Kanban Boards." in told
+    # The post with no fault is not sent.
+    assert '"index": 1,' not in told and '"index": 2,' in told
+    assert out[0]["copy"].startswith("A brief should not wait") and out[2]["copy"].endswith("start of every project.")
+    assert out[1]["copy"] == long_li and out[3]["copy"].endswith("a Kanban board and one workspace.")
+    assert out[4]["copy"] == full_tweet.strip()
+
+
+def test_a_name_no_source_gives_and_a_line_said_twice_on_one_platform_are_sent_back():
+    w = Writer()
+    w._FEATURE_CACHE = {}
+    w.post_targets = lambda *a: {}
+    w.claim_sources = lambda: "Our Co turns a brief into subtasks. The founder: we explained it again in a chat app."
+    li1 = "We explained every brief again in Chatterbox. Our Co turns a brief into subtasks, no credit card required to start."
+    li2 = "Our Co turns a brief into subtasks for the whole team, with no credit card required to start today."
+    tweet = "Our Co turns a brief into subtasks, no credit card required to start."
+    posts = [{"platform": "LinkedIn", "copy": li1}, {"platform": "LinkedIn", "copy": li2}, {"platform": "Twitter", "copy": tweet}]
+    w.llm_json, _ = _reads([], [
+        {"index": 0, "on_topic": True, "names": ["Chatterbox", "Our Co"]},
+        {"index": 1, "on_topic": True, "names": []}, {"index": 2, "on_topic": True, "names": []}])
+    sent = {}
+    w._llm_json_ctx = lambda instruction, evidence="", **kw: sent.setdefault("told", instruction) and {}
+    w._fix_set_faults(posts, "turning a brief into subtasks", w.claim_sources())
+    told = sent["told"]
+    # The founder said "a chat app"; a real one's name is not ours to add. Our own name is.
+    assert "It names Chatterbox, which no fact gives" in told and "Our Co, which" not in told
+    # The second LinkedIn post repeats the first's sign-off; the tweet is on another platform and is not sent.
+    assert 'repeats \\"no credit card required to start' in told and '"index": 2' not in told
+
+
+def test_only_the_post_over_its_limit_is_rewritten_and_it_lands_back_in_its_own_place():
+    w = Writer()
+    w.account_post_limits = lambda: {"twitter": 280, "linkedin": 3000}
+    w.strip_social_dashes = lambda posts: posts
+    li = "A LinkedIn post that runs long enough to push the rest of the set past any cut. " * 30
+    first, long_tweet = "Every brief stalls between apps. Task Builder plans it.", "x" * 300
+    posts = [{"platform": "LinkedIn", "copy": li}, {"platform": "LinkedIn", "copy": li},
+             {"platform": "Twitter", "copy": first, "post_number": 1},
+             {"platform": "Twitter", "copy": long_tweet, "post_number": 2, "hashtags": "#Ops"}]
+    w.enforce_post_limits(posts, w.account_post_limits())
+    sent = {}
+
+    def rewrite(instruction, evidence="", **kw):
+        sent["told"] = instruction
+        # The model also hands back the tweet it was not asked about; only the one sent is taken.
+        return {"posts": [{"index": 2, "copy": "Rewritten first tweet."},
+                          {"index": 3, "copy": "The second tweet, shorter.", "hashtags": ""}]}
+    w._llm_json_ctx = rewrite
+    out = w.rewrite_over_limit(posts, "briefs")
+    # Sent alone, so it cannot fall off the end of a cut-down set.
+    assert long_tweet in sent["told"] and first not in sent["told"] and li[:40] not in sent["told"]
+    assert '"write_under": 252' in sent["told"]
+    assert [p["copy"] for p in out[2:]] == [first, "The second tweet, shorter."]
+    assert out[3]["post_number"] == 2 and out[3]["hashtags"] == "#Ops"
+
+
+def test_a_time_spelled_out_is_found_unless_a_source_gives_it():
+    from app.services.content.claim_checks import unsourced_time_amounts
+    assert unsourced_time_amounts("It eats up the first hour. Then half a day goes.", "") == ["the first hour", "half a day"]
+    assert unsourced_time_amounts("Saves you an hour.", "Saves you an hour a week.") == []
+    assert unsourced_time_amounts("Three posts a week, every day.", "") == []
+
+
+def test_a_scenario_with_a_client_in_it_is_not_an_invented_customer_but_a_told_result_still_is():
+    from app.services.content.claim_checks import invented_in_rewrite
+    before = "Manual setup slows your kickoff."
+    # An agency's post says "a client" in every other line: read with any outcome word nearby, every rewrite
+    # of one was thrown away.
+    assert invented_in_rewrite(before, "A client brief lands, and Task Builder automatically lists the subtasks.", "") == []
+    assert invented_in_rewrite(before, "When a client sends a brief, you get subtasks. Setup time drops, and work "
+                                       "is automated.", "") == []
+    assert invented_in_rewrite(before, "A client of ours cut setup time in half.", "")
+    assert invented_in_rewrite(before, "We helped one agency reduce its kickoff to a day.", "")
 
 
 def test_a_rewrite_of_the_second_tweet_lands_on_the_second_tweet():

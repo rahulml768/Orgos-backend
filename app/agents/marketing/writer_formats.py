@@ -4,7 +4,6 @@ repurposed content."""
 
 from __future__ import annotations
 
-import json as _json
 import re
 
 from app.core.logger import get_logger
@@ -203,6 +202,7 @@ class WriterFormatsMixin:
         posts = data.get("posts") or []
         if not posts:
             return self._empty_llm("write_social_posts")
+        log.info(f"social draft angles: {[(p.get('platform'), p.get('angle')) for p in posts if isinstance(p, dict)]}")
 
         # Every requested channel, and no invented link, before anything else reads them.
         source = f"{getattr(self, '_task', '')}\n{topic}"
@@ -219,6 +219,7 @@ class WriterFormatsMixin:
         if not self._task_targets_foreign_site():   # judged against who WE are, so not for another brand
             posts = self._improve_copy_fields(posts, topic=topic, claims=False)
         posts = self.edit_social_set(posts, topic)
+        posts = self.strip_social_dashes(posts)   # the editor writes them back in
         posts = self.ground_social_urls(posts, source)
         posts = self.ensure_publish_language(posts, topic)
 
@@ -247,7 +248,7 @@ class WriterFormatsMixin:
                  "vocabulary, personality above.\n") if brand_ctx else ""
         # The same shape brief Quinn writes to: platform-appropriate length, no tagline
         # on every post.
-        brand += "\n\n" + self.social_shape_brief(recent=self.recent_post_openings()) + "\n"
+        brand += "\n\n" + self.social_shape_brief(recent=self.recent_post_openings(), topic=topic) + "\n"
         if self._research_handoff_from_task():
             brand += ("\nGround every claim in the RESEARCH HANDOFF in the evidence. Prefer "
                       "its angles. Do NOT invent metrics or case studies that are not there.\n")
@@ -309,23 +310,7 @@ class WriterFormatsMixin:
         """(posts, still_over, trimmed): one rewrite of the posts over their platform's
         limit, then a hard trim for any still over - a post one character over the cap is
         a rejection, not a draft."""
-        detail = "; ".join(
-            f"{o['platform']} is {o['actual']} characters against a {o['limit']} limit "
-            f"- rewrite it to land under {int(o['limit'] * 0.9)}" for o in over)
-        retry = self._llm_json_ctx(
-            f"These posts cannot be published as written: {detail}.\n"
-            "Rewrite ONLY those, same point and same voice, short enough WITH their "
-            "hashtags. Cut the sentence, not the hashtags.\n"
-            f"The posts: {_json.dumps(posts)[:2500]}\n"
-            'Return JSON: {"posts": [{"platform": str, "post_number": str, '
-            '"copy": str, "hashtags": str, "cta": str, "format_hint": str}]}',
-            recall_query=f"social posts {topic}",
-            max_tokens=2800, critique_copy=False,
-        )
-        if retry.get("posts"):
-            posts = self.merge_rewrite(posts, retry["posts"], [o["platform"] for o in over],
-                                       [i for i, p in enumerate(posts) if isinstance(p, dict) and p.get("over_limit_by")])
-            posts = self.strip_social_dashes(posts)
+        posts = self.rewrite_over_limit(posts, topic)
         limits = self.account_post_limits()
         over = self.enforce_post_limits(posts, limits)
         trimmed: list = []
