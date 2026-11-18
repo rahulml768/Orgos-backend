@@ -183,6 +183,8 @@ def review_brand(body: BrandReviewRequest,
     changes = body.model_dump(exclude_none=True)
     if body.strategy is not None:
         changes["strategy"] = body.strategy.model_dump(exclude_none=True)
+    if "voice_pick" in body.model_fields_set:   # null is a pick taken back, not a field left out
+        changes["voice_pick"] = body.voice_pick.model_dump() if body.voice_pick else None
     try:
         data = brand.update(company_id, changes)
     except brand.BrandNotReady as e:
@@ -195,6 +197,21 @@ def review_brand(body: BrandReviewRequest,
     except Exception as e:
         log.debug(f"brand review: snapshot not invalidated: {e}")
     return success(data=data, message="Brand confirmed" if body.confirm else "Brand updated")
+
+
+@router.post("/brand/voice-samples")
+def brand_voice_samples(auth: dict = Depends(get_current_user_with_session),
+                        _rbac: dict = Depends(require_full_access_ctx)):
+    """Three ways of saying what the company does, in three voices, for the founder to pick the one
+    that sounds like them. Written once and kept; optional to answer."""
+    from app.services.company import brand_review_service as brand
+    try:
+        data = brand.make_voice_samples(auth["session"]["active_company_id"])
+    except brand.BrandNotReady as e:
+        return error(str(e), code="BRAND_NOT_READY", status_code=409)
+    except ValueError as e:
+        return error(str(e), code="VOICE_SAMPLES_FAILED", status_code=502)
+    return success(data=data, message="Sample lines ready")
 
 
 @router.get("/brand/logo")

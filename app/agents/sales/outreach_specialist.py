@@ -11,7 +11,7 @@ auto-saved learnings, CSV/xlsx exports, human-touch quality gate).
 
 from __future__ import annotations
 
-from app.agents.base import tool, MEM_SNIPPET_CHARS
+from app.agents.base import tool
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
 
@@ -52,21 +52,9 @@ class OutreachSpecialist(ContentBaseAgent):
         return ", ".join(parts)
 
     def _extra_llm_context(self, recall_query: str) -> str:
-        # Honour brand voice when the company has one on file.
-        try:
-            from app.agents.marketing.brand_voice_specialist import (
-                BRAND_VOICE_MEMORY_TYPE,
-            )
-            rows = self._memory.search_by_type(
-                self.company_id, "brand voice guidelines tone",
-                BRAND_VOICE_MEMORY_TYPE, limit=1)
-            lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
-                     for r in (rows or []) if (r.get("content") or "").strip()]
-            if lines:
-                return "BRAND VOICE (honour):\n" + "\n".join(f"- {c}" for c in lines)
-        except Exception:
-            pass
-        return ""
+        # Honour brand voice when the company has one on file - whole: a snippet was one line of one rule.
+        from app.services.company import brand_voice
+        return brand_voice.for_prompt(self._memory, self.company_id)
 
     def _extra_tools(self) -> list:
         return [

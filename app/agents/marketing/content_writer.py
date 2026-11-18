@@ -20,10 +20,10 @@ from app.agents.marketing.writer_research import WriterResearchMixin
 from app.core.logger import get_logger
 from app.agents.marketing.brand_voice_specialist import (
     BRAND_POSITIONING_MEMORY_TYPE,
-    BRAND_VOICE_MEMORY_TYPE,
     MESSAGING_FRAMEWORK_MEMORY_TYPE,
     VOICE_GUIDE_CHARS,
 )
+from app.services.company import brand_voice
 
 log = get_logger(__name__)
 
@@ -87,36 +87,22 @@ class ContentWriter(WriterResearchMixin, WriterEnrichMixin, WriterFormatsMixin,
             parts.append("WordPress connected")
         if self.provider_connected("canva"):
             parts.append("Canva connected")
-        try:
-            # search_by_type, not similarity. An unscoped search for these words returns
-            # the brand PROFILE when no voice guide exists, so this line reported a guide
-            # ON FILE for companies that had never had one written.
-            rows = self._memory.search_by_type(
-                self.company_id, "brand voice guidelines tone",
-                BRAND_VOICE_MEMORY_TYPE, limit=1)
-            if rows:
-                parts.append("brand voice guide ON FILE - match tone")
-            elif not parts:
-                return "no brand voice guide yet - recall or ask Skylar"
-        except Exception:
-            pass
+        # Read by its type, never by similarity: an unscoped search for these words returned the
+        # brand PROFILE when no guide existed, and a scoped one returned nothing while the
+        # embedding service was refusing calls.
+        if brand_voice.latest(self._memory, self.company_id):
+            parts.append("brand voice guide ON FILE - match tone")
+        elif not parts:
+            return "no brand voice guide yet - recall or ask Skylar"
         return ", ".join(parts) if parts else ""
 
     def _extra_llm_context(self, recall_query: str) -> str:
-        # Every write tool gets the company's voice (Skylar) and strategy (Sterling) here.
+        # Every write tool gets the company's voice (Skylar) and strategy (Sterling) here: the one
+        # guide, whole - a rule cut off mid-sentence is a missing rule.
         parts: list[str] = []
-        try:
-            rows = self._memory.search_by_type(
-                self.company_id, "brand voice guidelines tone",
-                BRAND_VOICE_MEMORY_TYPE, limit=2)
-            # The guide in full (VOICE_GUIDE_CHARS), not a memory snippet: a rule cut off
-            # mid-sentence is a missing rule.
-            lines = [(r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
-                     for r in (rows or []) if (r.get("content") or "").strip()]
-            if lines:
-                parts.append("BRAND VOICE (follow):\n" + "\n".join(f"- {c}" for c in lines))
-        except Exception:
-            pass
+        voice = brand_voice.for_prompt(self._memory, self.company_id)
+        if voice:
+            parts.append(voice)
         bp = self._brand_profile_block()
         if bp:
             parts.append(bp.strip())
@@ -713,7 +699,8 @@ class ContentWriter(WriterResearchMixin, WriterEnrichMixin, WriterFormatsMixin,
         # Once: the material usually carries the playbook already, and sent in both places it was half
         # of what the draft cost.
         if not self._task_targets_foreign_site() and HEADING not in grounding:
-            foundation = self._marketing_foundation_block(for_article=True)
+            foundation = self._marketing_foundation_block(
+                for_article=True, voice_in_prompt=brand_voice.in_prompt(grounding))
             if foundation:
                 messages[0]['content'] += '\n\n' + foundation
         out = self._unfence(prose_complete(messages, temperature=self._DRAFT_TEMPERATURE,

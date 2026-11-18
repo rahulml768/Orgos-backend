@@ -247,7 +247,7 @@ class MemoryRepository(BaseRepository):
         try:
             result = (
                 self._db.table(self._table)
-                .select("id, content, memory_type, created_at")
+                .select("id, content, memory_type, created_by, created_at")
                 .eq("company_id", company_id)
                 .eq("memory_type", memory_type)
                 .order("created_at", desc=True)

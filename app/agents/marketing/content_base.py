@@ -362,6 +362,8 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
 
         ctx_parts: list[str] = []
         query = recall_query or instruction[:80]
+        from app.services.company import brand_voice
+        extra_ctx = self._extra_llm_context(recall_query) if include_company_context else ""
 
         # Who we are, always first - so the model builds for THIS company, not a
         # generic one, even when memory is thin. See _company_profile_line.
@@ -369,8 +371,11 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
             profile = self._company_profile_line()
             if profile:
                 ctx_parts.append(profile)
-            # An article reads only the parts of the playbook it uses - see ARTICLE_SECTIONS.
-            foundation = self._marketing_foundation_block(for_article=for_article)
+            # An article reads only the parts of the playbook it uses - see ARTICLE_SECTIONS. With
+            # the voice guide in this prompt, the playbook's draft voice document adds only what
+            # the guide does not say.
+            foundation = self._marketing_foundation_block(
+                for_article=for_article, voice_in_prompt=brand_voice.in_prompt(extra_ctx))
             if foundation:
                 ctx_parts.append(foundation)
             # WHO IS ON THE OTHER SIDE OF THE POST. The facts say what we sell and the
@@ -392,7 +397,7 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
                 company = self._memory.search(self.company_id, query, limit=2)
                 for r in (company or []):
                     c = (r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
-                    if c:
+                    if c and not brand_voice.is_voice_row(r):
                         ctx_parts.append(f"[company] {c}")
             except Exception:
                 pass
@@ -405,15 +410,16 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
                 for bucket in (mem_rows, dept, mine):
                     for r in (bucket or []):
                         c = (r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
-                        if c and c not in {p[10:] for p in ctx_parts if p.startswith("[company]")}:
+                        # The guide comes whole from _extra_llm_context; a recalled snippet of it was
+                        # a second, cut-off copy in the same prompt.
+                        if c and not brand_voice.is_voice_row(r) \
+                                and c not in {p[10:] for p in ctx_parts if p.startswith("[company]")}:
                             ctx_parts.append(f"- {c}")
             except Exception:
                 pass
 
-        if include_company_context:
-            extra_ctx = self._extra_llm_context(recall_query)
-            if extra_ctx:
-                ctx_parts.insert(0, extra_ctx)
+        if extra_ctx:
+            ctx_parts.insert(0, extra_ctx)
 
         context_block = ""
         if ctx_parts:
@@ -435,27 +441,11 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
         return ""
 
 
-    def _brand_voice_snippet(self, *, limit: int = 1) -> str:
-        """Compact brand-voice line for ops agents (Elliot, Quinn) adapting copy."""
-        try:
-            from app.agents.marketing.brand_voice_specialist import (
-                BRAND_VOICE_MEMORY_TYPE,
-            )
-            rows = self._memory.search_by_type(
-                self.company_id, "brand voice guidelines tone",
-                BRAND_VOICE_MEMORY_TYPE, limit=limit)
-            # Whole, like everywhere else the guide is read. Elliot and Quinn are
-            # being told to honour it; 160 characters is one line of one dimension.
-            from app.agents.marketing.brand_voice_specialist import (
-                VOICE_GUIDE_CHARS,
-            )
-            lines = [(r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
-                     for r in (rows or []) if (r.get("content") or "").strip()]
-            if lines:
-                return "BRAND VOICE (honour):\n" + "\n".join(f"- {c}" for c in lines)
-        except Exception:
-            pass
-        return ""
+    def _brand_voice_snippet(self) -> str:
+        """The voice guide for the agents adapting copy (Elliot, Quinn, Jordan): the one guide,
+        whole, read by its type - see app.services.company.brand_voice."""
+        from app.services.company import brand_voice
+        return brand_voice.for_prompt(self._memory, self.company_id)
 
     @staticmethod
     def _file_instruction(what: str) -> str:

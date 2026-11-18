@@ -12,7 +12,7 @@ class _Gate(QualityGateMixin):
         self.company_id = "c1"
         self._client = client
         rows = [{"content": guide}] if guide else []
-        self._memory = SimpleNamespace(search_by_type=lambda *a, **k: rows)
+        self._memory = SimpleNamespace(get_by_type=lambda *a, **k: rows)
         self.calls = []
 
     def _task_targets_foreign_site(self) -> bool:

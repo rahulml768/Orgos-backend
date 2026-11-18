@@ -29,7 +29,7 @@ log = get_logger(__name__)
 
 PROFILE_TYPE = "brand_profile"
 VISUAL_TYPE = "brand_visual"
-VOICE_TYPE = "brand_voice"
+# The voice guide is kept and read in app.services.company.brand_voice.
 
 #: Editable strategy fields: the name the screen uses -> the path in the stored profile.
 STRATEGY_FIELDS: dict[str, tuple[str, ...]] = {
@@ -102,29 +102,9 @@ def _set_path(d: dict, path: tuple[str, ...], value) -> None:
     d[path[-1]] = value
 
 
-#: "dimension: guideline SAY: x NEVER: y" - the shape BrandVoiceSpecialist stores.
-_VOICE_LINE = re.compile(r"^(?P<dim>[^:]{1,60}):\s*(?P<rule>.*?)"
-                         r"(?:\s+SAY:\s*(?P<say>.*?))?(?:\s+NEVER:\s*(?P<never>.*))?$")
-
-
 def load_voice(company_id: str) -> list[dict]:
-    rows = _latest(company_id, VOICE_TYPE)
-    if not rows:
-        return []
-    text = str(rows[0].get("content") or "")
-    # save() prepends the title: "Brand voice guide - Acme: tone: ..."
-    if text.startswith("Brand voice guide"):
-        text = text.split(": ", 1)[1] if ": " in text else ""
-    out = []
-    for line in text.splitlines():
-        m = _VOICE_LINE.match(line.strip())
-        if not m:
-            continue
-        out.append({"dimension": m.group("dim").strip(),
-                    "guideline": (m.group("rule") or "").strip(),
-                    "say": (m.group("say") or "").strip(),
-                    "never": (m.group("never") or "").strip()})
-    return out
+    from app.services.company import brand_voice
+    return brand_voice.rules(_memory(), company_id)
 
 
 def _logo_path(company_id: str):
@@ -143,6 +123,7 @@ def logo_file(company_id: str):
 
 def get(company_id: str) -> dict:
     """Everything the confirm screen shows, read from where the agents read it."""
+    from app.services.company import brand_voice
     profile = load_profile(company_id)
     ident = load_identity(company_id)
     voice = load_voice(company_id)
@@ -190,6 +171,9 @@ def get(company_id: str) -> dict:
             "terms": [str(t) for t in (ident.get("terms") or [])][:12],
         },
         "voice": voice,
+        # Optional: one line said three ways, and the one the founder picked as sounding like them.
+        "voice_samples": brand_voice.samples(_memory(), company_id),
+        "voice_pick": brand_voice.founder(_memory(), company_id).get("pick"),
     }
 
 
@@ -244,11 +228,38 @@ def clean_colors(colors: list) -> list[dict]:
     return out
 
 
-def _voice_text(rules: list[dict]) -> str:
-    from app.agents.marketing.brand_voice_specialist import BrandVoiceSpecialist
-    return BrandVoiceSpecialist._voice_memory_text("", [
-        {"dimension": r.get("dimension"), "guideline": r.get("guideline"),
-         "do_example": r.get("say"), "dont_example": r.get("never")} for r in rules])
+def make_voice_samples(company_id: str) -> dict:
+    """Write the three lines the founder may pick from, once - kept, so the screen shows the same three
+    each time. Returns the fresh `get()`."""
+    from app.services.company import brand_voice
+    if not brand_voice.samples(_memory(), company_id):
+        if not brand_voice.latest(_memory(), company_id):
+            raise BrandNotReady("Your voice guide is still being written - give it a minute.")
+        import uuid
+        from app.agents.marketing.brand_voice_specialist import BrandVoiceSpecialist
+        skylar = BrandVoiceSpecialist(company_id, {
+            "id": str(uuid.uuid4()), "role": "brand_voice_specialist", "name": "Skylar",
+            "department_id": None, "system_prompt": "", "field": "brand voice"})
+        made = skylar.voice_samples()
+        if not made or not brand_voice.save_samples(_memory(), company_id, made):
+            raise ValueError("Could not write the sample lines - try again in a moment.")
+    return get(company_id)
+
+
+def _record_pick(company_id: str, pick: dict | None) -> None:
+    from app.services.company import brand_voice
+    if pick is not None:
+        line = " ".join(str(pick.get("line") or "").split())
+        offered = {s["line"]: s for s in brand_voice.samples(_memory(), company_id)}
+        if line not in offered:
+            raise ValueError("Pick one of the three lines shown.")
+        pick = offered[line]
+    if not brand_voice.record_pick(_memory(), company_id, pick, name=_company_name(company_id)):
+        raise ValueError("Could not save your pick - try again in a moment.")
+    if pick:
+        # The pick is in the guide now, as its first rule; the rest is rewritten around it after.
+        from app.services.company.onboarding_service import OnboardingService
+        OnboardingService._kickoff_brand_voice(company_id, force=True)
 
 
 def update(company_id: str, changes: dict) -> dict:
@@ -263,6 +274,7 @@ def update(company_id: str, changes: dict) -> dict:
     colors = changes.get("colors")
     voice = changes.get("voice")
     confirm = bool(changes.get("confirm"))
+    picking = "voice_pick" in changes
 
     profile = load_profile(company_id)
     if (strategy or confirm) and not profile:
@@ -307,14 +319,16 @@ def update(company_id: str, changes: dict) -> dict:
         rules = [r for r in rules if r["dimension"] and r["guideline"]][:MAX_VOICE_RULES]
         if not rules:
             raise ValueError("Each voice rule needs a name and a guideline.")
-        name = _company_name(company_id)
-        if not _replace(company_id, VOICE_TYPE,
-                        title=f"Brand voice guide - {name}" if name else "Brand voice guide",
-                        content=_voice_text(rules)):
+        from app.services.company import brand_voice
+        # What they changed is remembered, so the guide written again from the site keeps it.
+        if not brand_voice.record_edit(_memory(), company_id, rules, name=_company_name(company_id)):
             raise ValueError("Could not save the voice guide - try again in a moment.")
 
+    if picking:
+        _record_pick(company_id, changes.get("voice_pick"))
+
     log.info(f"brand review[{company_id[:8]}]: strategy={sorted(strategy)} "
-             f"colors={colors is not None} voice={voice is not None} confirm={confirm}")
+             f"colors={colors is not None} voice={voice is not None} pick={picking} confirm={confirm}")
     return get(company_id)
 
 

@@ -423,13 +423,13 @@ class OnboardingService:
             log.warning(f"Profile research could not be scheduled for {company_id}: {e}")
 
     @classmethod
-    def _kickoff_brand_voice(cls, company_id: str) -> None:
+    def _kickoff_brand_voice(cls, company_id: str, *, force: bool = False) -> None:
         def run() -> None:
             with cls._profile_lock(company_id):
                 with cls._work_lock:
-                    if company_id in cls._research_running:
+                    if company_id in cls._research_running and not force:
                         return  # The research pass writes it once strategy is ready.
-                cls._ensure_brand_voice(company_id)
+                cls._ensure_brand_voice(company_id, force=force)
         try:
             threading.Thread(target=run, daemon=True).start()
         except Exception as e:
@@ -444,9 +444,9 @@ class OnboardingService:
         are read by the same writers on the same call, and only one of them was ever
         created without being asked for.
 
-        Existence is checked with the SAME memory search the writers use, so "already on
-        file" here means exactly what "found it" means to them - a guide that exists but
-        does not answer their query would be no guide at all.
+        Existence is checked with the SAME read the writers use, so "already on file" here
+        means exactly what "found it" means to them. `force` writes it again - after the
+        founder picks the line that sounds like them, the rules are rewritten around it.
         """
         import uuid
         from app.agents.marketing.brand_voice_specialist import BrandVoiceSpecialist
@@ -460,19 +460,13 @@ class OnboardingService:
             "field": "brand voice",
         }
         skylar = BrandVoiceSpecialist(company_id, node)
-        if not force:
-            try:
-                from app.agents.marketing.brand_voice_specialist import (
-                    BRAND_VOICE_MEMORY_TYPE,
-                )
-                rows = skylar._memory.search_by_type(
-                    company_id, "brand voice guidelines tone",
-                    BRAND_VOICE_MEMORY_TYPE, limit=1)
-                if rows:
-                    log.info(f"Brand voice already on file for {company_id} - skip")
-                    return {"ok": True, "skipped": True, "reason": "already_set"}
-            except Exception as e:
-                log.debug(f"brand voice existence check failed for {company_id}: {e}")
+        # Read by its type, as every writer reads it. Asked by similarity search, this check found
+        # nothing whenever the embedding service refused a call, and wrote another guide: one
+        # workspace had five within a day.
+        from app.services.company import brand_voice
+        if not force and brand_voice.latest(skylar._memory, company_id):
+            log.info(f"Brand voice already on file for {company_id} - skip")
+            return {"ok": True, "skipped": True, "reason": "already_set"}
 
         try:
             # No company_name argument: the name is read from the record. Passing one is

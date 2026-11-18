@@ -11,12 +11,12 @@ from __future__ import annotations
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
+from app.services.company import brand_voice
 
 log = get_logger(__name__)
 
-#: The voice guide's own memory type. Shared with everything that reads it, so a
-#: reader and the writer can never drift onto different queries.
-BRAND_VOICE_MEMORY_TYPE = "brand_voice"
+#: The voice guide's own memory type - kept, read and replaced in app.services.company.brand_voice.
+BRAND_VOICE_MEMORY_TYPE = brand_voice.VOICE_TYPE
 
 #: The other two durable brand assets Skylar produces. Each gets its own type for the
 #: same reason the voice guide does: a shared bucket cannot be searched for one thing.
@@ -24,7 +24,7 @@ BRAND_POSITIONING_MEMORY_TYPE = "brand_positioning"
 MESSAGING_FRAMEWORK_MEMORY_TYPE = "messaging_framework"
 
 #: The guide is instruction, not background, so it travels whole wherever it is read.
-VOICE_GUIDE_CHARS = 1600
+VOICE_GUIDE_CHARS = brand_voice.GUIDE_CHARS
 
 
 class BrandVoiceSpecialist(ContentBaseAgent):
@@ -41,41 +41,26 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         )
 
     def _role_status_extra(self) -> str:
-        try:
-            # Scoped, for the same reason the writers are: an unscoped search for these
-            # words returns the brand PROFILE, so Skylar was told a guide was on file
-            # when none had ever been written.
-            rows = self._memory.search_by_type(
-                self.company_id, "brand voice guidelines",
-                BRAND_VOICE_MEMORY_TYPE, limit=1)
-            if rows:
-                return "voice guide ON FILE - update, don't reinvent"
-            return "no voice guide saved yet - define_voice_guide first"
-        except Exception:
-            return ""
+        if brand_voice.latest(self._memory, self.company_id):
+            return "voice guide ON FILE - update, don't reinvent"
+        return "no voice guide saved yet - define_voice_guide first"
 
     def _extra_llm_context(self, recall_query: str) -> str:
         # Voice sits ON TOP of the company strategy - the way we SOUND must serve the
         # category and worldview the strategist set, not reinvent a positioning. So the
-        # brand profile comes first, then the existing voice guide to build on.
+        # brand profile comes first, then the existing voice guide to build on - whole: this
+        # block says "update, don't contradict", and a rule cut off is a rule nobody can keep.
         parts: list[str] = []
         bp = self._brand_profile_block()
         if bp:
             parts.append(bp.strip())
-        try:
-            rows = self._memory.search_by_type(
-                self.company_id, "brand voice guidelines",
-                BRAND_VOICE_MEMORY_TYPE, limit=2)
-            # Whole, not the 160-char snippet. This block is labelled "update, don't
-            # contradict", and a third of one dimension is not something you can avoid
-            # contradicting - the rest of the guide was invisible while being protected.
-            lines = [(r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
-                     for r in (rows or []) if (r.get("content") or "").strip()]
-            if lines:
-                parts.append("EXISTING VOICE GUIDE (update, don't contradict):\n"
-                             + "\n".join(f"- {c}" for c in lines))
-        except Exception:
-            pass
+        guide = brand_voice.text(self._memory, self.company_id)
+        if guide:
+            # Labelled "update, don't contradict" while the guide was being written again, the last
+            # guide's offers were copied into the new one over a rule that said to leave them out.
+            parts.append(("EXISTING VOICE GUIDE (written before the rules of this request - keep only "
+                          "what still fits them):\n" if getattr(self, "_rewriting_guide", False)
+                          else "EXISTING VOICE GUIDE (update, don't contradict):\n") + guide)
         return "\n\n".join(parts)
 
     def _capability_families(self) -> dict:
@@ -305,26 +290,6 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         except Exception as e:
             log.warning(f"could not store {memory_type}: {e}")
 
-    @staticmethod
-    def _voice_memory_text(company: str, guides: list) -> str:
-        """The guide as the writers need to read it: the rule and both examples.
-
-        A one-line summary was stored before - "Brand voice for X: 5 guidelines" - which
-        tells a reader that a guide exists and nothing whatsoever about how to sound.
-        """
-        # No "Brand voice guide for X" line here: save() prepends the title to the
-        # content, so writing it again produced "Brand voice guide - Agentra: Brand voice
-        # guide for Agentra." at the top of every recall.
-        out: list[str] = []
-        for g in guides:
-            dim = str(g.get("dimension") or "").strip() or "note"
-            out.append(
-                f"{dim}: {str(g.get('guideline') or '').strip()} "
-                f"SAY: {str(g.get('do_example') or '').strip()} "
-                f"NEVER: {str(g.get('dont_example') or '').strip()}".strip()
-            )
-        return "\n".join(out)
-
     def _define_voice_guide(self, args: dict):
         # OUR OWN NAME IS A FACT ON FILE, NOT SOMETHING TO TYPE. Left to the model this
         # came back as "Agentr" - the brand's own name misspelt across the guide title,
@@ -337,68 +302,204 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         product = args.get("product") or ""
         audience = args.get("audience") or ""
         values = args.get("values") or []
-
-        data = self._llm_json_ctx(
+        pick = brand_voice.founder(self._memory, self.company_id).get("pick")
+        ask = (
             f"Create brand voice guidelines for {company}"
             f"{self._opt('product', product)}"
             f"{self._opt('audience', audience)}"
             f"{self._opt_list('values', values)}.\n"
-            # A VOICE IS HOW TO SOUND, NOT A SENTENCE TO PASTE. Written without this,
-            # the guide's channel_notes came back as "all copy across web, social and
-            # docs must start with the primary message" - obeyed exactly, which
-            # produced eight social posts opening with the identical line. On a website
-            # hero that rule is right; in a feed the same first sentence twice a week
-            # stops being positioning and becomes the thing people scroll past.
-            "The brand line is an ANCHOR, not an opening. Say what every piece must "
-            "A brand line is a thing to LAND, not a string to paste. Say what every "
-            "piece must leave the reader believing; do not write a rule that requires "
-            "a particular sentence to appear. Measured: a guide saying every piece "
-            "must convey the primary message produced ten posts out of ten carrying "
-            "it word for word, which is how a line stops being read at all.\n"
-            "convey and what it must never claim - never that a particular sentence "
-            "has to come first. A rule that fixes the first line of every piece "
-            "produces a feed of identical posts, and the founder notices long before "
-            "the audience does.\n"
-            "Where a rule genuinely differs by channel, say so per channel: a long-form "
-            "page can carry the full positioning up front, while a post has one "
-            "scroll-stopping line to spend and it should be the one thing THAT post "
-            "is about.\n"
-            "Return JSON: {\"guidelines\": [{\"dimension\": str (personality/tone/vocabulary/"
-            "rules/channel_notes), \"guideline\": str, \"do_example\": str, "
-            "\"dont_example\": str, \"notes\": str}]}",
-            recall_query=f"brand voice {company} guidelines",
-            max_tokens=3000,
-        )
-        guides = data.get("guidelines") or []
+            + (f"THE FOUNDER PICKED THIS LINE AS THE ONE THAT SOUNDS LIKE US ({pick.get('label') or 'their pick'}): "
+               f"\"{pick['line']}\". Build every rule around how it sounds - its rhythm, register and "
+               "plainness.\n" if pick else "")
+            # HOW WE SOUND, NOT WHAT WE SAY OR SELL. Read off a homepage, a guide made "free Sunday
+            # delivery" and "instant order updates" its vocabulary, and a seasonal shoe's
+            # waterproofing the belief every piece must leave; it restated the strategy's objections
+            # and proof as well. Its SAY lines ("order now and get instant order updates") were
+            # promises a writer could repeat as fact.
+            + "A voice guide says how we SOUND. The strategy above owns what we say - the message, "
+            "the belief a reader should leave with, the objections and the proof - and every writer "
+            "reads it beside this guide, so do not restate any of it. Leave out offers, prices, "
+            "discounts, delivery, shipping or returns promises, dates, launches, campaigns and any one "
+            "item featured out of a range (a model, a material, a technology): they change by the week, "
+            "and a writer reads this guide as standing truth. What the company always is and does may "
+            "stay. Vocabulary is the kind of words we use and the kind we avoid, not a list of products "
+            "or promotions.\n"
+            # A VOICE IS HOW TO SOUND, NOT A SENTENCE TO PASTE. Written without this, the guide's
+            # channel_notes came back as "all copy across web, social and docs must start with the
+            # primary message" - obeyed exactly, which produced eight social posts opening with the
+            # identical line.
+            "Never write a rule that requires a particular sentence to appear or to come first: a "
+            "guide saying every piece must convey the primary message produced ten posts out of ten "
+            "carrying it word for word, which is how a line stops being read at all. Where a rule "
+            "genuinely differs by channel, say so per channel: a long-form page can open on the "
+            "positioning, a post has one line to spend on the one thing THAT post is about.\n"
+            "Every do_example is one sentence in this voice about what the company is and does - no "
+            "figure, offer or promise, and no one item out of a range.\n"
+            f"Write exactly these dimensions, one rule each: {', '.join(self._DIMENSIONS)}.\n"
+            "Also list our own brand and product names exactly as the facts above spell them - "
+            "names, not ordinary words.\n"
+            "Return JSON: {\"guidelines\": [{\"dimension\": str, \"guideline\": str, "
+            "\"do_example\": str, \"dont_example\": str, \"notes\": str}], \"names\": [str]}")
+
+        def draft(extra: str = "") -> tuple[list[dict], list]:
+            self._rewriting_guide = True
+            try:
+                data = self._llm_json_ctx(ask + extra, recall_query=f"brand voice {company} guidelines",
+                                          max_tokens=3000)
+            finally:
+                self._rewriting_guide = False
+            return ([g for g in data.get("guidelines") or [] if isinstance(g, dict)
+                     and str(g.get("dimension") or "").strip().casefold() in self._DIMENSIONS],
+                    data.get("names") or [])
+
+        guides, names = draft()
+        if not guides:
+            return self._empty_llm("define_voice_guide")
+        # Told to leave offers out, a draft written from a homepage still kept them; cut out by code, the
+        # rules that held them went with them. So the draft is written once more with the phrases named,
+        # and code takes out only what survives that.
+        offers = self._offers_in(guides)
+        if offers:
+            again, again_names = draft(
+                "\nYOUR LAST DRAFT HELD THESE, WHICH A VOICE GUIDE MUST NOT: "
+                + "; ".join(f'"{p}"' for p in offers)
+                + ". Write every dimension again without them, in terms that hold all year.")
+            if again:
+                guides, names = again, again_names or names
+                offers = self._offers_in(guides)
+        guides = self._without(guides, offers)
+        record = self._company_record()
+        facts = "\n".join(str(record.get(k) or "") for k in ("name", "description", "knowledge"))
+        self._hold_examples_to_facts(guides, facts)
         if not guides:
             return self._empty_llm("define_voice_guide")
 
-        rows = [[g.get("dimension"), g.get("guideline"), g.get("do_example"),
-                 g.get("dont_example"), g.get("notes")] for g in guides]
-        self._publish_table(f"Brand voice guide - {company}",
-                            ["dimension", "guideline", "do_example", "dont_example", "notes"], rows)
-        # SAVED UNDER ITS OWN TYPE, not the shared `agent_learning` bucket every
-        # specialist writes to. Without a type of its own, the only way to find this
-        # guide was a similarity search for "brand voice guidelines tone" - and the
-        # nearest neighbour to that query is the brand PROFILE, a different artefact by a
-        # different specialist. Measured on a company with no guide at all: the search
-        # returned the profile, so the writers reported "brand voice guide ON FILE" and
-        # fed strategy JSON into their prompts labelled as the company's voice.
-        try:
-            self._memory.save(
-                company_id=self.company_id,
-                memory_type=BRAND_VOICE_MEMORY_TYPE,
-                title=f"Brand voice guide - {company}",
-                content=self._voice_memory_text(company, guides),
-                source="brand_voice_specialist",
-            )
-        except Exception as e:
-            log.warning(f"could not store brand voice guide: {e}")
+        # One guide: this one replaces the last, with what the founder set kept on top. Stacked, a
+        # workspace held five guides written within a day and its writers were handed two of them.
+        written = brand_voice.write(
+            self._memory, self.company_id,
+            [{"dimension": g.get("dimension"), "guideline": g.get("guideline"),
+              "say": g.get("do_example"), "never": g.get("dont_example")} for g in guides],
+            name=company)
+        if not written:
+            log.warning(f"could not store brand voice guide for {self.company_id}")
+        self._publish_table(f"Brand voice guide - {company}", ["dimension", "guideline", "say", "never"],
+                            [[r["dimension"], r["guideline"], r["say"], r["never"]] for r in written])
+        from app.services.company import brand_dictionary
+        names = [str(n) for n in names if isinstance(n, str)][:12]
+        brand_dictionary.seed(self._memory, self.company_id, name=company, proposed=names,
+                              record_text=facts)
         return (
-            {"success": True, "company": company, "guidelines_count": len(guides),
+            {"success": bool(written), "company": company, "guidelines_count": len(written),
              "instruction": "These guidelines should be referenced by all content creators."},
             {"type": "define_voice_guide", "company": company, "agent": self.ROLE},
         )
+
+    #: What a voice guide is made of. The message, objections and proof are the strategy's.
+    _DIMENSIONS = ("personality", "tone", "vocabulary", "rules", "channel_notes")
+
+    # Asked for "the specification of one product", the read struck a software company's own features -
+    # its client portal, its reports - and the guide lost every example and its rules with them.
+    _OFFERS = (
+        "Below are the rules of a brand voice guide. A voice guide says how a company sounds and must "
+        "hold nothing that changes by the week. Quote, exactly as written, every phrase in them that is "
+        "an offer, a price or discount, a delivery, shipping or returns promise, a date or deadline, a "
+        "launch, drop or campaign, or one item out of a range featured for now - one model, one "
+        "material, one technology of one product line. What the company always is and does is NOT one "
+        "of these: a software product's own features, the service it always provides and the kind of "
+        "goods it sells all stay - do not quote them. Quote the shortest phrase that is the offer or "
+        "item itself.\n"
+        'Return JSON: {"phrases": [str]} - an empty list when there are none.')
+
+    def _offers_in(self, guides: list[dict]) -> list[str]:
+        """The offers and product specifications in the rules and their examples, quoted as written -
+        one read; a phrase the read quotes that the rules do not hold is its own and is ignored."""
+        listing = "\n".join(f"- {g.get('dimension')}: {g.get('guideline')} SAY: {g.get('do_example') or ''}"
+                            for g in guides)
+        try:
+            data = self._llm_json_ctx(self._OFFERS, listing, include_company_context=False,
+                                      critique_copy=False, max_tokens=800)
+        except Exception as e:
+            log.debug(f"offer check unavailable: {e}")
+            return []
+        body = listing.casefold()
+        return [p for p in (" ".join(str(x).split()) for x in data.get("phrases") or [])
+                if len(p) >= 3 and p.casefold() in body]
+
+    def _strip_offers(self, guides: list[dict]) -> list[dict]:
+        return self._without(guides, self._offers_in(guides))
+
+    @staticmethod
+    def _without(guides: list[dict], phrases: list[str]) -> list[dict]:
+        """The rules with `phrases` taken out by code: a list item goes, a sentence holding one goes, an
+        example holding one is dropped, and a rule left with nothing is dropped."""
+        import re
+        if not phrases:
+            return guides
+        log.info(f"voice guide offers taken out: {phrases[:8]}")
+        hits = lambda s: any(p.casefold() in s.casefold() for p in phrases)  # noqa: E731
+        out = []
+        for g in guides:
+            rule = str(g.get("guideline") or "")
+            for p in phrases:
+                item = re.escape(p)
+                rule = re.sub(rf"(?i),\s*(?:and\s+)?{item}(?=\s*[,.;]|\s*$)", "", rule)
+                rule = re.sub(rf"(?i)(?<=[:;]\s){item}\s*,\s*", "", rule)
+            rule = " ".join(s for s in re.split(r"(?<=[.!?])\s+", rule) if s and not hits(s)).strip()
+            if not rule:
+                continue
+            say = str(g.get("do_example") or "")
+            out.append({**g, "guideline": rule, "do_example": "" if hits(say) else say})
+        return out
+
+    def _company_record(self) -> dict:
+        try:
+            return self._agents.get_company(self.company_id) or {}
+        except Exception as e:
+            log.debug(f"company record unavailable: {e}")
+            return {}
+
+    @staticmethod
+    def _hold_examples_to_facts(guides: list[dict], facts: str) -> None:
+        """A SAY example with a figure the facts do not state is dropped: it is a line a writer copies."""
+        from app.services.content.figures import unsupported
+        for g in guides:
+            say = str(g.get("do_example") or "")
+            if say and unsupported(say, facts):
+                log.info(f"voice example dropped - its figures are not in our facts: {say[:120]}")
+                g["do_example"] = ""
+
+    def voice_samples(self) -> list[dict]:
+        """One thing we do, said three ways in three clearly different voices, for the founder to pick
+        the one that sounds like them. Only what the facts say; a line with a figure they do not
+        state is dropped. [] when fewer than two lines survive."""
+        record = self._company_record()
+        company = (self._company_name() or "").strip()
+        facts = "\n".join(str(record.get(k) or "") for k in ("name", "description", "knowledge"))
+        if not company or not facts.strip():
+            return []
+        data = self._llm_json_ctx(
+            f"Write ONE sentence a reader would meet on {company}'s homepage - what {company} does "
+            "and for whom, from the facts above - three times, each in a clearly different voice, so "
+            "the founder can pick the one that sounds like them. Same meaning in all three; only the "
+            "voice changes (for example plain and warm, bold and direct, expert and precise - choose "
+            "the three that suit this company). Each 12 to 25 words, a complete sentence about the "
+            "company as a whole - no one item out of a range (a model, a material, a technology), and "
+            "no figure, offer, price or promise the facts do not give. Give each a two-to-four word "
+            "label naming the voice.\n"
+            'Return JSON: {"samples": [{"label": str, "line": str}]}',
+            recall_query=f"brand voice {company}", max_tokens=800, critique_copy=False)
+        from app.services.content.figures import unsupported
+        out: list[dict] = []
+        for s in data.get("samples") or []:
+            if not isinstance(s, dict):
+                continue
+            line = " ".join(str(s.get("line") or "").split())
+            label = " ".join(str(s.get("label") or "").split())[:60]
+            if 6 <= len(line.split()) <= 40 and not unsupported(line, facts) \
+                    and line.casefold() not in {o["line"].casefold() for o in out}:
+                out.append({"label": label, "line": line})
+        return out[:3] if len(out) >= 2 else []
 
     # ── Brand dictionary (stored, enforced - not opinion) ───────────────────────
 
@@ -406,18 +507,8 @@ class BrandVoiceSpecialist(ContentBaseAgent):
 
     def _load_dictionary(self) -> dict:
         """The stored dictionary, or empty. One canonical record per company."""
-        import json
-        try:
-            rows = self._memory.get_by_type(self.company_id, self._DICT_TYPE, limit=1)
-            if rows:
-                content = rows[0].get("content") or ""
-                # save() stores as "title: content"; the JSON starts at the first brace.
-                i = content.find("{")
-                if i >= 0:
-                    return json.loads(content[i:])
-        except Exception as e:
-            log.debug(f"load dictionary failed: {e}")
-        return {}
+        from app.services.company import brand_dictionary
+        return brand_dictionary.load(self._memory, self.company_id)
 
     def _set_brand_dictionary(self, args: dict):
         import json
@@ -463,17 +554,14 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         occurrence at all is a banned-term violation. No model judgement, so it cannot drift.
         """
         import re
+        from app.services.company.brand_dictionary import respell
         out = []
-        for term in (dictionary.get("canonical_terms") or []):
-            # Match the term ignoring case and internal spacing, but flag anything that is
-            # not the exact string. Word-ish boundary so 'AI' doesn't fire inside 'RAID'.
-            pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(term).replace(r"\ ", r"\s+")
-                             + r"(?![A-Za-z0-9])", re.IGNORECASE)
-            for m in pat.finditer(text):
-                found = m.group(0)
-                if found != term:
-                    out.append({"type": "wrong_spelling", "found": found, "should_be": term,
-                                "severity": "high"})
+        # The same reading the finished copy is corrected by: a name inside a link, a name set in
+        # capitals, and our name where we write it as an ordinary word are not misspellings.
+        for fix in respell(text, dictionary)[1]:
+            found, _, term = fix.partition(" -> ")
+            out.append({"type": "wrong_spelling", "found": found, "should_be": term,
+                        "severity": "high"})
         for a in (dictionary.get("avoid_terms") or []):
             term = a.get("term") or ""
             if not term:

@@ -46,6 +46,9 @@ def build_documents(company: dict, config: dict, memories: list[dict]) -> list[d
             'content_strategy': ('content strategy', 'content plan', 'content calendar', 'editorial'),
         }.get(key, ())
         for row in memories:
+            # The founder's voice edits, the sample lines and the dictionary are records for code, not notes.
+            if row.get('memory_type') in ('brand_voice_founder', 'brand_voice_samples', 'brand_dictionary'):
+                continue
             haystack = f'{row.get("title", "")} {row.get("memory_type", "")} {str(row.get("content") or "")[:200]}'.lower()
             brand = row.get('memory_type') == 'brand_profile' and key in ('marketing_strategy', 'brand_voice')
             if not brand and (not terms or not any(term in haystack for term in terms)):
@@ -93,6 +96,14 @@ ARTICLE_SECTIONS = {'product_information': None, 'brand_voice': None,
                     'marketing_strategy': 3, 'content_strategy': 2}
 
 
+#: What the playbook's Brand Voice document adds to the voice guide a writer's prompt already carries:
+#: the words, the claims we never make, the rules for names and numbers. Its personality, channel
+#: table, rewrites and sample posts say the guide again at four times its length - an article's prompt
+#: held both, two accounts of one voice that need not agree. A document the founder edited (reviewed)
+#: is their word and goes in whole.
+VOICE_DOC_ADDS = ('words we use', 'claims we never make', 'rules for writers')
+
+
 def _first_sections(text: str, count: int) -> str:
     """`text` up to the end of its `count`-th "## " section."""
     parts = re.split(r'(?m)^(?=## )', text or '')
@@ -100,7 +111,14 @@ def _first_sections(text: str, count: int) -> str:
     return ''.join(parts[:lead + count]).rstrip()
 
 
-def render_documents(rows: list[dict], *, for_article: bool = False) -> str:
+def _named_sections(text: str, names: tuple[str, ...]) -> str:
+    """The "## " sections of `text` whose heading begins with one of `names`."""
+    parts = re.split(r'(?m)^(?=## )', text or '')
+    return ''.join(p for p in parts
+                   if p.startswith('## ') and p[3:].strip().casefold().startswith(names)).rstrip()
+
+
+def render_documents(rows: list[dict], *, for_article: bool = False, voice_in_prompt: bool = False) -> str:
     by_key = {row['document_key']: row for row in rows}
     parts = []
     for key, title in DOCUMENTS.items():
@@ -111,6 +129,10 @@ def render_documents(rows: list[dict], *, for_article: bool = False) -> str:
             body = row["content"]
             if for_article and ARTICLE_SECTIONS[key]:
                 body = _first_sections(body, ARTICLE_SECTIONS[key])
+            if key == 'brand_voice' and voice_in_prompt and row.get('status') != 'reviewed':
+                body = _named_sections(body, VOICE_DOC_ADDS)
+                if not body:
+                    continue
             parts.append(f'### {title} ({row["status"]}; version {row["version"]}; updated {row.get("updated_at", "")})\n{body}')
     if not parts:
         return ''
@@ -122,12 +144,13 @@ def render_documents(rows: list[dict], *, for_article: bool = False) -> str:
             'The current user brief and action permissions still govern this task.\n' + '\n\n'.join(parts))
 
 
-def context(company_id: str, *, for_article: bool = False) -> str:
+def context(company_id: str, *, for_article: bool = False, voice_in_prompt: bool = False) -> str:
     if not company_id:
         return ''
     from app.repositories.marketing_foundation_repository import MarketingFoundationRepository
     try:
-        return render_documents(MarketingFoundationRepository().list(company_id), for_article=for_article)
+        return render_documents(MarketingFoundationRepository().list(company_id), for_article=for_article,
+                                voice_in_prompt=voice_in_prompt)
     except Exception as exc:
         # Existing workspaces must keep working before migration 127 is applied.
         log.warning('Marketing foundation unavailable: %s', type(exc).__name__)

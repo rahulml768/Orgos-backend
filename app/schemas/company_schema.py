@@ -249,10 +249,18 @@ class BrandStrategyEdit(BaseModel):
     audience: Optional[List[str]] = None
 
 
+class BrandVoicePick(BaseModel):
+    """One of the three sample lines, picked as the one that sounds like the founder."""
+    label: Optional[str] = Field(default=None, max_length=120)
+    line: str = Field(min_length=1, max_length=400)
+
+
 class BrandReviewRequest(BaseModel):
     """The brand confirm step. Every part is optional: "Looks right" sends only
-    `confirm: true`; an edit sends the parts that changed, with or without confirming."""
+    `confirm: true`; an edit sends the parts that changed, with or without confirming.
+    `voice_pick` set to null takes a pick back."""
     strategy: Optional[BrandStrategyEdit] = None
     colors: Optional[List[BrandColor]] = None
     voice: Optional[List[BrandVoiceRule]] = None
+    voice_pick: Optional[BrandVoicePick] = None
     confirm: bool = False

@@ -221,15 +221,32 @@ class QualityGateMixin:
         try:
             if self._task_targets_foreign_site():
                 return ""
-            from app.agents.marketing.brand_voice_specialist import (
-                BRAND_VOICE_MEMORY_TYPE, VOICE_GUIDE_CHARS)
-            rows = self._memory.search_by_type(
-                self.company_id, "brand voice guidelines tone", BRAND_VOICE_MEMORY_TYPE,
-                limit=1)
+            from app.services.company import brand_voice
+            return brand_voice.text(self._memory, self.company_id)
         except Exception:
             return ""
-        return next(((r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
-                     for r in rows or [] if (r.get("content") or "").strip()), "")
+
+    def _brand_dictionary(self) -> dict:
+        """Our spellings and avoided words, for our own copy; {} for a client's."""
+        try:
+            if self._task_targets_foreign_site():
+                return {}
+            from app.services.company import brand_dictionary
+            return brand_dictionary.load(self._memory, self.company_id)
+        except Exception:
+            return {}
+
+    def _brand_spelling(self, text: str) -> str:
+        """`text` with our names spelled as we spell them. Put right in place, not sent back: the
+        spelling is a fact on file, and a round of rewriting for it would change everything else."""
+        dictionary = self._brand_dictionary()
+        if not dictionary.get("canonical_terms"):
+            return text
+        from app.services.company.brand_dictionary import respell
+        out, fixed = respell(text, dictionary)
+        if fixed:
+            log.info(f"brand spelling put right: {', '.join(fixed[:6])}")
+        return out
 
     # ONE READ, ONE QUESTION. A Agentra draft at the warm draft temperature scored 18% on
     # ZeroGPT with about ten sentences that did not parse ("Lead follow-up tolerates fine
@@ -431,6 +448,8 @@ class QualityGateMixin:
         unknown = invariants.unknown_names(text, sources)
         blocking += [f'Name found in no source: "{n}" - remove it or make the sentence '
                      "general." for n in unknown[:6]]
+        from app.services.company.brand_dictionary import avoided
+        blocking += avoided(text, self._brand_dictionary())
         if expect_faq and not re.search(r"(?mi)^#{2,3}\s+(?:frequently asked questions|faqs?)\b",
                                         text):
             advisory.append("There is no FAQ section; the brief asks for one.")
@@ -662,6 +681,8 @@ class QualityGateMixin:
         # Last, after every other rewrite: anything that writes prose after it would undo
         # it. The report's score is then read from the same cached scan, not a new one.
         final, detector = self._detector_pass(final, keywords)
+        # Our names as we spell them; it changes a name's letters and nothing else, so it can come last.
+        final = self._brand_spelling(final)
         report = self._gate_report(final, loop, grammar, keywords, floor, request, ceiling)
         report.update(detector)
         return final, report
