@@ -666,7 +666,10 @@ def check_fields(record: dict, evidence: dict, note: str = '') -> dict:
         fixes = _fixes_from_claims((verdict or {}).get('claims') or [])
     except Exception:
         return record
-    fixes = [(str(f['sentence'] or '').strip().removeprefix('- ').strip(), str(f['rewrite'] or '').strip())
+    # Both sides without the bullet the fields were listed under: kept on the rewrite, it was written into
+    # the field, and a strategy's category read "- athletic shoe, clothing and sports gear retailer".
+    fixes = [(str(f['sentence'] or '').strip().removeprefix('- ').strip(),
+              str(f['rewrite'] or '').strip().removeprefix('- ').strip())
              for f in fixes[:25]]
     fixes = [(a, b) for a, b in fixes if len(a) >= 15 and a != b]
 

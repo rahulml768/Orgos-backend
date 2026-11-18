@@ -21,15 +21,28 @@ log = get_logger(__name__)
 
 #: A business model or a bare noun, where a category the company can own was asked for.
 _BARE_CATEGORIES = frozenset({"product", "products", "services", "service", "saas", "platform",
-                              "software", "agency", "unclear", "app"})
+                              "software", "agency", "unclear", "app", "retailer", "retail", "brand",
+                              "store", "shop", "ecommerce", "e-commerce", "marketplace", "company",
+                              "business", "goods", "physical goods", "digital product"})
+
+
+def _is_bare(category) -> bool:
+    """A category that is only business-model words: "product", "Product / SaaS / platform"."""
+    parts = [p.strip(" .-") for p in re.split(r"\s*(?:/|,|&|\+|\(|\)|\bor\b|\band\b)\s*",
+                                               str(category or "").lower())]
+    return all(not p or p in _BARE_CATEGORIES for p in parts)
 
 
 #: What a brand strategy decides rather than reports, for the claim check.
-_STRATEGY_CHOICES = ("This is a brand strategy: the category to own, worldview, beliefs, mission, vision, "
-                     "messages, taglines, target audience and objection answers are choices - keep them, "
-                     "unless one states something about this company or a rival as fact (a guarantee, a "
-                     "rank such as premier or leading, what it offers or to whom) that the evidence does "
-                     "not say.")
+_STRATEGY_CHOICES = (
+    "This is a brand strategy. Its category, positioning, worldview, beliefs, mission, vision, messages, "
+    "taglines, target audience and objection answers are choices about how the company presents itself: "
+    "keep them as written, and never rewrite one into a description of the home page or a list of its "
+    "offers. Correct one only where it states as fact something about this company or a rival that no "
+    "source gives (a guarantee, a rank such as premier or leading, a product, a customer, a figure). An "
+    "answer that admits the sources are silent and then claims something anyway ('details are not "
+    "listed, but it follows standard practices') is a claim no source makes. A line resting on "
+    "public_knowledge is stated.")
 
 
 class BrandStrategist(ContentBaseAgent):
@@ -255,6 +268,11 @@ class BrandStrategist(ContentBaseAgent):
                 comp_intel.append({"competitor": c, **info})
 
         existing = self._recall_brand_profile() or {}
+        sources = self._strategy_sources(site, own, comp_intel, notes)
+        # What else the sources say, beside the home page, for the deterministic proof check below.
+        own = {**(own or {}), "site_facts": sources.get("site_facts") or "",
+               "founder_said": sources.get("founder_said") or "",
+               "public_knowledge": " ".join(map(str, sources.get("public_knowledge") or []))}
 
         # A competitor nobody researched is a competitor nobody knows exists. Asking for
         # "each real competitor" with no competitor evidence in front of the model does not
@@ -281,57 +299,59 @@ class BrandStrategist(ContentBaseAgent):
                 "website as a competitor.\n"
             )
 
-        evidence = "OUR SITE (crawled just now):\n" + json.dumps(own, indent=1)[:2500]
-        if comp_intel:
-            evidence += "\n\nCOMPETITORS (crawled):\n" + json.dumps(comp_intel, indent=1)[:2500]
-        if existing:
-            # Our own earlier draft. Labelled "keep what still holds", it was read as fact: one
-            # strategy's "premier destination" and "guaranteed Sunday delivery" came back in every
-            # rewrite, while the site said neither.
-            evidence += ("\n\nOUR EARLIER DRAFTS (an earlier version of this strategy, written by this team's "
-                         "own model - direction only, it proves nothing; keep only what OUR SITE supports):\n"
-                         + json.dumps(existing)[:1500])
-        if notes:
-            evidence += f"\n\nFOUNDER STEER: {notes}"
+        # Our own earlier draft, apart from the sources. Labelled "keep what still holds", it was
+        # read as fact: one strategy's "premier destination" and "guaranteed Sunday delivery" came
+        # back in every rewrite, while the site said neither.
+        evidence = json.dumps({"sources": sources,
+                               **({"our_earlier_drafts": {"brand_strategy": {
+                                   k: v for k, v in existing.items() if k != "meta"}}} if existing else {})},
+                              ensure_ascii=False, default=str)[:16000]
 
+        # WRITTEN FROM WHAT THE COMPANY IS, NOT FROM ITS HOME PAGE THIS WEEK. From the home page alone,
+        # a big consumer brand became a retailer of the one shoe its banner promoted: its audience the
+        # buyers of that shoe, its message "free shipping", its objections answered with offers, and
+        # "services" and "platform" as what it is not - the only two boxes the prompt offered.
         data = self._llm_json_ctx(
-            "Define this company's STRATEGY. This is a positioning DECISION, not a summary of "
-            "the current site - if you only mirror the words on the page you reproduce its "
-            "generic framing. A sharp position is as much what the company REFUSES to be as "
-            "what it is. You set STRATEGY only - never voice, tone or vocabulary lists, those "
-            "belong to the Brand Voice Specialist; do not emit them.\n"
-            "BUSINESS MODEL FIRST (non-negotiable): from OUR SITE evidence, decide whether this "
-            "is (a) a PRODUCT / SaaS / platform buyers log into or subscribe to, or (b) a "
-            "SERVICES / agency / consultancy that sells expertise (SEO, ads, design, "
-            "development, consulting) via projects, retainers, or consultations. Free "
-            "consultation CTAs, client counts, case studies, service menus, and 'we help "
-            "businesses' language = SERVICES. Login, pricing tiers, dashboards, trials, APIs = "
-            "PRODUCT. Do NOT upgrade a services firm into a 'platform' to sound ambitious - "
-            "that invents a product that does not exist and breaks trust on every landing page.\n"
-            "CATEGORY: name the space THIS company should OWN, at the highest altitude that is "
-            "still HONEST for that business model. For a product, claim the system-level "
-            "category the vision can credibly own. For a services firm, claim the integrated "
-            "partner / agency category (e.g. 'Digital growth partner for SMBs' or 'Marketing "
-            "& technology agency') - NEVER 'Growth Acceleration Platform', 'SaaS', or "
-            "'software platform' unless the evidence shows a real product. If the founder's "
-            "steer names the category or vision they intend to own, that is AUTHORITATIVE - "
-            "claim it exactly. Give confidence + reasoning, and say why it is NOT each adjacent "
-            "wrong box (for an agency, wrong boxes include pure SEO shop, pure software "
-            "platform, pure app-dev shop - derive from the evidence).\n"
-            "WORLDVIEW & NARRATIVE: the contrarian thesis ('the old way is X, we believe Y'), "
-            "and why it matters NOW. For agencies the old way is usually fragmented vendors / "
-            "siloed work; do not invent a platform narrative. Worldview, NOT a feature, leads.\n"
-            "MESSAGING HIERARCHY: the ONE primary message - category + worldview - then "
-            "secondary messages for section headers and supporting messages for body. Sell "
-            "the category honestly; do not sell a product the company does not ship.\n"
-            "OBJECTIONS: real buyer objections with answers - same answers landing pages, "
-            "emails and sales will use.\n"
-            "PROOF STRATEGY (critical): what social proof this company may HONESTLY use TODAY "
-            "from the evidence. If the site shows testimonials, client logos, case studies, or "
-            "published customer counts, those ARE allowed (use only figures that appear in the "
-            "evidence - never inflate them). If there are no customers or testimonials on the "
-            "site, they are NOT allowed - list what IS (founder story, methodology, process) "
-            "instead. List proof TYPES; never invent a number that is not in the evidence.\n"
+            "Define this company's STRATEGY: a positioning DECISION, not a summary of its home page. "
+            "A sharp position is as much what the company refuses to be as what it is. Strategy only - "
+            "never voice, tone or vocabulary lists; those belong to the Brand Voice Specialist.\n"
+            "READ THE SOURCES FOR WHAT THE COMPANY IS, in this order: what the founder said, the facts "
+            "read off its site, public knowledge when it is a well-known company, and only then the home "
+            "page today. The home page shows this week's banners - a promotion, one featured product, a "
+            "delivery offer. That is not the business: describe the company by its whole range and its "
+            "known position, and never build the category, the audience or the message on one promoted "
+            "product or one offer.\n"
+            "BUSINESS MODEL FIRST: decide from the sources how this company makes money - (a) software "
+            "or a digital product buyers log into or subscribe to; (b) services or expertise sold by the "
+            "project, retainer or consultation; (c) physical goods, as a brand selling its own products "
+            "or a shop selling others'; (d) something else, such as a marketplace, media or a community. "
+            "Never upgrade one into another to sound ambitious: a services firm is not a platform, and a "
+            "brand selling its own products is a brand, not a retailer.\n"
+            "CATEGORY: the space THIS company should OWN, in the words a buyer in its market uses, at the "
+            "highest altitude that is still honest for its business model - never the business model "
+            "itself: product, services, SaaS, platform or retailer alone is not a category. If the "
+            "founder's steer names the category or vision they intend to own, that is AUTHORITATIVE - "
+            "claim it exactly. Give confidence and reasoning. CATEGORY_IS_NOT: the two or three adjacent "
+            "categories a buyer in this market could mistake it for, each with why not, from the sources "
+            "- not the business-model boxes, unless one is a real confusion for this company.\n"
+            "WORLDVIEW & NARRATIVE: the contrarian thesis ('the old way is X, we believe Y') about this "
+            "company's market, and why it matters NOW. Worldview leads - never a feature or an offer.\n"
+            "AUDIENCE: who the company serves across its whole range, in the words the sources give - "
+            "never the buyers of one promoted product.\n"
+            "MESSAGING HIERARCHY: the ONE primary message - category + worldview - then secondary "
+            "messages for section headers and supporting messages for body. No offer, delivery promise "
+            "or featured product in any of them. Sell the category honestly; never a product the "
+            "company does not ship.\n"
+            "OBJECTIONS: the real doubts a buyer of this company has, each answered only with what the "
+            "sources say - the same answers landing pages, emails and sales will use. An offer (free "
+            "shipping, a sale, a drop) is not an answer. Where the sources give no answer, leave the "
+            "objection out: writers repeat every answer as fact.\n"
+            "PROOF STRATEGY (critical): the kinds of proof a reader would believe that this company may "
+            "honestly use TODAY - testimonials, reviews, case studies or customer counts it publishes, "
+            "awards, press, a founder's track record, a long-standing reputation (public knowledge). A "
+            "screenshot, badge or checkout page of its own site is not proof. If the sources show "
+            "none, say what is allowed instead (the founder's story, how the work is done). List proof "
+            "TYPES; never a number the sources do not give.\n"
             + competitor_instruction +
             "Ground everything in what the business genuinely is - invent no traction, "
             "customers, platforms, or numbers.\n"
@@ -339,6 +359,8 @@ class BrandStrategist(ContentBaseAgent):
             "cast the AI assistant (Alex) as the founder, and never invent a biography that "
             "is not on the site or in the founder steer.\n"
             + source_rules() + "\n"
+            "Unlike a document, this strategy is copied by writers into posts and pages as it stands, "
+            "so it carries no source labels: no '(public knowledge)' and no source's name after a line.\n"
             "Return JSON with EXACTLY these keys: {"
             "\"company_category\": str, "
             "\"category_confidence\": number (0-1), \"category_reasoning\": str, "
@@ -360,27 +382,40 @@ class BrandStrategist(ContentBaseAgent):
             evidence=evidence,
             recall_query="company positioning strategy",
             max_tokens=3600,
+            # Everything it may stand on is in the sources above. The company context added the
+            # playbook written FROM the last strategy and that strategy "to refine, not contradict",
+            # so a wrong category was handed back as the brief for its own correction.
+            include_company_context=False,
         )
         if not data or not data.get("company_positioning"):
             return self._empty_llm("set_brand_strategy")
-        if str(data.get("company_category") or "").strip().lower() in _BARE_CATEGORIES:
-            # "product" is the business model the prompt asks it to settle first, not a category;
-            # one strategy went out with the category "product".
+        if _is_bare(data.get("company_category")):
+            # A business model is not a category: strategies went out with the category "product" and
+            # "Product / SaaS / platform".
             fix = self._llm_json_ctx(
-                "Name the category this company should own, in two to six words a buyer would use "
-                "(for example 'agency work-management platform' or 'AI marketing team') - never "
-                "just 'product', 'services' or 'SaaS'. Return JSON {\"company_category\": str}",
-                evidence=evidence, recall_query="company category", max_tokens=200)
+                "Name the category this company should own, in two to six words a buyer in its market "
+                "would use - never just its business model (product, services, SaaS, platform, retailer). "
+                "Return JSON {\"company_category\": str}",
+                evidence=evidence, recall_query="company category", max_tokens=200,
+                include_company_context=False)
             category = str((fix or {}).get("company_category") or "").strip()
-            if category and category.lower() not in _BARE_CATEGORIES:
+            if category and not _is_bare(category):
                 data["company_category"] = category
 
         profile = {k: data.get(k) for k in self._PROFILE_FIELDS if data.get(k) not in (None, "", [], {})}
+        profile = self._without_source_tags(profile)
         profile = self._ground_profile_to_evidence(profile, own, notes=notes)
-        # Every statement of fact in it, checked against what was read - never against the earlier
-        # draft, which is how an invented guarantee outlived every rewrite.
-        profile = check_fields(profile, {"our_site": own, "competitors": comp_intel, "founder_steer": notes},
-                               note=_STRATEGY_CHOICES)
+        # Every statement of fact in it, checked against the same sources it was written from - never
+        # against the earlier draft, which is how an invented guarantee outlived every rewrite. Checked
+        # against the home page alone, "a sportswear brand" had no source and became "a retailer that
+        # offers free shipping".
+        # What the company is NOT stays out of it: read line by line, "multi-brand marketplace" looked
+        # like a claim that the company is one and was "corrected" into "brand", and a rival category's
+        # name into a description of us - the list ended up naming what we are as what we are not.
+        not_this = profile.pop("category_is_not", None)
+        profile = check_fields(profile, sources, note=_STRATEGY_CHOICES)
+        if not_this:
+            profile["category_is_not"] = not_this
         # The instruction above is the ask; this is the guarantee. Every other "do not invent"
         # rule in this prompt is checked by a human reading the copy - an invented competitor
         # is not, because it looks exactly like a researched one. So the matrix is filtered
@@ -455,6 +490,40 @@ class BrandStrategist(ContentBaseAgent):
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 
+    def _strategy_sources(self, site: str, own: dict, comp_intel: list, notes: str) -> dict:
+        """What a strategy may stand on, named as source_rules() names it: the founder's own words, the
+        facts read off the site, public knowledge for a well-known company, the home page today, the
+        rivals' pages and the founder's steer. The same dict the claim check reads."""
+        record = self._company_record()
+        said = [str(record.get("description") or "").strip()]
+        try:
+            from app.services.content import founder_voice
+            said.append(founder_voice.as_source(self.company_id) or "")
+        except Exception as e:
+            log.debug(f"founder's answers unavailable: {e}")
+        sources: dict = {
+            "company": {k: record.get(k) for k in ("name", "website", "industry") if record.get(k)},
+            "founder_said": "\n".join(s for s in said if s)[:2500],
+            "site_facts": str(record.get("knowledge") or "")[:6000],
+            "home_page_today": {k: v for k, v in (own or {}).items() if k != "company_name"},
+        }
+        # A well-known company's home page is this week's banners; what is widely published about it is
+        # a source too, labelled as one. The playbook reads the same; a small company gets nothing here.
+        try:
+            from app.services.departments import public_knowledge
+            markets = record.get("target_markets")
+            market = ", ".join(map(str, markets)) if isinstance(markets, list) else str(markets or "")
+            known = public_knowledge.company_profile(str(record.get("name") or ""), site, market)
+            if known.get("facts"):
+                sources["public_knowledge"] = known["facts"]
+        except Exception as e:
+            log.debug(f"public knowledge unavailable: {e}")
+        if comp_intel:
+            sources["competitor_sources"] = comp_intel
+        if notes:
+            sources["founder_steer"] = notes
+        return {k: v for k, v in sources.items() if v}
+
     # How the company sells, never what it works on: "SEO" is as much a product's feature as an
     # agency's service, and counting it once filed agentra.live (a product) as an agency.
     _PRODUCT_WORDS = re.compile(
@@ -517,112 +586,116 @@ class BrandStrategist(ContentBaseAgent):
     def _ground_profile_to_evidence(
         cls, profile: dict, own: dict, *, notes: str = "",
     ) -> dict:
-        """Deterministic guard: never leave a services firm labeled as a platform.
+        """Deterministic guards after the model and before the claim check.
 
-        Measured: Nucleo's site is a digital marketing & technology agency; ambition-
-        altitude prompting produced 'Growth Acceleration Platform for SMBs' and banned
-        the testimonials the homepage already publishes. Prompt alone is not enough.
+        A services firm is never left labelled a platform: ambitious prompting turned an agency
+        into a "growth acceleration platform" and banned the testimonials its own home page
+        published. The claim is put right in the company's own words - its platform becomes its
+        partner - not swapped for a stock category: a stock line written for one marketing agency
+        was stamped on every services firm, whatever its trade, with that agency's name in it.
+
+        Proof is what the site and its facts show, one kind at a time.
         """
         out = dict(profile or {})
-        model = cls._business_model_from_evidence(own)
-        blob = cls._evidence_blob(own)
-        founder_platform = cls._founder_claims_platform(notes)
-
-        if model == "services" and not founder_platform:
-            cat = str(out.get("company_category") or "")
-            if cls._PLATFORM_CLAIM.search(cat) or not cat:
-                out["company_category"] = (
-                    "Digital growth partner for SMBs "
-                    "(marketing, technology & AI services)"
-                )
-                out["category_confidence"] = min(
-                    float(out.get("category_confidence") or 0.85), 0.9)
-                reason = (out.get("category_reasoning") or "").strip()
-                out["category_reasoning"] = (
-                    (reason + " " if reason else "")
-                    + "Grounded to SERVICES: site sells marketing/tech work via "
-                    "consultation and client delivery, not a login product. "
-                    "Category must not claim 'platform'."
-                ).strip()
-            nots = list(out.get("category_is_not") or [])
-            if not any(
-                isinstance(x, dict) and cls._PLATFORM_CLAIM.search(str(x.get("category") or ""))
-                for x in nots
-            ):
-                nots.append({
-                    "category": "SaaS / growth acceleration platform",
-                    "why_not": (
-                        "Buyers do not log into a Nucleo product; the company delivers "
-                        "services (SEO, ads, development, AI solutions) as a partner."
-                    ),
-                })
+        if cls._business_model_from_evidence(own) == "services" and not cls._founder_claims_platform(notes):
+            claimed = False
+            for key in ("company_category", "company_positioning", "elevator_pitch"):
+                if isinstance(out.get(key), str) and cls._PLATFORM_CLAIM.search(out[key]):
+                    out[key] = cls._as_partner(out[key])
+                    claimed = True
+            mh = out.get("messaging_hierarchy")
+            if isinstance(mh, dict) and cls._PLATFORM_CLAIM.search(str(mh.get("primary_message") or "")):
+                out["messaging_hierarchy"] = {**mh, "primary_message": cls._as_partner(mh["primary_message"])}
+                claimed = True
+            if isinstance(out.get("taglines"), list):
+                out["taglines"] = [cls._as_partner(str(t)) for t in out["taglines"]]
+            if claimed:
+                reason = str(out.get("category_reasoning") or "").strip()
+                out["category_reasoning"] = (reason + " " if reason else "") + (
+                    "The site sells its work as a service, not a product buyers log into, so the "
+                    "strategy does not claim a platform.")
+            nots = [x for x in out.get("category_is_not") or [] if isinstance(x, dict)]
+            if not any(cls._PLATFORM_CLAIM.search(str(x.get("category") or "")) for x in nots):
+                nots.append({"category": "Software platform",
+                             "why_not": "Buyers do not log into a product this company ships; it sells "
+                                        "its work as a service."})
             out["category_is_not"] = nots
 
-            pos = str(out.get("company_positioning") or "")
-            if cls._PLATFORM_CLAIM.search(pos):
-                out["company_positioning"] = (
-                    "The integrated digital growth partner for SMBs - marketing, "
-                    "custom technology, and AI under one strategy, not a stack of "
-                    "disconnected vendors."
-                )
-            mh = out.get("messaging_hierarchy") if isinstance(
-                out.get("messaging_hierarchy"), dict) else {}
-            mh = dict(mh)
-            primary = str(mh.get("primary_message") or "")
-            if cls._PLATFORM_CLAIM.search(primary) or not primary:
-                mh["primary_message"] = (
-                    "The digital growth partner that unifies marketing, technology, "
-                    "and AI for SMBs."
-                )
-            out["messaging_hierarchy"] = mh
-
-            tags = out.get("taglines") or []
-            if isinstance(tags, list):
-                out["taglines"] = [
-                    cls._PLATFORM_CLAIM.sub("Partner", str(t)) if cls._PLATFORM_CLAIM.search(str(t))
-                    else t
-                    for t in tags
-                ] or ["Growth, Unified.", "One Partner. All Growth Levers."]
-
-            pitch = str(out.get("elevator_pitch") or "")
-            if cls._PLATFORM_CLAIM.search(pitch):
-                out["elevator_pitch"] = (
-                    "We help SMBs grow by combining digital marketing, custom "
-                    "development, and AI solutions under one accountable team."
-                )
-
-        # Proof must match what the site already publishes.
-        proof = out.get("proof_strategy") if isinstance(out.get("proof_strategy"), dict) else {}
-        proof = dict(proof)
+        proof = dict(out.get("proof_strategy") or {}) if isinstance(out.get("proof_strategy"), dict) else {}
         allowed = [str(x) for x in (proof.get("allowed_social_proof") or []) if str(x).strip()]
         banned = [str(x) for x in (proof.get("not_allowed") or []) if str(x).strip()]
-        has_social = bool(re.search(
-            r"\b(testimonial|review|happy\s+customers?|case\s+stud|client\s+success|"
-            r"\d[\d,+]*\s*\+?\s*(clients?|customers?))\b",
-            blob, re.I,
-        ))
-        if has_social:
-            for label in (
-                "Published client testimonials and reviews",
-                "Case studies shown on the company site",
-                "Client/customer counts published on the site (as written, not inflated)",
-            ):
-                if not any(label.lower() in a.lower() for a in allowed):
+        blob = cls._proof_blob(own)
+        shown = False
+        for label, kind, seen, absent in cls._PROOF_KINDS:
+            if seen.search(blob):
+                shown = True
+                if not any(re.search(kind, a, re.I) for a in allowed):
                     allowed.append(label)
-            banned = [
-                b for b in banned
-                if not re.search(r"testimonial|client\s*count|case\s*stud|review", b, re.I)
-            ]
+                banned = [b for b in banned if not re.search(kind, b, re.I)]
+            elif any(re.search(kind, a, re.I) for a in allowed):
+                # Allowed by the model, published nowhere: a writer told testimonials are fine writes one.
+                allowed = [a for a in allowed if not re.search(kind, a, re.I)]
+                banned.append(absent)
+        if shown:
             if not any("guarantee" in b.lower() or "unverified" in b.lower() for b in banned):
                 banned.append("Unverified percentages, guarantees, or invented performance claims")
             proof["placeholder_strategy"] = (
                 proof.get("placeholder_strategy")
-                or "Use only proof already published on the site; never invent new numbers."
-            )
+                or "Use only proof already published on the site; never invent new numbers.")
         proof["allowed_social_proof"] = allowed
         proof["not_allowed"] = banned
         out["proof_strategy"] = proof
         return out
+
+    #: Each kind of proof: its label, how an allowed or banned line names it, what shows the sources
+    #: have it, and the line that bans it when they do not. One pattern for all of them read "review"
+    #: in a product's "review and approve" feature as reviews; and a model allowed testimonials, case
+    #: studies and press to a company whose site published none of them.
+    _PROOF_KINDS = (
+        ("Published client testimonials and reviews", r"testimonial|review",
+         re.compile(r"\btestimonials?\b|\bwhat\s+(?:they|our\s+clients|our\s+customers|clients|customers)"
+                    r"\s+say\b|\bcustomer\s+reviews?\b|\brated\s+\d", re.I),
+         "Testimonials or reviews - none are published"),
+        ("Case studies shown on the company site", r"case\s*stud|success\s+stor",
+         re.compile(r"\bcase\s+stud(?:y|ies)\b|\bclient\s+success\b|\bsuccess\s+stor(?:y|ies)\b", re.I),
+         "Case studies - none are published"),
+        ("Client/customer counts published on the site (as written, not inflated)", r"client\s*count|customer\s*count",
+         re.compile(r"\b\d[\d,]*\s*\+?\s*(?:happy\s+)?(?:clients?|customers?|businesses|brands|agencies|"
+                    r"companies|teams|users)\b", re.I),
+         "Customer counts - none are published"),
+        ("Press coverage the sources show", r"\bpress\b|media\s+mention|featured\s+in",
+         re.compile(r"\bpress\b|\bfeatured\s+in\b|\bas\s+seen\s+in\b|\bin\s+the\s+news\b", re.I),
+         "Press mentions - none are shown"),
+        ("Awards the sources show", r"\bawards?\b",
+         re.compile(r"\bawards?\b|\baward-winning\b", re.I),
+         "Awards - none are shown"),
+    )
+
+    @classmethod
+    def _proof_blob(cls, own: dict) -> str:
+        own = own or {}
+        return " ".join([cls._evidence_blob(own), *(str(own.get(k) or "") for k in
+                                                     ("site_facts", "founder_said", "public_knowledge"))])
+
+    #: A source's name written into the strategy: "...risk-free (home_page_today)". Writers copy its
+    #: fields into posts and pages as they are.
+    _SOURCE_TAG = re.compile(r"\s*\((?:founder_said|site_facts|home_page_today|public[_ ]knowledge|"
+                             r"competitor_sources|founder_steer|our_earlier_drafts|company)\)", re.I)
+
+    @classmethod
+    def _without_source_tags(cls, node):
+        if isinstance(node, dict):
+            return {k: cls._without_source_tags(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [cls._without_source_tags(v) for v in node]
+        return cls._SOURCE_TAG.sub("", node).strip() if isinstance(node, str) else node
+
+    _PLATFORM_WORD = re.compile(r"\b(?:software\s+)?platform\b|\bsaas\b", re.I)
+
+    @classmethod
+    def _as_partner(cls, text: str) -> str:
+        """A platform claim in the company's own sentence, made a partner's - only the word changes."""
+        return cls._PLATFORM_WORD.sub(lambda m: "Partner" if m.group(0)[:1].isupper() else "partner", text)
 
     def _brand_site_url(self) -> str:
         c = self._company_record() if hasattr(self, "_company_record") else {}

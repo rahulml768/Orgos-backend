@@ -452,13 +452,6 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             out.append({**g, "guideline": rule, "do_example": "" if hits(say) else say})
         return out
 
-    def _company_record(self) -> dict:
-        try:
-            return self._agents.get_company(self.company_id) or {}
-        except Exception as e:
-            log.debug(f"company record unavailable: {e}")
-            return {}
-
     @staticmethod
     def _hold_examples_to_facts(guides: list[dict], facts: str) -> None:
         """A SAY example with a figure the facts do not state is dropped: it is a line a writer copies."""

@@ -441,6 +441,14 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
         return ""
 
 
+    def _company_record(self) -> dict:
+        """The company row: name, website, the founder's description and the facts read off its site."""
+        try:
+            return self._agents.get_company(self.company_id) or {}
+        except Exception as e:
+            log.debug(f"company record unavailable: {e}")
+            return {}
+
     def _brand_voice_snippet(self) -> str:
         """The voice guide for the agents adapting copy (Elliot, Quinn, Jordan): the one guide,
         whole, read by its type - see app.services.company.brand_voice."""
