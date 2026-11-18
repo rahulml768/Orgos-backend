@@ -117,6 +117,21 @@ def test_full_document_context_and_empty_store():
     assert 'not proof' in context and 'Drafts require verification' in context
 
 
+def test_an_article_reads_the_facts_and_voice_whole_the_strategies_opening_and_no_rivals():
+    rows = [{'document_key': key, 'status': 'reviewed', 'version': 1, 'content': body} for key, body in (
+        ('product_information', '# Product\n## Overview\nFACT ' + 'f' * 4000 + ' LAST_FACT'),
+        ('brand_voice', '# Voice\n## Tone\nplain\n## Claims we never make\nNEVER_CLAIM'),
+        ('marketing_strategy', '# Plan\n## 1. Buyer\nBUYER\n## 2. Positioning\nPOS\n## 3. Messaging\nMSG\n## 4. Channels\nCHANNELS'),
+        ('content_strategy', '# Content\n## Goal\nGOAL\n## Content pillars\nPILLARS\n## 30-day calendar\nCALENDAR'),
+        ('competitor_analysis', '# Rivals\n## Rival One\nRIVAL'))]
+    article = render_documents(rows, for_article=True)
+    assert 'LAST_FACT' in article and 'NEVER_CLAIM' in article
+    assert 'MSG' in article and 'CHANNELS' not in article and 'PILLARS' in article and 'CALENDAR' not in article
+    assert 'RIVAL' not in article and article.startswith('SHARED MARKETING FOUNDATION')
+    # Everything else still reads the whole playbook.
+    assert 'RIVAL' in render_documents(rows) and 'CALENDAR' in render_documents(rows)
+
+
 def test_edit_limits():
     from pydantic import ValidationError
     company_id = '11111111-1111-1111-1111-111111111111'
@@ -139,7 +154,7 @@ def test_agent_reads_latest_marketing_documents_only(monkeypatch):
     agent = EmployeeAgent.__new__(EmployeeAgent)
     agent.company_id = 'a'
     calls = []
-    monkeypatch.setattr(marketing_foundation, 'context', lambda company: calls.append(company) or 'LATEST EDIT')
+    monkeypatch.setattr(marketing_foundation, 'context', lambda company, **k: calls.append(company) or 'LATEST EDIT')
     assert agent._marketing_foundation_block('Sales') == ''
     assert agent._marketing_foundation_block('Marketing') == 'LATEST EDIT'
     assert calls == ['a']
@@ -152,7 +167,7 @@ def test_nested_writing_receives_foundation_but_foreign_work_does_not():
     agent._task_targets_foreign_site = lambda: False
     agent._research_handoff_from_task = lambda: ''
     agent._company_profile_line = lambda: 'Acme'
-    agent._marketing_foundation_block = lambda: 'REVIEWED VOICE: Hinglish'
+    agent._marketing_foundation_block = lambda **k: 'REVIEWED VOICE: Hinglish'
     agent._product_understanding_block = lambda: ''
     agent._sender_identity = lambda: ''
     agent._extra_llm_context = lambda _: ''

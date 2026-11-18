@@ -256,14 +256,29 @@ class QualityGateMixin:
         body = " ".join(text.split())
         return [q for q in (" ".join(str(s).split()) for s in found) if q and q in body][:12]
 
+    def _our_facts(self) -> str:
+        """What our company has said about itself, for checking copy of ours; "" for a client's."""
+        if not hasattr(self, "claim_sources") or self._task_targets_foreign_site():
+            return ""
+        try:
+            return str(self.claim_sources() or "")
+        except Exception as e:
+            log.debug(f"our facts unavailable: {e}")
+            return ""
+
     def _audit_copy(self, text: str, request: str, sources: str) -> tuple[str, list[str]]:
         """(status, issues) from one focused audit call. A quote that is not in the copy
         is the auditor's own invention and is dropped. The brand voice is checked in the
         same call when the copy is ours and a guide is on file."""
         guide = self._voice_guide()
+        # Our own facts first. Cut at 30,000 characters, the material began with the playbook and the
+        # site's facts after it never reached the audit: an article told readers our product follows
+        # "standard SaaS security practices", and the audit passed it.
+        facts = self._our_facts()
+        material = (f"{facts}\n\n{sources}" if facts else sources)[:30000]
         data = self._editorial_json(
             self._AUDIT_COPY + (self._AUDIT_VOICE if guide else ""),
-            f"BRIEF:\n{request}\n\nMATERIAL:\n{sources[:30000]}\n\n"
+            f"BRIEF:\n{request}\n\nMATERIAL:\n{material}\n\n"
             + (f"VOICE GUIDE:\n{guide}\n\n" if guide else "") + f"COPY:\n{text}",
             max_tokens=6000)
         found = data.get("issues") if isinstance(data, dict) else None
@@ -304,6 +319,27 @@ class QualityGateMixin:
                 out.append(name)
         return out
 
+    #: An answer that says its own source is silent: "specific security details are not listed on the site".
+    _UNANSWERED = re.compile(
+        r"\b(?:(?:is|are)\s+not\s+(?:listed|stated|specified|published|disclosed|mentioned|detailed|documented)"
+        r"|(?:does|do)\s+not\s+(?:list|state|specify|publish|disclose|mention|detail|document))\b", re.I)
+
+    @classmethod
+    def _unanswered_faq(cls, text: str) -> list[str]:
+        """FAQ questions whose answer admits the material does not answer them. Told to ask only what the
+        material answers, a writer still asked about security twice and answered "it follows typical SaaS
+        security conventions" - a claim no source makes, after saying no source makes it."""
+        faq = re.search(r"(?mi)^#{2,3}\s+(?:frequently asked questions|faqs?)\b.*$", text or "")
+        if not faq:
+            return []
+        out = []
+        for block in re.split(r"(?m)^(?=###\s)", text[faq.end():]):
+            question, _, answer = block.partition("\n")
+            if question.startswith("###") and cls._UNANSWERED.search(answer):
+                out.append(f'Cut the FAQ question "{question.lstrip("#").strip()[:100]}": its answer says the '
+                           "material does not answer it, and anything said beyond that is a claim nobody made.")
+        return out
+
     def _our_article_faults(self, text: str) -> list[str]:
         """What an article of ours gets wrong about our place in it, as fixes: the features it names
         past the limit, its share of the body past the limit, and a missing close. Counted,
@@ -321,13 +357,16 @@ class QualityGateMixin:
             return []
         names = [n for n in features if n.strip()]
         out: list[str] = []
-        named = self._named_features(text, names)
-        if len(named) > self._ARTICLE_FEATURES:
-            out.append(f"The article names {len(named)} of our product's features: {', '.join(named)}. Keep the "
-                       f"{self._ARTICLE_FEATURES} or fewer that carry its point and cut the rest whole - no list "
-                       "of them; the rest of the article is advice that stands on its own.")
+        # Both counted before the FAQ, where questions about the product are answered by naming it: a
+        # pricing answer listing the plan's inclusions held an article back for three rounds.
         faq = re.search(r"(?mi)^#{2,3}\s+(?:frequently asked questions|faqs?)\b", text or "")
         body = (text or "")[:faq.start()] if faq else (text or "")
+        named = self._named_features(body, names)
+        if len(named) > self._ARTICLE_FEATURES:
+            out.append(f"The article names {len(named)} of our product's features before its FAQ: "
+                       f"{', '.join(named)}. Keep the {self._ARTICLE_FEATURES} or fewer that carry its point and "
+                       "cut the rest whole - no list of them; the rest of the article is advice that stands on "
+                       "its own.")
         paras = [p.strip() for p in re.split(r"\n\s*\n", re.sub(r"(?m)^#.*$", "", body)) if p.strip()]
         words = sum(len(p.split()) for p in paras) or 1
         ours_paras = [p for p in paras if (ours and ours in p) or self._named_features(p, names)]
@@ -382,7 +421,7 @@ class QualityGateMixin:
                     + unsourced_billing(text, sources))
         blocking += [f"Not in any source - remove it or make it general: {c}" for c in invented]
         if expect_faq:   # an article; a case study is about the product by design
-            blocking += self._our_article_faults(text)
+            blocking += self._our_article_faults(text) + self._unanswered_faq(text)
         # "[PLACEHOLDER - needs a real figure]" is the marker left on purpose where a fact
         # is missing - blocking it would push a fix round to invent the figure. It is
         # counted in the report instead. Any other bracketed note is the writer's own.
@@ -538,7 +577,9 @@ class QualityGateMixin:
         return f"it used {', '.join(fewer[:4])} fewer times" if fewer else ""
 
     def _coach_prompt(self, brief: str, text: str, check) -> dict:
-        return self._prose_json(
+        # A judgment, like the audit, so on the editor's chain: it diagnoses and instructs, and the
+        # writer's model does the rewriting.
+        return self._editorial_json(
             self._COACH,
             f"BRIEF THE WRITER HAD:\n{brief}\n\nPROBLEMS (all must be fixed):\n"
             + "\n".join(f"- {b}" for b in check.blocking)
@@ -571,10 +612,12 @@ class QualityGateMixin:
                       material: str = "", sources: str = "", keywords=(),
                       floor: int | None = None, request: str | None = None,
                       expect_faq: bool = False, normalize=None, ceiling: int | None = None,
-                      keyword_min: dict | None = None, max_rounds: int = 3):
+                      keyword_min: dict | None = None, max_rounds: int = 3, extra_checks=()):
         """(final, report), or None when nothing was written. `write(extra)` drafts with an
         improved instruction; without it the given `draft` is checked and, on failure,
-        edited - a redraft of a finished draft is an edit of it."""
+        edited - a redraft of a finished draft is an edit of it. Each of `extra_checks` takes a
+        draft and returns more fixes that hold it back."""
+        from dataclasses import replace
         from app.services.content import draft_loop
         request = self._request_text() if request is None else request
         keywords = list(keywords or [])
@@ -588,15 +631,25 @@ class QualityGateMixin:
             return norm(self._revise_copy(extra, draft, brief, material, keywords))
 
         def check(md: str):
-            return self._check_copy(md, request=request, sources=sources, keywords=keywords,
-                                    floor=floor, expect_faq=expect_faq, ceiling=ceiling,
-                                    keyword_min=keyword_min)
+            found = self._check_copy(md, request=request, sources=sources, keywords=keywords,
+                                     floor=floor, expect_faq=expect_faq, ceiling=ceiling,
+                                     keyword_min=keyword_min)
+            more = tuple(fault for extra in extra_checks for fault in (extra(md) or []))
+            if more:
+                found = replace(found, blocking=found.blocking + more)
+            # Every round past the first is a paid rewrite: what sent the draft back is the cost's reason.
+            log.info(f"quality check: {len(found.blocking)} to fix, audit {found.audit}: "
+                     + " | ".join(b[:110] for b in found.blocking[:4]))
+            return found
 
+        # An edit adds no fact, so an article of ours is edited against our own facts alone: sent the
+        # whole material each time, three edits cost more than the draft. A redraft still reads it all.
+        edit_material = (self._our_facts() if expect_faq else "") or material
         loop = draft_loop.run(
             write=write_step, check=check,
             improve=lambda md, found: self._coach_prompt(brief or request, md, found),
             revise=lambda prompt, md: norm(
-                self._revise_copy(prompt, md, brief, material, keywords)),
+                self._revise_copy(prompt, md, brief, edit_material, keywords)),
             max_rounds=max_rounds)
         if not loop.text:
             return None

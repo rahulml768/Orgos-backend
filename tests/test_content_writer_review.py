@@ -121,7 +121,7 @@ def test_client_subpages_are_same_origin_only(monkeypatch):
 def test_serp_reads_structured_urls_in_parallel_under_a_deadline(monkeypatch):
     import app.services.analytics.site_reader as sr
     w = writer()
-    monkeypatch.setattr(w, "_search_results", lambda q, max_results=8: [
+    monkeypatch.setattr(w, "_search_results", lambda q, max_results=8, factual=False: [
         {"url": "https://a.com/1"}, {"url": "https://a.com/2"},     # same host twice
         {"url": "ftp://files.example/x"}, {"url": "https://slow.com/"},
         {"url": "https://b.com/"}])
@@ -175,10 +175,12 @@ def test_research_stays_allowed_by_default_and_off_across_a_revision():
 def test_no_research_means_no_web_search(monkeypatch):
     w = writer("Use only the information below: we repair chairs.")
     monkeypatch.setattr(w, "_search_web", refuse)
+    monkeypatch.setattr(w, "_search_results", refuse)
+    monkeypatch.setattr(w, "_search_found", refuse)
     monkeypatch.setattr(w, "_serp_structure", refuse)
     monkeypatch.setattr(w, "_client_site_brief", refuse)
     assert not w._external_research_allowed({"external_research": False})
-    evidence, serp = w._blog_evidence("Chairs", "chair repair", w._task, "blog", False)
+    evidence, serp, _ = w._blog_evidence("Chairs", "chair repair", w._task, "blog", False)
     assert evidence == w._task and serp == {}
 
 
@@ -187,10 +189,12 @@ def test_no_research_still_reads_the_client_site_the_founder_named(monkeypatch):
     article never named NCA."""
     w = writer("Brand: NCA Excavating. Website - https://www.ncaexcavating.com/")
     monkeypatch.setattr(w, "_search_web", refuse)
+    monkeypatch.setattr(w, "_search_results", refuse)
+    monkeypatch.setattr(w, "_search_found", refuse)
     monkeypatch.setattr(w, "_serp_structure", refuse)
     monkeypatch.setattr(w, "_foreign_site_url", lambda: "https://www.ncaexcavating.com/")
     monkeypatch.setattr(w, "_client_site_brief", lambda topic="": "CLIENT - NCA Excavating")
-    evidence, serp = w._blog_evidence("Tear-downs", "demolition", w._task, "blog", False)
+    evidence, serp, _ = w._blog_evidence("Tear-downs", "demolition", w._task, "blog", False)
     assert evidence.startswith("CLIENT - NCA Excavating") and w._task in evidence
     assert serp == {}
 

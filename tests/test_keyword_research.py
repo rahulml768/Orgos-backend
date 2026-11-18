@@ -229,13 +229,13 @@ def test_a_blog_without_keywords_is_written_to_researched_ones(monkeypatch):
                            angle="A checklist.", searches=("a", "b"),
                            seen_in={"family dentist in Simi Valley": "google searches"})
     seen = {}
-    monkeypatch.setattr(w, "_blog_evidence", lambda *a: ("EVIDENCE", {}))
+    monkeypatch.setattr(w, "_blog_evidence", lambda *a: ("EVIDENCE", {}, []))
     monkeypatch.setattr(w, "_research_keywords", lambda *a: research)
     monkeypatch.setattr(w, "_grounded_context", lambda brief, ev, **k: ev)
     monkeypatch.setattr(w, "_guidance_block", lambda *a: "")
     monkeypatch.setattr(w, "_client_pages", lambda topic="": {})
 
-    def article(topic, brief, grounding, target, keywords, floor, request, ceiling, need):
+    def article(topic, brief, grounding, target, keywords, floor, request, ceiling, need, **k):
         seen.update(brief=brief, keywords=keywords, need=need)
         return "# Choosing a Family Dentist\n\nBody.", "Choosing a Family Dentist", None
     monkeypatch.setattr(w, "_simple_article", article)
@@ -251,14 +251,14 @@ def test_a_blog_without_keywords_is_written_to_researched_ones(monkeypatch):
 def test_founder_keywords_are_not_researched_over(monkeypatch):
     from tests.test_keyword_research import writer as make
     w = make(NCA)
-    monkeypatch.setattr(w, "_blog_evidence", lambda *a: ("EVIDENCE", {}))
+    monkeypatch.setattr(w, "_blog_evidence", lambda *a: ("EVIDENCE", {}, []))
     monkeypatch.setattr(w, "_research_keywords", lambda *a: (_ for _ in ()).throw(
         AssertionError("must not research over the founder's keywords")))
     monkeypatch.setattr(w, "_grounded_context", lambda brief, ev, **k: ev)
     monkeypatch.setattr(w, "_guidance_block", lambda *a: "")
     got = {}
     monkeypatch.setattr(w, "_simple_article",
-                        lambda *a: got.update(keywords=a[4]) or ("# T\n\nB.", "T", None))
+                        lambda *a, **k: got.update(keywords=a[4]) or ("# T\n\nB.", "T", None))
     w._write_blog_post({"topic": "What Do Homeowners Overlook Before a Tear-Down?",
                         "target_keyword": "demolition and excavation services",
                         "secondary_keywords": ["lot preparation services"]})

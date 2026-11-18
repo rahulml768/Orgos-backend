@@ -36,7 +36,12 @@ ARTICLE_PROVIDERS = _chain("ARTICLE_LLM_PROVIDERS", "deepseek,gemini,cerebras")
 
 # Final evidence review has a separate chain from drafting. A fast draft model
 # should not be the only judge of its own unsupported assumptions.
-EDITOR_PROVIDERS = _chain("EDITOR_LLM_PROVIDERS", "grok,gemini,deepseek,cerebras")
+#
+# gpt-oss on Cerebras first. On two finished articles it found what a Gemini 4 model found -
+# an invented security claim - and more (a keyword forced into a sentence), at 2 seconds and
+# $0.002 a read against 18 seconds and $0.028. The sense check, the audit and the coach run
+# here, up to four times an article; the writing and the revisions stay on ARTICLE_PROVIDERS.
+EDITOR_PROVIDERS = _chain("EDITOR_LLM_PROVIDERS", "cerebras,gemini,deepseek")
 
 #: Short copy a person reads - social posts, emails, ad copy - and the rewrites that put new words
 #: in it. Measured on one brief each, gpt-oss wrote one 860-character paragraph per post and gave the
@@ -80,9 +85,11 @@ def prose_complete(messages: list, *, temperature: float = 0.7,
                 if not thinking and provider == "deepseek":
                     kwargs["thinking"] = False
                 # The same ask of a Gemini model that thinks: an article's ten calls spent 40,000 of
-                # their 55,000 output tokens deliberating, over half of what the article cost.
+                # their 55,000 output tokens deliberating, over half of what the article cost. At
+                # "low" a revision still thought for 1,800 tokens; "minimal" is refused by Gemini 4
+                # with a 400, which stands the whole client aside for a minute.
                 if not thinking and provider == "gemini" and model and not reasoning_effort:
-                    kwargs["reasoning_effort"] = "low"
+                    kwargs["reasoning_effort"] = "none"
                 if model:
                     kwargs["model_override"] = model
                 resp = _llm_call(True, provider_override=provider, **kwargs)

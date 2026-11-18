@@ -345,7 +345,8 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
         return data
 
     def _grounded_context(self, instruction: str, evidence: str = "", *,
-                          recall_query: str = "", include_company_context: bool = True) -> str:
+                          recall_query: str = "", include_company_context: bool = True,
+                          for_article: bool = False) -> str:
         """Everything the writer is allowed to know, as one block: the company, its
         voice and strategy, memory, the claim rule and the research. Records it as the
         fabrication gate's sources. Shared by the JSON writers and the long-form writer,
@@ -368,7 +369,8 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
             profile = self._company_profile_line()
             if profile:
                 ctx_parts.append(profile)
-            foundation = self._marketing_foundation_block()
+            # An article reads only the parts of the playbook it uses - see ARTICLE_SECTIONS.
+            foundation = self._marketing_foundation_block(for_article=for_article)
             if foundation:
                 ctx_parts.append(foundation)
             # WHO IS ON THE OTHER SIDE OF THE POST. The facts say what we sell and the
@@ -595,26 +597,51 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
 
     # ── Helpers ─────────────────────────────────────────────────────────────────
 
-    def _search_results(self, query: str, *, max_results: int = 3) -> list[dict] | str:
-        """Search results as returned: a list of {title, url, content} dicts, or the
-        provider's text when it only gives text. [] on failure."""
+    def _search_found(self, query: str, *, max_results: int, factual: bool = False) -> dict:
+        """What the search service returned for `query`; {} on failure. `factual` sends the
+        query as written, without our industry or trusted sources around it."""
         # A client's article is researched in the client's market. The contextual mode
         # appends OUR industry to the query and keeps only OUR trusted sources, which bent
         # a dental client's "family dentist in Simi Valley" search toward our own business.
-        client = {"factual": True} if self._task_targets_foreign_site() else {}
+        exact = {"factual": True} if factual or self._task_targets_foreign_site() else {}
         try:
-            out = self._search.search(self.company_id, query, max_results=max_results,
-                                      **client)
+            return self._search.search(self.company_id, query, max_results=max_results,
+                                       **exact) or {}
         except Exception as e:
             log.warning(f"search_web failed: {e}")
-            return []
-        results = out.get("results") or []
-        if isinstance(results, str):
-            return results
-        return [r for r in results[:max_results] if isinstance(r, dict)]
+            return {}
+
+    @staticmethod
+    def _found_rows(found: dict, max_results: int) -> list[dict] | str:
+        """The results as {title, url, content} rows, or the service's text when it gave no rows.
+        The contextual search returns its results as text and the same results as rows under
+        "items"; read as text only, no article could cite a source or study what ranks."""
+        rows = found.get("items")
+        if not isinstance(rows, list):
+            rows = found.get("results") or []
+            if isinstance(rows, str):
+                return rows
+        return [r for r in rows[:max_results] if isinstance(r, dict)]
+
+    @classmethod
+    def _found_text(cls, found: dict, max_results: int) -> str:
+        """The results as evidence text: the service's own text when it wrote one."""
+        text = found.get("results")
+        return cls._format_results(text if isinstance(text, str) else cls._found_rows(found, max_results))
+
+    def _search_results(self, query: str, *, max_results: int = 3,
+                        factual: bool = False) -> list[dict] | str:
+        """Search results as {title, url, content} rows, or the provider's text when it only
+        gives text. [] on failure."""
+        return self._found_rows(self._search_found(query, max_results=max_results, factual=factual),
+                                max_results)
 
     def _search_web(self, query: str, *, max_results: int = 3) -> str:
-        results = self._search_results(query, max_results=max_results)
+        return self._found_text(self._search_found(query, max_results=max_results), max_results)
+
+    @staticmethod
+    def _format_results(results: list[dict] | str) -> str:
+        """Search results as evidence text: each source's title, address and what it says."""
         if isinstance(results, str):
             return results[:_WEB_CAP]
         lines = []

@@ -104,6 +104,34 @@ fetched through `site_reader.get_public` (public hosts only, every redirect hop 
 2 MB cap) with a 3 s connect / 8 s read timeout, five at a time, under a 20 s deadline
 for the whole study. Sequential 15 s fetches could hold an article up for over a minute.
 
+## Links, citations, ranking-page gaps and tables
+
+All four live in `app/services/content/enrich/`, one file each, joined to the writer by
+`writer_enrich.py`. Each part is code around at most one model call on the editor chain.
+
+- **Links go on after the quality gate.** Its edit check refuses a rewrite that adds or
+  drops a link (a changed fact), so links put on during the gate would block every fix.
+  `linker.link_article` asks one call for the exact words each link sits on. Code then
+  keeps a link only when its address was offered, its words are in the prose as written
+  (not a heading, a table or bold), and its paragraph shares words with the page's name.
+  A citation also needs three words in common with what its source says.
+- **The pages offered** (`site_pages`) are the homepage's own links, then the sitemap's
+  pages that share the topic's words. They are read in the background while the draft is
+  written and kept for six hours per site. Files, account screens and legal pages are left
+  out. A link the writer typed to any other address on the site is reduced to its words,
+  since it may 404. The homepage is always kept.
+- **Sources** (`sources`) are the structured search results the research read. They never
+  include the site the article is on, our own site or a competitor the playbook found,
+  because a citation sends the reader there. The sources cited are listed under a heading
+  at the end.
+- **Ranking-page gaps** (`serp_gaps.GapCheck`) runs inside the gate. The first draft gets
+  one call naming at most two subtopics that at least two of the top pages cover and the
+  draft does not. Later rounds only re-check those two: a fresh look each round finds new
+  ones and the draft never passes.
+- **Tables** (`tables`): the brief asks for one table at most, only when the material is
+  tabular and never of the company's features. Code sends back a table that is broken
+  (no `|---|` line, ragged rows) or more than one.
+
 ## Routing
 
 A one-paragraph request that reaches another format's writer without naming that

@@ -2980,7 +2980,7 @@ class EmployeeAgent:
         rendered = job.render(viewer=self.node.get("name") or "")
         return f"\n\n{rendered}" if rendered else ""
 
-    def _marketing_foundation_block(self, department_name: str = "") -> str:
+    def _marketing_foundation_block(self, department_name: str = "", *, for_article: bool = False) -> str:
         if not department_name:
             # A context built without an agent row (a tool run on its own) has no department.
             department_id = (getattr(self, "node", None) or {}).get('department_id')
@@ -2990,7 +2990,7 @@ class EmployeeAgent:
         if department_name.lower() != 'marketing':
             return ''
         from app.services.departments.marketing_foundation import context
-        return context(self.company_id)
+        return context(self.company_id, for_article=for_article)
 
     def _refresh_job_context(self, messages: list[dict]) -> None:
         # The shared object changes during tool calls. Replace the previous snapshot

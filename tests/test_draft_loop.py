@@ -121,9 +121,10 @@ def _writer(monkeypatch, drafts, audits, coach, revision):
     monkeypatch.setattr(w, "_draft_article",
                         lambda *a, **k: calls.append(("write", k.get("extra", ""), a[0]))
                         or next(drafts))
+    # The audit and the coach both read on the editor's chain; the coach is told apart by its brief.
     monkeypatch.setattr(w, "_editorial_json",
-                        lambda *a, **k: calls.append(("audit",)) or next(audits))
-    monkeypatch.setattr(w, "_prose_json", lambda *a, **k: calls.append(("coach",)) or coach)
+                        lambda system, *a, **k: (calls.append(("coach",)) or coach) if system == w._COACH
+                        else (calls.append(("audit",)) or next(audits)))
     monkeypatch.setattr(w, "_revise_copy",
                         lambda prompt, *a: calls.append(("revise", prompt)) or revision)
     # The sense check is its own read, tested in test_ai_detection_fixes.

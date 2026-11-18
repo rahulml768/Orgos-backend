@@ -13,6 +13,7 @@ import re
 
 from app.agents.base import tool
 from app.agents.marketing.content_base import ContentBaseAgent
+from app.agents.marketing.writer_enrich import WriterEnrichMixin
 from app.agents.marketing.writer_formats import WriterFormatsMixin
 from app.agents.marketing.writer_publishing import WriterPublishingMixin
 from app.agents.marketing.writer_research import WriterResearchMixin
@@ -29,8 +30,8 @@ log = get_logger(__name__)
 _SOCIAL_FORMAT = r"\b(?:linkedin|twitter|tweets?|instagram|facebook|social|x post)\b"
 
 
-class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMixin,
-                    ContentBaseAgent):
+class ContentWriter(WriterResearchMixin, WriterEnrichMixin, WriterFormatsMixin,
+                    WriterPublishingMixin, ContentBaseAgent):
 
     ROLE = "content_writer"
     # Room for the client's own pages (~7.5k chars) and the web research after them.
@@ -548,6 +549,7 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
                     dest_brief: str, target: int, ceiling: int | None = None,
                     keyword_min: dict | None = None) -> str:
         """What the article is and the rules it keeps - read by the writer and the coach."""
+        from app.services.content.enrich import tables
         limit = f", never more than {ceiling}" if ceiling else ""
         uses = "; ".join(f"'{k}' at least {n} times" for k, n in (keyword_min or {}).items())
         # With no keyword named or researched the topic stood in for one, and a fourteen-word
@@ -577,9 +579,12 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
             "what the section actually covers.\n"
             "WHEN THE ARTICLE IS OURS (no CLIENT block): it is useful to a reader who never "
             "buys from us. Most of it is advice that stands on its own; the company appears "
-            "where it is the natural answer, in about a fifth of the article at most. Each "
-            "product fact is stated once. Where the company does appear, show its named roles "
-            "doing a specific task rather than describing the concept.\n"
+            "where it is the natural answer. Before the FAQ, paragraphs that mention the company "
+            f"or its product stay under {self._ARTICLE_PRODUCT_SHARE:.0%} of the article and name at "
+            f"most {self._ARTICLE_FEATURES} product features - this is counted, and a draft past it "
+            "is sent back; questions about the product are answered in the FAQ. Each product fact "
+            "is stated once. Where the company does appear, show its named roles doing a specific "
+            "task rather than describing the concept.\n"
             "A CLIENT'S ARTICLE: when a CLIENT block is in the material, everything said about "
             "that company - what it offers, where it works, how its crew works, what it uses - "
             "comes from that block alone, in the FAQ as much as anywhere. 'We' speaks only for "
@@ -587,7 +592,8 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
             "reader, never a practice claimed as the company's. A service it "
             "does not list is not one it offers; say nothing rather than add one. Where it "
             "serves a named place, speak to readers there.\n"
-            "THE BRAND NAME is copied character for character from the material every time.\n"
+            + tables.BRIEF
+            + "THE BRAND NAME is copied character for character from the material every time.\n"
             "FACTS: an agency, a regulation, a code, a fee, a lead time or a figure appears only "
             "when the research names it. Without that, tell the reader what to ask their local "
             "office instead. No testimonials, customer quotes, named customers, ratings, "
@@ -692,6 +698,7 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
         """One article in markdown. `extra` is an improved instruction for this attempt
         (see draft_loop); it overrides the defaults where they conflict."""
         from app.services.content.prose_model import ARTICLE_PROVIDERS, prose_complete
+        from app.services.departments.marketing_foundation import HEADING
         founder = self._founder_words()
         messages = [
             {"role": "system", "content": self._WRITER_SYSTEM},
@@ -703,8 +710,10 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
                 + (f"\n\nINSTRUCTIONS FOR THIS ATTEMPT (they win where they conflict with "
                    f"the defaults above):\n{extra}" if extra else "")
                 + f"\n\nWrite the finished article now, about {target} words."}]
-        if not self._task_targets_foreign_site():
-            foundation = self._marketing_foundation_block()
+        # Once: the material usually carries the playbook already, and sent in both places it was half
+        # of what the draft cost.
+        if not self._task_targets_foreign_site() and HEADING not in grounding:
+            foundation = self._marketing_foundation_block(for_article=True)
             if foundation:
                 messages[0]['content'] += '\n\n' + foundation
         out = self._unfence(prose_complete(messages, temperature=self._DRAFT_TEMPERATURE,
@@ -805,7 +814,8 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
     @staticmethod
     def _meta_description(markdown: str) -> str:
         """The opening paragraph, cut at a word to fit a search result."""
-        for block in re.split(r"\n\s*\n", markdown or ""):
+        from app.services.content.enrich.markdown_links import plain
+        for block in re.split(r"\n\s*\n", plain(markdown)):
             text = " ".join(block.replace("**", "").split())
             if text and not text.startswith(("#", "-", "*", "|")):
                 return text if len(text) <= 155 else text[:152].rsplit(" ", 1)[0] + "..."
@@ -813,9 +823,11 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
 
     def _simple_article(self, topic: str, brief: str, grounding: str, target: int,
                         keywords: list, floor: int | None, request: str,
-                        ceiling: int | None = None, keyword_min: dict | None = None):
+                        ceiling: int | None = None, keyword_min: dict | None = None,
+                        checks: tuple = (), link=None):
         """(article, title, report) through the shared quality gate, or None when nothing
-        was written."""
+        was written. `checks` run on each draft beside the gate's own; `link(final)` returns
+        the finished article with its links (enrich.Linked)."""
         lessons = self._writing_lessons(f"blog article {topic}")
         if lessons:
             brief += "\nLESSONS FROM EARLIER DRAFTS (follow them):\n" + "\n".join(
@@ -832,11 +844,16 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
             brief=brief, material=grounding,
             sources=f"{grounding}\n{request}\n{task}\n{brief}",
             keywords=keywords, floor=floor, request=request, expect_faq=True,
-            normalize=normalize, ceiling=ceiling, keyword_min=keyword_min)
+            normalize=normalize, ceiling=ceiling, keyword_min=keyword_min, extra_checks=checks)
         if out is None:
             return None
         final, report = out
         title = self._normalize_draft(final, topic, locked)[1]
+        if link is not None:
+            # After every rewrite: the words are final, and only links are put on them.
+            linked = link(final)
+            final = linked.text
+            report = {**report, "final": final, "links": linked.as_dict()}
         self._keep(self._files.write_doc(
             self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
             title=title, markdown=final))
@@ -893,7 +910,8 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
         destination = (args.get("destination") or "blog").lower()
         tone = args.get("tone") or "professional"
         research_ok = self._external_research_allowed(args)
-        evidence, serp = self._blog_evidence(topic, kw, request, destination, research_ok)
+        pages = self._read_site_pages(topic)
+        evidence, serp, results = self._blog_evidence(topic, kw, request, destination, research_ok)
         guessed = [k for k in [args.get("target_keyword") or "", *secondary] if k]
         research = None
         if research_ok and not self._founder_named(guessed):
@@ -924,15 +942,17 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
             grounding = self._grounded_context(
                 brief, evidence + self._serp_brief(serp)
                 + self._guidance_block(f"{topic} {self._task}"),
-                recall_query=f"blog post {topic} brand voice")
+                recall_query=f"blog post {topic} brand voice", for_article=True)
         told = self._founder_told()
         if told:
             # In the material, so the checks count it as said; in the brief, so the article uses it.
             brief += self._FOUNDER_BRIEF
             grounding = f"{grounding}\n\n{told}"
         keywords = [k for k in [kw, *secondary] if k and k != topic]
+        sources = self._article_sources(results)
         done = self._simple_article(topic, brief, grounding, target, keywords, floor, request,
-                                    ceiling, keyword_min)
+                                    ceiling, keyword_min, checks=self._article_checks(serp),
+                                    link=lambda md: self._link_article(md, pages, sources))
         if done is None:
             return self._empty_llm("write_blog_post")
         article_md, title, report = done
@@ -977,6 +997,14 @@ class ContentWriter(WriterResearchMixin, WriterFormatsMixin, WriterPublishingMix
                              + (f"; this version covers what it misses: "
                                 f"{'; '.join(research.gaps)}." if research.gaps else "."))
         result["quality"] = self._quality_summary(report)
+        links = (report or {}).get("links") or {}
+        if any(links.values()):
+            result["links"] = links
+            notes.append(f"Linked {len(links['internal'])} of the site's own pages"
+                         + (f" and cited {len(links['cited'])} source(s), listed at the end"
+                            if links["cited"] else "")
+                         + (f"; took out {len(links['removed'])} link(s) to addresses nobody "
+                            "gave the writer" if links["removed"] else "") + ".")
         if report:
             for key in ("keywords_missing", "unsourced_claims"):
                 if report.get(key):

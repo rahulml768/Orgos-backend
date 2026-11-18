@@ -14,8 +14,9 @@ _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _LIST_MARKER = re.compile(r"(?m)^\s*(?:[-*+>]|\d+[.)])\s+")
 _CAPITALISED = re.compile(r"[A-Z][A-Za-z0-9&'’-]*[A-Za-z0-9]")
-#: A capital after one of these opens a sentence or a clause and says nothing about names.
-_OPENS = set(".!?:;\"“(—–-")
+#: A capital after one of these opens a sentence, a clause, a table cell or a link's words and
+#: says nothing about names: "| Maintain |" in a table was sent back as a name in no source.
+_OPENS = set(".!?:;\"“(—–-|[")
 _NOT_NAMES = {"I'm", "I've", "I'll", "I'd", "OK", "FAQ", "FAQs", "DIY", "USA", "US", "TV",
               "PDF", "ID", "AM", "PM", "X-ray", "X-rays", "Dr", "Mr", "Mrs", "Ms", "Prof",
               # A day or month is a time, not a person or a brand; a claimed opening day is

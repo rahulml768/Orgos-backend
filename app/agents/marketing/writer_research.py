@@ -41,7 +41,8 @@ class WriterResearchMixin:
             from app.services.seo.seo_audit_service import _H2, _NONTEXT, _text
         except Exception:
             return {}
-        results = self._search_results(keyword, max_results=8)
+        # As typed: what ranks for the keyword, not for the keyword with our industry added.
+        results = self._search_results(keyword, max_results=8, factual=True)
         urls, hosts = [], set()
         for r in results if isinstance(results, list) else []:
             url = str(r.get("url") or r.get("link") or "").strip()
@@ -86,6 +87,8 @@ class WriterResearchMixin:
             "questions_they_answer": list(dict.fromkeys(faqs))[:10],
             "ranking_titles": [str(r.get("title"))[:120] for r in results[:8]
                                if isinstance(r, dict) and r.get("title")],
+            # Page by page, for the check of what most of them cover (enrich.GapCheck).
+            "page_headings": [p["headings"] for p in pages],
         }
 
     #: Paragraphs read per page: a site's menus alone can fill read_site's default 30,
@@ -385,9 +388,10 @@ class WriterResearchMixin:
         return out
 
     def _blog_evidence(self, topic: str, kw: str, request: str, destination: str,
-                       research: bool) -> tuple[str, dict]:
-        """(evidence, serp). With research allowed: the web, the client's own site and the
-        SERP study. Without it: the founder's own words and the client's site they named.
+                       research: bool) -> tuple[str, dict, list]:
+        """(evidence, serp, results). With research allowed: the web, the client's own site and
+        the SERP study, and the search results themselves for citing. Without it: the founder's
+        own words and the client's site they named.
 
         Research off keeps the web out, not the client. A site the founder put in the
         brief is their own material and the only source for what the client offers:
@@ -397,8 +401,9 @@ class WriterResearchMixin:
             client = self._client_site_brief(topic) if self._foreign_site_url() else ""
             log.info(f"blog research: founder's material only for '{topic[:60]}'"
                      + (" (and the client's own site)" if client else ""))
-            return (f"{client}\n\n{request}".strip() if client else request), {}
-        evidence = self._search_web(f"{topic} {kw}", max_results=6)
+            return (f"{client}\n\n{request}".strip() if client else request), {}, []
+        found = self._search_found(f"{topic} {kw}", max_results=6)
+        evidence, results = self._found_text(found, 6), self._found_rows(found, 6)
         client = self._client_site_brief(topic)
         if client:
             evidence = f"{client}\n\n{evidence}".strip()
@@ -411,15 +416,16 @@ class WriterResearchMixin:
         if serp:
             log.info(f"blog SERP study: {serp['pages_measured']} ranking pages, "
                      f"median {serp['median_words']}w")
-        return evidence, serp
+        return evidence, serp, results if isinstance(results, list) else []
 
     @staticmethod
     def _serp_brief(serp: dict) -> str:
         if not serp:
             return ""
+        shape = {k: v for k, v in serp.items() if k != "page_headings"}
         return ("\n\nWHAT RANKS FOR THIS KEYWORD (measured from the live top results - shape "
                 "the outline to compete with it, do not copy it):\n"
-                + _json.dumps(serp, indent=1)[:2200]
+                + _json.dumps(shape, indent=1)[:2200]
                 + "\n\nA piece far thinner than everything that ranks will not compete. COVER "
                   "the subtopics in competitor_headings that genuinely belong, and ANSWER the "
                   "questions_they_answer that fit inside the sections, not by piling them into "
@@ -467,7 +473,8 @@ class WriterResearchMixin:
         existing = (f"{linked['url']} ({linked['words']} words)\nTitle: {linked['title']}\n"
                     f"Headings: {' | '.join(linked['headings'])}\n{linked['text']}"
                     if linked else "")
-        research = kr.choose(lambda system, user: self._prose_json(system, user),
+        # Choosing among researched phrases is a judgment, made on the editor's chain with the audit.
+        research = kr.choose(lambda system, user: self._editorial_json(system, user),
                              topic, client=client if home else "", existing=existing,
                              signals=signals, anchor=f"{topic} {client}",
                              identity=f"{home.get('title', '')} {home.get('description', '')}",
