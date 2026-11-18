@@ -353,3 +353,33 @@ def test_a_capitals_heading_in_the_sources_does_not_rewrite_an_ordinary_word():
     src = "FEATURES\nShoes with GORE-TEX uppers."
     assert ms.names_as_sourced("Featured running shoe.", src) == "Featured running shoe."
     assert ms.names_as_sourced("GORE-TX uppers.", src) == "GORE-TEX uppers."
+
+
+def test_documents_are_saved_as_they_are_written_once_each_and_a_founder_edit_is_kept(monkeypatch):
+    monkeypatch.setattr(ms, "publish_progress", lambda *a, **k: None)
+
+    class Repo:
+        def __init__(self):
+            self.rows = {"brand_voice": {"document_key": "brand_voice", "status": "reviewed", "version": 3, "content": "mine"},
+                         "product_information": {"document_key": "product_information", "status": "draft", "version": 1, "content": "old"}}
+            self.prepared, self.replaced = [], []
+
+        def list(self, company_id):
+            return list(self.rows.values())
+
+        def prepare(self, company_id, docs, user_id):
+            self.prepared += [d["document_key"] for d in docs]
+            for d in docs:
+                self.rows.setdefault(d["document_key"], {**d, "status": "draft", "version": 1})
+
+        def replace_draft(self, company_id, doc, version):
+            self.replaced.append(doc["document_key"])
+            self.rows[doc["document_key"]].update(content=doc["content"], version=version + 1)
+
+    repo, saved = Repo(), set()
+    first = [{"document_key": k, "content": "new"} for k in ("product_information", "competitor_analysis", "brand_voice")]
+    ms.save_documents(repo, "co", first, saved)
+    assert repo.rows["product_information"]["content"] == "new" and repo.rows["brand_voice"]["content"] == "mine"
+    assert "competitor_analysis" in repo.rows and saved == {"product_information", "competitor_analysis", "brand_voice"}
+    ms.save_documents(repo, "co", first + [{"document_key": "marketing_strategy", "content": "s"}], saved)
+    assert repo.prepared.count("product_information") == 1 and "marketing_strategy" in repo.rows

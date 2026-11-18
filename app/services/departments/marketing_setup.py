@@ -1260,6 +1260,23 @@ def enqueue(company_id: str) -> None:
         log.warning('Marketing setup enqueue failed: %s', type(exc).__name__)
 
 
+def save_documents(repo, company_id: str, documents: list[dict], saved: set) -> None:
+    """Save the documents not saved yet, as soon as they are written. Kept to the end, the founder
+    watched "0 of 5" for the ten minutes the three writing rounds take, and plan steps waiting on
+    the documents stayed blocked. A founder's edit is never overwritten: only drafts are replaced."""
+    fresh = [d for d in documents if d['document_key'] not in saved]
+    if not fresh:
+        return
+    existing = {r['document_key']: r for r in repo.list(company_id)}
+    repo.prepare(company_id, fresh, None)
+    for doc in fresh:
+        old = existing.get(doc['document_key'])
+        if old and old['status'] == 'draft':
+            repo.replace_draft(company_id, doc, old['version'])
+        saved.add(doc['document_key'])
+    publish_progress(company_id)
+
+
 class MarketingSetup:
     def run_one(self, company_id: str) -> None:
         from app.repositories.company_repository import CompanyRepository
@@ -1373,6 +1390,8 @@ class MarketingSetup:
                                           [c.get('name') for c in candidates if c.get('name')])
                 documents = write_documents(evidence, candidates, plan, team, note,
                                             [k for k in DOCUMENTS if k not in ('marketing_strategy', 'content_strategy')])
+                saved: set = set()
+                save_documents(repo, company_id, documents, saved)
                 try:
                     seo = seo_job.result(timeout=300)
                 except Exception as exc:
@@ -1393,16 +1412,12 @@ class MarketingSetup:
                 else:
                     documents += write_documents(evidence, candidates, plan, team, note, ['marketing_strategy'],
                                                  after={'site_seo': seo})
+            save_documents(repo, company_id, documents, saved)
             if not any(d['document_key'] == 'content_strategy' for d in documents):
                 written = next(d['content'] for d in documents if d['document_key'] == 'marketing_strategy')
                 documents += write_documents(evidence, candidates, plan, team, note, ['content_strategy'],
                                              after={'marketing_strategy': written, 'site_seo': seo})
-            existing = {r['document_key']: r for r in repo.list(company_id)}
-            repo.prepare(company_id, documents, None)
-            for doc in documents:
-                old = existing.get(doc['document_key'])
-                if old and old['status'] == 'draft':
-                    repo.replace_draft(company_id, doc, old['version'])
+            save_documents(repo, company_id, documents, saved)
             repo.finish_job(job, 'ready', 'complete')
             publish_progress(company_id, False)
             activity_log.record(company_id, 'playbook_ready', actor_type='agent', actor_name='Marketing',
