@@ -699,7 +699,9 @@ class MarketingLoop:
         role = (director.get("role") or charter.director_role).replace("_", " ")
         the_plan = founder_plan.context(planned) if team is not None else None
         from app.services.departments.marketing_foundation import context as foundation_context
-        foundation = foundation_context(company.get('id') or '')
+        from app.services.departments.marketing_foundation import being_written
+        foundation = '\n\n'.join(x for x in (foundation_context(company.get('id') or ''),
+                                              being_written(company.get('id') or '')) if x)
         system = (
             f"You are {name}, {role} at {company.get('name') or 'the company'}.\n\n"
             f"{foundation}\n\n"

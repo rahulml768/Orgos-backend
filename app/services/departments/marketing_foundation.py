@@ -155,3 +155,32 @@ def context(company_id: str, *, for_article: bool = False, voice_in_prompt: bool
         # Existing workspaces must keep working before migration 127 is applied.
         log.warning('Marketing foundation unavailable: %s', type(exc).__name__)
         return ''
+
+
+def being_written(company_id: str) -> str:
+    """For a planner: the playbook documents the setup is still writing, so they are not handed out.
+
+    A week planned while the setup ran saw no documents on file and gave the team the same work -
+    "Develop a brand voice guide", "Finalize the five core documents" - which produced a second
+    brand voice file beside the playbook's own and blocked steps waiting on documents that were
+    on their way. '' once the setup is finished (the documents are then on file and read as such).
+    """
+    if not company_id:
+        return ''
+    from app.repositories.marketing_foundation_repository import MarketingFoundationRepository
+    try:
+        repo = MarketingFoundationRepository()
+        job = repo.job(company_id)
+        if not job or job.get('status') == 'ready':
+            return ''
+        saved = {r.get('document_key') for r in repo.list(company_id)}
+    except Exception as exc:
+        log.warning('Playbook progress unavailable: %s', type(exc).__name__)
+        return ''
+    coming = [title for key, title in DOCUMENTS.items() if key not in saved]
+    if not coming:
+        return ''
+    return ('BEING WRITTEN NOW, BY THE PLAYBOOK SETUP: ' + ', '.join(coming) + '. These documents '
+            'arrive on their own within the hour. Do not hand anyone a step that writes, drafts, '
+            'finalises or reworks any of them, or a separate guide covering the same ground; work '
+            'that needs one of them can use it once it is on file.')
