@@ -5,9 +5,18 @@ it arrives with us and not with the hiring company - into an inbox nobody read. 
 most likely to reply are the ones who care most, and they were the ones being dropped.
 """
 
+import pytest
+
 from app.core.email import candidate_reply_to
 from app.repositories.candidate_message_repository import (
     INBOUND, OUTBOUND, CandidateMessageRepository)
+
+
+@pytest.fixture(autouse=True)
+def _platform_mailbox(monkeypatch):
+    # The address comes from SMTP_FROM, which CI does not set: these passed only on a machine
+    # whose .env had one, and failed the first push that touched app/core/email.py.
+    monkeypatch.setattr("app.core.email.SMTP_FROM", "team@example.com")
 
 
 def _repo(rows=None):

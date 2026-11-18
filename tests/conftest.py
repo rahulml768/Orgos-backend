@@ -15,6 +15,18 @@ os.environ["AI_DETECTOR_PROVIDER"] = ""
 os.environ["PLAYBOOK_MODEL"] = ""
 
 
+@pytest.fixture(autouse=True)
+def _email_gap_starts_empty():
+    """The spacing between a company's update emails lives in memory; one test's email must not
+    hold back the next test's."""
+    try:
+        from app.services.social import digest_delivery
+        digest_delivery._last_mailed.clear()
+    except Exception:
+        pass
+    yield
+
+
 @pytest.fixture
 def acme_profile():
     """A fully-populated search profile (matches ContextualSearch.profile output)."""
