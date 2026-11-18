@@ -27,6 +27,21 @@ def update_company_profile(
     return success(data=profile, message="Company profile updated")
 
 
+@router.post("/competitors/search")
+def search_competitors_again(auth: dict = Depends(get_current_user_with_session),
+                             rbac: dict = Depends(get_rbac_context)):
+    """Look for competitors again, in the background; new ones are added to the list."""
+    require_full_access(rbac)
+    from app.services.content import competitor_refresh
+    return success(data=competitor_refresh.start(auth["session"]["active_company_id"]))
+
+
+@router.get("/competitors/search")
+def competitor_search_status(auth: dict = Depends(get_current_user_with_session)):
+    from app.services.content import competitor_refresh
+    return success(data=competitor_refresh.status(auth["session"]["active_company_id"]))
+
+
 @router.get("/public/{company_id}/logo")
 def public_company_logo(company_id: str):
     """The company's logo as an image, for the emails its team sends. A logo is a public
