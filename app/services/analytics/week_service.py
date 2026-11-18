@@ -39,6 +39,57 @@ def week_key(start: datetime) -> str:
 _ACRONYMS = {"seo", "sdr", "hr", "ai", "pr", "ppc", "geo"}
 
 
+#: Visitors are read from Google Analytics at most this often per company: the dashboard asks on
+#: every load, and each read is two Google calls.
+_VISITORS_TTL_S = 15 * 60
+_visitors: dict[str, tuple[float, int | None, str]] = {}
+
+
+def _traffic(company_id: str, start: datetime, full: bool) -> dict:
+    if not full:
+        return {"traffic": None}
+    value, note = week_visitors(company_id, start)
+    return {"traffic": value, **({"traffic_note": note} if note else {})}
+
+
+def week_visitors(company_id: str, start: datetime) -> tuple[int | None, str]:
+    """People on the company's site since Monday, from its connected Google Analytics.
+
+    (visitors, note). None with no note: Analytics is not connected, and the tile offers to
+    connect it. None with a note: connected but unreadable - the note says why, because "Connect
+    Analytics" to a founder who just had was the only thing this tile ever said.
+    """
+    import time
+    now = time.monotonic()
+    hit = _visitors.get(company_id)
+    if hit and now - hit[0] < _VISITORS_TTL_S:
+        return hit[1], hit[2]
+    value, note = None, ""
+    try:
+        import asyncio
+        from app.services.analytics.analytics_reports_service import AnalyticsReportsService
+        days = max(1, (datetime.now(timezone.utc).date() - start.date()).days + 1)
+        company = (supabase.table("companies").select("website").eq("id", company_id)
+                   .limit(1).execute().data or [{}])[0]
+        rep = asyncio.run(AnalyticsReportsService().ga4_report(
+            company_id, days=days, metrics=["activeUsers"], dimensions=[],
+            site_hint=company.get("website")))
+        if rep.get("connected") and rep.get("failure") == "no_property":
+            note = "No Analytics property for your site in the connected Google account"
+        elif rep.get("connected") and rep.get("error"):
+            note = "Analytics is connected but could not be read right now"
+        elif rep.get("connected") and rep.get("resolved", True):
+            report = rep.get("report") if isinstance(rep.get("report"), dict) else rep
+            total = (report.get("totals") or {}).get("activeUsers")
+            if total is None and report.get("rows"):
+                total = (report["rows"][0] or {}).get("activeUsers")
+            value = int(float(total)) if total is not None else 0
+    except Exception as e:
+        log.warning(f"week visitors not read for {company_id[:8]}: {type(e).__name__}")
+    _visitors[company_id] = (now, value, note)
+    return value, note
+
+
 def _role_name(slug: str | None) -> str:
     words = (slug or "").replace("_", " ").split()
     return " ".join(w.upper() if w.lower() in _ACRONYMS else w.capitalize() for w in words)
@@ -83,7 +134,7 @@ class WeekService:
             "goal": self._goal(company_id, start, counts, [t["title"] for t in working], full=depts is None),
             "waiting": len(waiting),
             "done": done[:8],
-            "results": {**counts, "traffic": None},
+            "results": {**counts, **_traffic(company_id, start, depts is None)},
             "working": [{"title": t["title"], "who": _role_name(t.get("assigned_to")),
                          "team": (t.get("departments") or {}).get("name"), "since": t.get("updated_at")}
                         for t in working[:6]],
