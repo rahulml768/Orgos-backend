@@ -41,6 +41,20 @@ _WAITING_STEPS = frozenset({2, 3, 5, 7, 10, 14, 21, 30, 45, 60})
 #: every day and no digest to show for it. Retrying fixes that; this bounds what it costs.
 _MAX_ATTEMPTS_PER_DAY = 3
 
+#: A workspace gets its first daily review once it has had a day to review.
+FIRST_REVIEW_AFTER_HOURS = 18
+
+
+def _hours_old(created_at) -> float:
+    """Hours since a timestamp; a large number when it is missing or unreadable (an old row)."""
+    try:
+        when = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - when).total_seconds() / 3600
+    except (TypeError, ValueError):
+        return 1e9
+
 # How far ahead the horizon scan looks. Wide enough that a real deadline surfaces while
 # there's still time to act on it, narrow enough that it stays a short list.
 HORIZON_DAYS = 14
@@ -681,6 +695,11 @@ class ProactiveService:
         company = company or self._companies.find_one(id=company_id)
         if not company:
             return {"skipped": True, "reason": "no company"}
+        # A review is of a day that happened. Run for a workspace made minutes ago, it emailed
+        # a founder "Since yesterday ..." about a yesterday that never was, while the team was
+        # still on its first hour of work.
+        if not force and _hours_old(company.get("created_at")) < FIRST_REVIEW_AFTER_HOURS:
+            return {"skipped": True, "reason": "workspace is new - first review tomorrow"}
         self._mark_attempt(company_id)
         pending = None if already_ran else self._retry_pending_delivery(company_id, company, kind="proactive")
         if pending is not None:

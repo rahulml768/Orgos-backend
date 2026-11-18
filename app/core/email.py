@@ -401,7 +401,19 @@ def _digest_parts(subject: str, body: str, eyebrow: str, chat_url: str | None) -
         "sections": digest_format.to_blocks(sections),
         "action_count": digest_format.action_count(sections),
         "chat_url": chat_url or found_url,
+        **_alex_signature(),
     }
+
+
+def _alex_signature() -> dict:
+    """Alex's face and title for the email header - every digest is written by him. Left out
+    when the app has no public address, since an image that cannot load is worse than none."""
+    from app.core.config import FRONTEND_URL
+    base = (FRONTEND_URL or "").rstrip("/")
+    if not base.startswith("https://"):
+        return {}
+    return {"sender_avatar": f"{base}/agents/alex-email.png", "sender_name": "Alex",
+            "sender_role": "Chief of Staff"}
 
 
 def render_digest_html(subject: str, body: str, *, eyebrow: str = "From Alex",

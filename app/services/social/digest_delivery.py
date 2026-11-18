@@ -185,6 +185,31 @@ def open_chat_thread(company_id: str, body: str, *, title: str,
         return None
 
 
+#: Updates a founder reads at their leisure: a plan step's news, a department's week, the daily
+#: review. A new workspace sent six of these in seventeen minutes - four "is stuck" among them -
+#: so the inbox read as an alarm. One goes out, then the rest wait a while; every one is still in
+#: the chat thread and the app, so nothing is lost, only not mailed.
+_SPACED_KINDS = frozenset({"initiative", "department_report", "proactive"})
+EMAIL_GAP_MINUTES = 45
+_last_mailed: dict[str, float] = {}
+
+
+def _email_room(company_id: str, kind: str) -> bool:
+    """Whether this update may be emailed now. Kept in memory: the API is one process, and a
+    restart at worst lets one extra email through."""
+    if kind not in _SPACED_KINDS:
+        return True
+    import time
+    now = time.monotonic()
+    last = _last_mailed.get(company_id)
+    if last is not None and now - last < EMAIL_GAP_MINUTES * 60:
+        log.info(f"digest[{company_id[:8]}]: {kind} kept to the chat and app - an update was "
+                 f"emailed {int((now - last) // 60)} min ago")
+        return False
+    _last_mailed[company_id] = now
+    return True
+
+
 def deliver(
     company_id: str,
     company: dict,
@@ -363,7 +388,7 @@ def deliver(
             except Exception as e:
                 log.debug(f"digest in-app save skipped: {e}")
 
-        to_address = owner_email(owner) if email else ""
+        to_address = owner_email(owner) if email and _email_room(company_id, kind) else ""
         if to_address:
             try:
                 import asyncio
