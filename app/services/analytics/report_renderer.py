@@ -123,6 +123,10 @@ td{padding:9px 12px;border-bottom:1px solid #F2F2F6;vertical-align:top}tr:last-c
 """
 
 
+
+#: The Agentra mark (the folded triangle), 64px, inline so a downloaded report shows it offline.
+_AGENTRA_MARK = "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"
+
 def _e(v: Any) -> str:
     return html.escape("" if v is None else str(v))
 
@@ -535,7 +539,7 @@ body{{margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:
 .hero:after{{content:"";position:absolute;inset:0 0 auto auto;width:50%;height:100%;
   background:radial-gradient(120% 140% at 100% 0,rgba(139,92,246,.28),transparent 60%)}}
 .brand{{display:flex;align-items:center;gap:9px;margin-bottom:18px;position:relative}}
-.mark{{width:30px;height:30px;border-radius:8px;background:#0D0D0D;display:flex;align-items:center;justify-content:center}}
+.mark{{width:30px;height:30px;border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center}}
 .brand b{{font-size:14px;font-weight:800;letter-spacing:-.3px}}
 h1{{font-size:26px;font-weight:800;letter-spacing:-.6px;margin:0 0 4px;position:relative}}
 .sub{{color:rgba(255,255,255,.55);font-size:13.5px;position:relative}}
@@ -585,23 +589,19 @@ h2{{font-size:16px;font-weight:800;letter-spacing:-.2px;margin:0 0 12px}}.sechea
   border-radius:10px;padding:9px 12px;margin-bottom:6px}}
 .tl-text{{font-size:13px;font-weight:500}}
 .foot{{text-align:center;color:#9AA0B3;font-size:12px;margin-top:26px}}
-.dlbtn{{position:fixed;top:18px;right:18px;z-index:50;display:inline-flex;align-items:center;gap:7px;
+.dlbtn{{position:relative;z-index:5;display:flex;margin:16px 18px -4px auto;align-items:center;gap:7px;
   background:var(--accent);color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:13px;
   font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(124,58,237,.38);font-family:inherit}}
 .dlbtn:hover{{background:#6D28D9}}
 @media(max-width:560px){{.headrow{{flex-direction:column;align-items:flex-start}}h1{{font-size:22px}}
-  .brow{{grid-template-columns:90px 1fr 48px}}.dlbtn{{top:auto;bottom:16px;right:16px}}}}
+  .brow{{grid-template-columns:90px 1fr 48px}}.dlbtn{{margin:12px 12px 0 auto}}}}
 @media print{{body{{background:#fff}}.card{{box-shadow:none;break-inside:avoid}}.copy{{display:none}}.dlbtn{{display:none}}}}
 </style></head>
 <body>
 <button class="dlbtn" onclick="window.print()" title="Download or save as PDF">&#8681; Download PDF</button>
 <div class="wrap">
   <div class="hero">
-    <div class="brand"><span class="mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-      <path d="M5.5 6.5H18.5L5.5 17.5H18.5" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="5.5" cy="6.5" r="1.9" fill="#fff"/><circle cx="18.5" cy="6.5" r="1.9" fill="#fff"/>
-      <circle cx="5.5" cy="17.5" r="1.9" fill="#fff"/><circle cx="18.5" cy="17.5" r="2.3" fill="#A78BFA"/>
-    </svg></span><b>Agentra</b></div>
+    <div class="brand"><span class="mark"><img src="data:image/png;base64,{_AGENTRA_MARK}" alt="" width="20" height="20"></span><b>Agentra</b></div>
     <h1>{title}</h1>
     <div class="sub">{subtitle}{' · ' if subtitle else ''}{ts}</div>
     <div class="headrow">{score_html}{dash}</div>
@@ -1020,11 +1020,11 @@ h2{{font-size:16px;font-weight:800;letter-spacing:-.2px;margin:0}}
 .quote figcaption a:hover{{text-decoration:underline}}
 {_ITEM_CSS}
 .foot{{text-align:center;color:#9AA0B3;font-size:12px;margin-top:26px}}
-.dlbtn{{position:fixed;top:18px;right:18px;z-index:50;display:inline-flex;align-items:center;gap:7px;
+.dlbtn{{position:relative;z-index:5;display:flex;margin:16px 18px -4px auto;align-items:center;gap:7px;
   background:var(--accent);color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:13px;
   font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(124,58,237,.38);font-family:inherit}}
 .dlbtn:hover{{background:#6D28D9}}
-@media(max-width:560px){{.dhero h1{{font-size:24px}}.dstats{{gap:18px}}.dlbtn{{top:auto;bottom:16px;right:16px}}
+@media(max-width:560px){{.dhero h1{{font-size:24px}}.dstats{{gap:18px}}.dlbtn{{margin:12px 12px 0 auto}}
   .dnav{{position:static}}
   .scorerow{{grid-template-columns:104px 1fr 48px;gap:8px}}.scorewhy{{margin-left:0}}
   .evitem{{grid-template-columns:1fr;gap:2px}}}}
