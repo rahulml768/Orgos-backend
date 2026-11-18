@@ -1429,6 +1429,36 @@ class MarketingSetup:
                                 entity_type='playbook', entity_id=company_id, entity_title=f'Stopped at {stage}')
             log.warning('Marketing setup failed at %s for %s: %s', stage, company_id, type(exc).__name__)
 
+    def resume_orphaned(self) -> list[str]:
+        """Start again, now, every setup a restart cut off.
+
+        The API runs as one process, so at start-up no setup can really be running: a row still
+        marked running was left by the process a deploy just stopped. Left as it was, the 45-minute
+        lease below kept it waiting, and the heartbeat after that came up to 30 minutes later - a
+        founder who signed up just before a deploy watched "0 of 5" for over an hour.
+        Re-queued with its attempt kept, so a setup that keeps failing still stops at three.
+        """
+        repo = MarketingFoundationRepository()
+        try:
+            rows = repo._run(repo._db.table('marketing_foundation_jobs').select('*').eq('status', 'running'))
+        except Exception as exc:
+            log.warning('Interrupted setups not read: %s', type(exc).__name__)
+            return []
+        resumed = []
+        for row in rows or []:
+            done = repo._run(repo._db.table('marketing_foundation_jobs').update({
+                'status': 'queued', 'version': row['version'] + 1,
+                'updated_at': datetime.now(timezone.utc).isoformat(),
+            }).eq('company_id', row['company_id']).eq('version', row['version']).eq('status', 'running'))
+            if done:
+                resumed.append(row['company_id'])
+        if resumed:
+            log.info('Resuming %d setup(s) a restart interrupted', len(resumed))
+            # One after another: each is minutes of model work.
+            threading.Thread(target=lambda: [self.run_one(c) for c in resumed], daemon=True,
+                             name='marketing-setup-resume').start()
+        return resumed
+
     def run_for_all_companies(self):
         repo = MarketingFoundationRepository()
         # Installation hook enqueues immediately; heartbeat recovers an interrupted job.

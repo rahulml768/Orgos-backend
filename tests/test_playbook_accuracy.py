@@ -383,3 +383,41 @@ def test_documents_are_saved_as_they_are_written_once_each_and_a_founder_edit_is
     assert "competitor_analysis" in repo.rows and saved == {"product_information", "competitor_analysis", "brand_voice"}
     ms.save_documents(repo, "co", first + [{"document_key": "marketing_strategy", "content": "s"}], saved)
     assert repo.prepared.count("product_information") == 1 and "marketing_strategy" in repo.rows
+
+
+def test_a_setup_cut_off_by_a_restart_is_queued_and_started_again(monkeypatch):
+    import threading as _t
+    rows = [{"company_id": "co-1", "status": "running", "version": 4, "attempts": 1}]
+    updates = []
+
+    class Q:
+        def __init__(self, op=None, patch=None):
+            self.op, self.patch, self.filters = op, patch, {}
+        def select(self, *a): return Q("select")
+        def update(self, patch): return Q("update", patch)
+        def eq(self, k, v):
+            self.filters[k] = v
+            return self
+
+    class DB:
+        def table(self, name): return Q()
+
+    class Repo:
+        _db = DB()
+        def _run(self, q):
+            if q.op == "select":
+                return [r for r in rows if r["status"] == q.filters.get("status")]
+            updates.append((q.patch, dict(q.filters)))
+            return [1]
+
+    ran = []
+    monkeypatch.setattr(ms, "MarketingFoundationRepository", Repo)
+    monkeypatch.setattr(ms.MarketingSetup, "run_one", lambda self, c: ran.append(c))
+    assert ms.MarketingSetup().resume_orphaned() == ["co-1"]
+    patch, where = updates[0]
+    assert patch["status"] == "queued" and patch["version"] == 5 and "attempts" not in patch
+    assert where == {"company_id": "co-1", "version": 4, "status": "running"}
+    for th in _t.enumerate():
+        if th.name == "marketing-setup-resume":
+            th.join(5)
+    assert ran == ["co-1"]

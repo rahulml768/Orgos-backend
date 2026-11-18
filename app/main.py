@@ -616,6 +616,13 @@ async def lifespan(_app: FastAPI):
     except Exception:
         pass
     memory_probe.start()
+    # A playbook being written when the last process stopped is started again now, not after
+    # its 45-minute lease and the next 30-minute heartbeat.
+    try:
+        from app.services.departments.marketing_setup import MarketingSetup
+        await asyncio.to_thread(MarketingSetup().resume_orphaned)
+    except Exception as exc:
+        log.warning(f"Interrupted marketing setups not resumed: {type(exc).__name__}")
     log.info("Proactive heartbeat started")
     try:
         yield
