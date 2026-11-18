@@ -507,7 +507,7 @@ def render_report_html(spec: dict) -> str:
         t = s.get("table")
         if t and t.get("headers"):
             th = "".join(f"<th>{_e(h)}</th>" for h in t["headers"])
-            trs = "".join("<tr>" + "".join(f"<td>{_e(c)}</td>" for c in r) + "</tr>" for r in (t.get("rows") or []))
+            trs = "".join("<tr>" + "".join(f"<td>{_rich(c)}</td>" for c in r) + "</tr>" for r in (t.get("rows") or []))
             body += f'<div class="tablewrap"><table><thead><tr>{th}</tr></thead><tbody>{trs}</tbody></table></div>'
         sec_html.append(f'<section class="card"><div class="sechead"><h2>{head}</h2>{badge}</div>{note}{body}</section>')
 
@@ -874,7 +874,7 @@ def _dossier_section(s: dict, idx: int) -> str:
     t = s.get("table")
     if t and t.get("headers"):
         th = "".join(f"<th>{_e(h)}</th>" for h in t["headers"])
-        trs = "".join("<tr>" + "".join(f"<td>{_e(c)}</td>" for c in r) + "</tr>" for r in (t.get("rows") or []))
+        trs = "".join("<tr>" + "".join(f"<td>{_rich(c)}</td>" for c in r) + "</tr>" for r in (t.get("rows") or []))
         body += f'<div class="tablewrap"><table><thead><tr>{th}</tr></thead><tbody>{trs}</tbody></table></div>'
     return (
         f'<section class="dcard" id="{sid}" style="border-left-color:{col}">'

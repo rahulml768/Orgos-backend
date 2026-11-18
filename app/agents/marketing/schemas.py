@@ -97,6 +97,28 @@ def _as_str_list(v: Any) -> Any:
     return out
 
 
+def _as_text(v: Any) -> Any:
+    """One string where a list or a source was given: a matrix's notes came back as the list of
+    sources behind the row, and the whole comparison failed validation over it."""
+    if isinstance(v, (list, tuple)):
+        parts = []
+        for item in v:
+            if isinstance(item, dict):
+                label = str(item.get("label") or item.get("headline") or item.get("text") or "").strip()
+                url = str(item.get("url") or "").strip()
+                if url.startswith("http"):
+                    parts.append(f"[{label or url}]({url})")
+                elif label:
+                    parts.append(label)
+            elif str(item or "").strip():
+                parts.append(str(item).strip())
+        return "; ".join(parts)
+    if isinstance(v, dict):
+        return _as_text([v])
+    return "" if v is None else v
+
+
+Text = Annotated[str, BeforeValidator(_as_text)]
 SourceLike = Annotated[SourceRef, BeforeValidator(_coerce_source)]
 SourceList = Annotated[list[SourceLike], BeforeValidator(_as_list)]
 StrList = Annotated[list[str], BeforeValidator(_as_str_list)]
@@ -226,11 +248,11 @@ class ClaimVerdictReport(BaseModel):
 
 class ComparisonRow(BaseModel):
     option: str
-    best_for: str = ""
+    best_for: Text = ""
     pros: StrList = Field(default_factory=list)
     cons: StrList = Field(default_factory=list)
     evidence_strength: Confidence = Confidence.MEDIUM
-    notes: str = ""
+    notes: Text = ""
 
 
 class ComparisonMatrixReport(BaseModel):

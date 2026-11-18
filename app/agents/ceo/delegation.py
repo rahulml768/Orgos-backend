@@ -41,6 +41,21 @@ from app.utils.provider_utils import is_provider_connected, normalize_provider
 
 log = get_logger(__name__)
 
+#: Characters of a specialist's deliverable kept on its task and on the chat action: the whole report
+#: or article. At 6,000 a twenty-row competitor list was saved stopping mid-word, "All entries are
+#: **high c".
+_DELIVERABLE_CHARS = 60000
+
+
+def _whole_deliverable(output: str | None) -> str:
+    """The deliverable without tool markup, whole; past the limit, cut at the last paragraph that fits."""
+    text = strip_embedded_tool_markup(output or "")
+    if len(text) <= _DELIVERABLE_CHARS:
+        return text
+    cut = text[:_DELIVERABLE_CHARS]
+    end = cut.rfind("\n\n")
+    return (cut[:end] if end > _DELIVERABLE_CHARS // 2 else cut).rstrip() + "\n\n…"
+
 
 #: Two rules every joint plan is drafted and checked under. Measured on a Product Hunt launch
 #: plan: an email tool with a sending limit and a booking link, on an account with nothing
@@ -720,7 +735,7 @@ class DelegationMixin:
                 "thread_id": _session,
                 "chat_session_id": _session,
                 "output": {
-                    "deliverable": (result.get("output") or "")[:6000],
+                    "deliverable": _whole_deliverable(result.get("output")),
                     "agent": result.get("agent"),
                     "role": result.get("role"),
                     "delegations": result.get("delegations", []),
@@ -806,7 +821,7 @@ class DelegationMixin:
                 "task": task[:200], "task_id": task_id,
                 "workspace_id": task_id,
                 "chat_session_id": getattr(self, "_thread_id", None),
-                "deliverable": strip_embedded_tool_markup(result.get("output") or "")[:12000],
+                "deliverable": _whole_deliverable(result.get("output")),
                 "articles": _harvest_articles(result),
                 "delegations": result.get("delegations") or [],
                 "assets": generated_assets,
@@ -1199,7 +1214,7 @@ class DelegationMixin:
                 "thread_id": _session,
                 "chat_session_id": _session,
                 "output": {
-                    "deliverable": (result.get("output") or "")[:6000],
+                    "deliverable": _whole_deliverable(result.get("output")),
                     "agent": result.get("agent"),
                     "role": result.get("role"),
                     "delegations": result.get("delegations", []),
@@ -1282,7 +1297,7 @@ class DelegationMixin:
                 "task_id": task_id,
                 "workspace_id": task_id,
                 "chat_session_id": getattr(self, "_thread_id", None),
-                "deliverable": strip_embedded_tool_markup(result.get("output") or "")[:12000],
+                "deliverable": _whole_deliverable(result.get("output")),
                 "articles": _harvest_articles(result),
                 "delegations": result.get("delegations") or [],
                 "assets": generated_assets,

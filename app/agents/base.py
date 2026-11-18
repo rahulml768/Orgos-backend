@@ -1231,6 +1231,8 @@ class EmployeeAgent:
                 self._asked_before_acting = False
                 if self._plan:
                     log.info(f"Agent[{self.node.get('role')}] plan: {self._plan}")
+                    # Scoped again so a plan that narrows the toolkit holds from the first call.
+                    tools = self._scope_tools(all_tools, task)
             # The plan-shortfall nudge further down only fires on a natural "no tool
             # calls" pause - but an agent that keeps finding a reason to call ONE more
             # tool (measured live: 17+ consecutive web_search calls hunting for "more"

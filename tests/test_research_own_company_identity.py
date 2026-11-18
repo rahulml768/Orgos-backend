@@ -109,7 +109,8 @@ def test_report_replaces_namesake_claims_with_stored_identity_and_keeps_requeste
     result = engine.investigate("comparison_matrix", "Own comparison", plan.context)
     assert [row.option for row in result.report.rows] == ["Agentra", "Lindy"]
     ours = result.report.rows[0]
-    assert COMPANY["description"] in ours.notes and COMPANY["knowledge"] in ours.notes
+    # One line in the table; the stored profile itself is in our finding's detail, not pasted into a cell.
+    assert COMPANY["description"] in ours.notes and COMPANY["knowledge"] not in ours.notes
     assert ours.pros == [] and ours.cons == []
     assert result.report.rows[1].evidence_strength.value == "low"
     dumped = result.report.model_dump_json()
@@ -118,6 +119,7 @@ def test_report_replaces_namesake_claims_with_stored_identity_and_keeps_requeste
     assert "stored workspace profile" in result.report.recommendation
     assert result.report.findings[0].sources[0].source_type == "workspace"
     assert result.report.findings[0].sources[0].url is None
+    assert COMPANY["knowledge"] in result.report.findings[0].detail
 
 
 def test_missing_own_facts_stay_absent_instead_of_triggering_name_research(monkeypatch):
@@ -128,6 +130,7 @@ def test_missing_own_facts_stay_absent_instead_of_triggering_name_research(monke
     monkeypatch.setattr(engine, "_plan", lambda *a: plan)
     monkeypatch.setattr(engine, "_synthesise", lambda *a: ({"title": plan.title}, {}))
     report = engine.investigate("comparison_matrix", "Own comparison", plan.context).report
-    assert "facts absent here are not on file" in report.rows[0].notes
+    assert "nothing about us is on file" in report.rows[0].notes
     assert "Paris" not in report.model_dump_json()
-    assert "Company identity is on file." in report.findings[0].headline
+    # A finding that says nothing ("Company identity is on file.") was a founder's one headline.
+    assert not any("Company identity is on file" in x.headline for x in report.findings)

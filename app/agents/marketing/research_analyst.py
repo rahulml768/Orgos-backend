@@ -163,8 +163,9 @@ class ResearchAnalyst(EmployeeAgent):
         return [
             tool(
                 "research_brief",
-                "Produce a multi-angle research brief with executive summary, cited findings, "
-                "confidence levels, gaps, and recommended actions. Publishes report.md + data.json + findings.csv.",
+                "Research brief on a question, a market or several companies: executive summary, "
+                "cited findings, confidence levels, gaps and recommended actions. Publishes "
+                "report.md + data.json + findings.csv.",
                 {
                     "topic": {"type": "string"},
                     "questions": {
@@ -204,8 +205,9 @@ class ResearchAnalyst(EmployeeAgent):
             ),
             tool(
                 "compare_matrix",
-                "Side-by-side comparison of 2-6 options (competitors, channels, vendors). "
-                "Publishes report.md + comparison.csv + comparison.xlsx (Excel) + data.json.",
+                "Side-by-side table of 2-6 named options, for a job that asks to compare them with "
+                "each other (competitors, channels, vendors). A brief or a list about several "
+                "companies is research_brief. Publishes report.md + comparison.xlsx (Excel) + data.json.",
                 {
                     "title": {"type": "string"},
                     "options": {"type": "array", "items": {"type": "string"}},
@@ -652,18 +654,9 @@ class ResearchAnalyst(EmployeeAgent):
                  and not any(n.casefold() in o.casefold() for o in options)]
         if 0 < len(named) <= 4:
             options = (named + options)[:6]
-        if not title or len(options) < 2:
-            return (
-                {"error": "title and at least 2 options required"},
-                {"type": "error", "tool": "compare_matrix"},
-            )
-        context = self._ctx(args.get("context"))
-        context["options"] = options
-        if args.get("criteria"):
-            context["criteria"] = args["criteria"]
         # A public name lookup can identify an unrelated business. The tenant's own
         # comparison row always comes from its stored profile, site knowledge and domain.
-        from app.agents.marketing.research_identity import own_company_context, profile_text
+        from app.agents.marketing.research_identity import as_named, own_company_context, profile_text
         try:
             company = self._agents.get_company(self.company_id)
             if not company:
@@ -673,6 +666,16 @@ class ResearchAnalyst(EmployeeAgent):
             return ({"error": "Workspace identity could not be read; retry the comparison. "
                               "Do not identify our company from a public name search."},
                     {"type": "error", "tool": "compare_matrix"})
+        options = as_named(options, str(company.get("name") or ""))
+        if not title or len(options) < 2:
+            return (
+                {"error": "title and at least 2 options required"},
+                {"type": "error", "tool": "compare_matrix"},
+            )
+        context = self._ctx(args.get("context"))
+        context["options"] = options
+        if args.get("criteria"):
+            context["criteria"] = args["criteria"]
         context.pop("own_company", None)
         identity = own_company_context(company, options)
         if identity:
@@ -864,6 +867,12 @@ class ResearchAnalyst(EmployeeAgent):
     ) -> tuple[dict, dict]:
         try:
             result = self._engine.investigate(report_type, intent, context)
+            if not result.evidence:
+                # Nothing was read, so there is nothing to report: with the search plan used up, a
+                # brief was published empty and handed back as "Research complete".
+                from app.core.tavily_client import unavailable_reason
+                raise RuntimeError(unavailable_reason(within_s=3600)
+                                   or "the research found no evidence to report on")
             manifest = self._deliverables.publish(
                 self.company_id,
                 department_id=self._dept_id,
@@ -983,7 +992,130 @@ class ResearchAnalyst(EmployeeAgent):
 
     # ── Output ────────────────────────────────────────────────────────────────
 
+    #: Tools whose result is a sourced report file - what a research job delivers.
+    _REPORT_TOOLS = frozenset({
+        "research_brief", "competitor_dossier", "verify_claim", "compare_matrix", "track_trend",
+        "swot_analysis", "feature_research", "pricing_research", "market_sizing",
+        "user_feedback_themes", "research_report"})
+    #: The job's own line for what to produce, in a delegated task.
+    _WHAT = re.compile(r"(?mi)^\s*What:\s*(.+)$")
+
+    # ── One report per job ────────────────────────────────────────────────────
+
+    def _make_plan(self, task: str, tools: list) -> list[str]:
+        return self._one_report(task, super()._make_plan(task, tools), tools)
+
+    def _one_report(self, task: str, plan: list[str], tools: list) -> list[str]:
+        """The plan, with the one report the job delivers in place of every report it listed.
+
+        Asked twice for the same competitor brief, the planner listed research_brief once and
+        compare_matrix with research_brief the next time, and the run delivered whichever it called
+        first: a sourced brief, then a table of five brands each marked "not found". Which report a
+        job gets is decided here, once, from the deliverable the job names."""
+        planned = [p for p in plan if p in self._REPORT_TOOLS]
+        offered = {t["function"]["name"]: t["function"].get("description") or "" for t in tools
+                   if t["function"]["name"] in self._REPORT_TOOLS}
+        if not planned or len(offered) < 2:
+            return plan
+        # Undecided, the general brief: it answers any research question, a narrower report only its own.
+        chosen = (self._choose_report(task, offered)
+                  or ("research_brief" if "research_brief" in planned else planned[0]))
+        if chosen not in planned or len(planned) > 1:
+            log.info(f"research job delivers {chosen} (planned {planned})")
+        return [p for p in plan if p not in self._REPORT_TOOLS] + [chosen]
+
+    def _choose_report(self, task: str, offered: dict[str, str]) -> str:
+        """The report tool whose output is the deliverable the job names, "" when it cannot be told."""
+        import json as _json
+        listing = "\n".join(f"- {name}: {about}" for name, about in offered.items())
+        try:
+            resp = llm(
+                [{"role": "system", "content":
+                    "A research job hands the founder ONE report. Choose the tool whose report is the "
+                    "deliverable this job names."},
+                 {"role": "user", "content":
+                    f"JOB:\n{self._job_text(task)[:800]}\n\nREPORT TOOLS:\n{listing}\n\n"
+                    "Choose by the FORM of what the founder will be handed, never by the topic:\n"
+                    "- A brief, an overview, a summary or a list - about a market, a question or "
+                    "several companies - is the research brief, however many companies it covers.\n"
+                    "- A side-by-side comparison table only when the job asks for named options to be "
+                    "compared with each other.\n"
+                    "- One named company in depth is that company's dossier.\n"
+                    "- A claim to check is a verdict on that claim.\n"
+                    "- A narrower report (pricing, market size, SWOT, features, user feedback, a trend, "
+                    "the periodic roll-up) only when the job asks for exactly that.\n"
+                    "- When the job names no form, the research brief.\n"
+                    'Reply with JSON only: {"report": "tool_name"}'}],
+                None, 0.0, 300, reasoning_effort="low",
+            )
+            m = re.search(r"\{.*\}", resp.choices[0].message.content or "", re.S)
+            name = str(_json.loads(m.group(0)).get("report") or "").strip() if m else ""
+        except Exception as e:
+            log.warning(f"report choice failed (keeping the plan's): {type(e).__name__}: {e}")
+            return ""
+        return name if name in offered else ""
+
+    def _scope_tools(self, all_tools: list, task: str) -> list:
+        """Once the job's report is settled, the other reports are not offered. Left in view, the
+        report the plan did not choose was still called first on some runs."""
+        scoped = super()._scope_tools(all_tools, task)
+        report = {p for p in (getattr(self, "_plan", None) or []) if p in self._REPORT_TOOLS}
+        if not report:
+            return scoped
+        return [t for t in scoped
+                if t["function"]["name"] in report or t["function"]["name"] not in self._REPORT_TOOLS]
+
+    def _report_the_job(self) -> str:
+        """The hand-back for a research job that was about to end without its report: the brief is
+        researched now, on the job itself. "" when it cannot be.
+
+        Planned as research_brief and compare_matrix, two delegated jobs ran only web searches. Told
+        once to run the plan, the model ran another search and answered "No further tool calls are
+        necessary": one founder got no brief at all, the other a list of twenty written from memory,
+        its quotes credited to vendors' sites, marked "high confidence"."""
+        import json as _json
+        task = getattr(self, "_task", "") or ""
+        what = self._WHAT.search(task)
+        topic = (what.group(1) if what else task).strip()[:300]
+        if not topic:
+            return ""
+        context: dict = {"extra": task[:1500]}
+        # Whose competitors, whose market: without it, "the top 20 competitor SaaS platforms" was
+        # researched as SaaS at large and came back as CRM funding rounds.
+        try:
+            from app.agents.marketing.research_identity import own_company_context, profile_text
+            company = self._agents.get_company(self.company_id) or {}
+            identity = own_company_context(company, [str(company.get("name") or "")]) if company else None
+            if identity:
+                context["our_company"] = profile_text(identity)
+        except Exception as e:
+            log.debug(f"workspace facts unavailable for the job's brief: {e}")
+        log.info(f"research job ending without a report - researching it now: {topic[:120]}")
+        try:
+            result, _action = self._tool_research_brief({"topic": topic, "context": context})
+        except Exception as e:
+            log.warning(f"research brief for the job failed: {type(e).__name__}: {e}")
+            result = {}
+        if not result.get("success"):
+            # Said plainly, in place of a line claiming the work was done.
+            from app.core.tavily_client import unavailable_reason
+            reason = unavailable_reason(within_s=3600)
+            return ("There is no report yet. " + (reason or "The research ran into an error; ask me "
+                                                   "to run it again."))
+        # Read this run, like any tool result: the names in it are found, not filled in, and the
+        # check for invented people must not strike the companies the report researched.
+        messages = getattr(self, "_run_messages", None)
+        if isinstance(messages, list):
+            messages.append({"role": "user", "content": "RESULT OF research_brief:\n"
+                             + _json.dumps(result, ensure_ascii=False, default=str)[:12000]})
+        points = [str(p) for p in (result.get("headline_points") or []) if str(p).strip()][:5]
+        return (f"**{result['title']}** - the sourced report is in {result['primary_file']}."
+                + ("\n\n" + "\n".join(f"- {p}" for p in points) if points else ""))
+
     def _result(self, output: str, actions: list, delegations: list) -> dict:
+        planned = {t for t in (getattr(self, "_plan", None) or []) if t in self._REPORT_TOOLS}
+        if planned and not self._artifacts and not getattr(self, "_run_failed", False):
+            output = self._report_the_job() or output
         base = super()._result(output, actions, delegations)
         if self._artifacts:
             base["artifacts"] = self._artifacts

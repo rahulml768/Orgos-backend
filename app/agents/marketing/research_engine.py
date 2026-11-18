@@ -6,9 +6,11 @@ synthesises into validated structured reports. No hardcoded topic→query maps.
 from __future__ import annotations
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 
 from app.agents.base import llm, GROQ_TEMPERATURE_CHAT, GROQ_TEMPERATURE_TOOL
@@ -109,6 +111,7 @@ class ResearchEngine:
             structured, raw = self._synthesise_chunked(plan, evidence)
         else:
             structured, raw = self._synthesise(plan, evidence)
+        structured = self._fill_details(self._hold_figures_to_sources(plan, structured, evidence))
         structured = self._enrich_structured(report_type, structured, plan, evidence)
         report = parse_report(report_type, structured)
         return InvestigationResult(
@@ -118,6 +121,89 @@ class ResearchEngine:
             report_type=report_type,
             raw_synthesis=raw,
         )
+
+    @staticmethod
+    def _page_key(url: Any) -> str:
+        """One page however its address is written."""
+        u = str(url or "").split("#", 1)[0].strip().rstrip("/").lower()
+        return re.sub(r"^https?://(?:www\.)?", "", u)
+
+    @staticmethod
+    def _finding_text(item: Any) -> str:
+        if isinstance(item, dict):
+            return f"{item.get('headline') or ''}\n{item.get('detail') or ''}"
+        return str(item or "")
+
+    def _hold_figures_to_sources(self, plan: InvestigationPlan, data: dict[str, Any],
+                                 evidence: list[EvidenceHit]) -> dict[str, Any]:
+        """Every figure a finding states is in what it cites, at its scale - the page behind each
+        source, and the excerpt quoted from it. A finding whose figure is not moves to the gaps as not
+        confirmed. Lines of judgement (the summary, the takeaways, the SWOT) are held to the evidence
+        and the findings kept. "<Rival> has raised $2.5 trillion in total funding" was published at
+        high confidence, its digits read off a page that said nothing of the kind."""
+        from app.services.content.figures import unsupported
+        if not isinstance(data, dict):
+            return data
+        pages: dict[str, list[str]] = {}
+        for h in evidence:
+            if h.url:
+                pages.setdefault(self._page_key(h.url), []).append(h.text or "")
+        fields = OUTPUT_MODELS[plan.report_type].model_fields
+        doubted: list[str] = []
+        for name in fields:
+            items = data.get(name)
+            if name in self._WHOLE_REPORT_FIELDS or not isinstance(items, list) or not any(
+                    isinstance(i, dict) and "headline" in i for i in items):
+                continue
+            kept = []
+            for item in items:
+                cited: list[str] = []
+                for s in (item.get("sources") or []) if isinstance(item, dict) else []:
+                    if isinstance(s, dict):
+                        cited += pages.get(self._page_key(s.get("url")), []) + [str(s.get("excerpt") or "")]
+                    elif isinstance(s, str):
+                        cited += pages.get(self._page_key(s), [])
+                missing = unsupported(self._finding_text(item), "\n".join(cited))
+                if missing:
+                    headline = (item.get("headline") if isinstance(item, dict) else item) or ""
+                    doubted.append(f"Not confirmed: {str(headline).strip()[:200]} - {', '.join(missing[:3])} "
+                                   "is not in the source it cites.")
+                else:
+                    kept.append(item)
+            data[name] = kept
+        known = "\n".join([h.text or "" for h in evidence]
+                          + [self._finding_text(i) for name in fields if name not in self._WHOLE_REPORT_FIELDS
+                             for i in (data.get(name) or []) if isinstance(data.get(name), list)])
+        for name in ("executive_summary", "key_takeaways", "recommended_actions", "strengths",
+                     "weaknesses", "opportunities", "threats", "counter_moves"):
+            lines = data.get(name)
+            if name in fields and isinstance(lines, list):
+                data[name] = [line for line in lines if not unsupported(self._finding_text(line), known)]
+        if doubted:
+            log.info(f"figures not in their sources ({len(doubted)}): {doubted[:3]}")
+            gaps_field = next((f for f in ("gaps", "caveats") if f in fields), "")
+            if gaps_field:
+                existing = data.get(gaps_field)
+                existing = existing if isinstance(existing, list) else [existing] if existing else []
+                data[gaps_field] = existing + [d for d in doubted if d not in existing]
+        return data
+
+    @staticmethod
+    def _fill_details(data: dict[str, Any]) -> dict[str, Any]:
+        """A finding with no detail says what its source says, quoted: a brief's findings were
+        published as bare headlines, with nothing under them to read."""
+        if not isinstance(data, dict):
+            return data
+        for items in data.values():
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict) or "headline" not in item or str(item.get("detail") or "").strip():
+                    continue
+                quoted = next((s for s in item.get("sources") or []
+                               if isinstance(s, dict) and str(s.get("excerpt") or "").strip()), None)
+                if quoted:
+                    label = str(quoted.get("label") or "The source").strip()
+                    item["detail"] = f'{label}: "{" ".join(str(quoted["excerpt"]).split())}"'
+        return data
 
     @staticmethod
     def _dedupe_list(items: list) -> list:
@@ -211,18 +297,27 @@ class ResearchEngine:
             if isinstance(val, list) and len(val) > 1:
                 merged[field_name] = self._dedupe_list(val)
 
+        # Before the judgement, so no summary is written over a figure its source does not state.
+        merged = self._hold_figures_to_sources(plan, merged, evidence)
         judgement = self._synthesise_judgement(plan, merged)
         for field_name, val in judgement.items():
             if val:
                 merged[field_name] = val
+        if "executive_summary" in schema_fields and not merged.get("executive_summary"):
+            # The judgement could not be formed: the strongest findings, named, rather than no summary.
+            merged["executive_summary"] = [str(f.get("headline")) for f in merged.get("findings") or []
+                                           if isinstance(f, dict) and f.get("headline")][:4]
         raw_all["_judgement"] = judgement
         return merged, raw_all
 
     # Fields that are a read of the WHOLE report rather than of one angle's evidence. They are
     # synthesised in a second pass over the merged findings, so each is decided exactly once.
+    #: A brief's summary and actions too: concatenated from each angle, a summary ran to thirteen
+    #: lines that said "no messaging pillars were found" and then listed one brand's three.
     _WHOLE_REPORT_FIELDS = frozenset({
         "scores", "comparison", "key_takeaways", "counter_moves", "action_plan",
         "strengths", "weaknesses", "opportunities", "threats", "moat", "recommendation",
+        "executive_summary", "recommended_actions",
     })
 
     def _synthesise_judgement(self, plan: InvestigationPlan, merged: dict[str, Any]) -> dict[str, Any]:
@@ -243,12 +338,16 @@ class ResearchEngine:
 
         schema = self._schema_for(plan.report_type, wanted)
         ours = str(plan.context.get("our_company") or "").strip()
+        # Only the fields that speak for us are told about us. Told "nothing on file, put 'not on
+        # file' in the grid", a brief with no grid summarised that line to the founder.
+        about_us = bool(set(wanted) & {"comparison", "counter_moves", "action_plan", "key_takeaways"})
         prompt = (
             "You are a research analyst forming the JUDGEMENT half of a finished report. The "
             "facts below were already researched and cited - do not re-state them, assess them.\n"
             f"REPORT TYPE: {plan.report_type}\n"
             f"SUBJECT: {plan.context.get('competitor') or plan.title}\n\n"
-            + (f"OUR COMPANY (for the comparison grid's 'us' column, counter_moves and the "
+            + ("" if not about_us else
+               f"OUR COMPANY (for the comparison grid's 'us' column, counter_moves and the "
                f"action plan - treat as given):\n{ours[:1500]}\n\n" if ours else
                "OUR COMPANY: nothing on file. Put 'not on file' in the comparison grid's 'us' "
                "column and keep counter_moves generic - never guess what our product does.\n\n")
@@ -293,6 +392,14 @@ class ResearchEngine:
                "horizons '0-30 days', '30-60 days', '60-90 days', with a one-line rationale "
                "tied to a fact above. Concrete moves, not aspirations.\n"
                if "action_plan" in wanted else "")
+            + ("- executive_summary: 3-5 lines that answer the subject from the facts above, the "
+               "most useful first - what was found, named. Where a part of the question has no "
+               "evidence, say so in ONE line, last; never open on what was not found, never "
+               "say nothing was found about something the facts do cover, and never describe "
+               "the report itself.\n"
+               if "executive_summary" in wanted else "")
+            + ("- recommended_actions: 3-5 concrete next steps, each tied to a fact above.\n"
+               if "recommended_actions" in wanted else "")
             + "- Output JSON only, no markdown fences."
         )
         # This one pass produces ELEVEN fields at once (the whole SWOT, the scorecard, the
@@ -358,12 +465,20 @@ class ResearchEngine:
             "$defs": schema.get("$defs", {}),
         }
 
+    #: A template slot in a planned query - "[Company Name]", "{brand}", "<competitor>" - or a domain
+    #: made up to stand for one.
+    _PLACEHOLDER = re.compile(r"\[[^\]]{2,40}\]|\{[^}]{2,40}\}|<[^>]{2,40}>"
+                              r"|\b(?:company|competitor|brand)(?:name|website|site)?\.com\b"
+                              r"|[\"'](?:company|competitor|brand|product)\s?name[\"']"
+                              r"|\bexample\.(?:com|org|net)\b", re.IGNORECASE)
+
     def _plan(self, report_type: str, intent: str, context: dict) -> InvestigationPlan:
         schema_hint = OUTPUT_MODELS[report_type].model_json_schema()
         # Looking up the competitor's facts never needs our own positioning.
         planner_context = {key: value for key, value in context.items()
                            if report_type != "competitor_dossier" or key != "our_company"}
         own = context.get("own_company")
+        dossier = report_type == "competitor_dossier"
         own_rule = (f"OWN COMPANY: {own['name']} at {own.get('website') or 'domain not on file'}. "
                     f"Options {json.dumps(own['options'])} refer to the current workspace. "
                     "Its facts are already on file: do not search its name, identity, headquarters "
@@ -394,10 +509,15 @@ class ResearchEngine:
             "weaknesses, opportunities, threats, moat, scores, comparison, counter_moves and "
             "key_takeaways all come from thinking about the facts, not from a search. Do NOT "
             "plan an angle for those; you would spend the budget and get back opinion pieces. "
-            "Spend every angle on the FACTS instead: what the company is (founding, HQ, "
-            "ownership), the hard numbers (traffic, headcount, funding, revenue estimate, tech "
-            "stack, hiring, top countries, customers, integrations), positioning, the product "
-            "line, pricing, and dated recent moves for the timeline.\n"
+            + ("Spend every angle on the FACTS instead: what the company is (founding, HQ, "
+               "ownership), the hard numbers (traffic, headcount, funding, revenue estimate, tech "
+               "stack, hiring, top countries, customers, integrations), positioning, the product "
+               "line, pricing, and dated recent moves for the timeline.\n" if dossier else
+               "Spend every angle on the facts the INTENT asks about. A question about a market or "
+               "about several companies is researched across them by name - who they are, what each "
+               "says it offers and to whom - never as one unnamed company's profile.\n")
+            + "Every query is a search a person would type: real names and terms only, never a "
+            "placeholder such as [Company Name] or a made-up domain.\n"
             f"Rules: 2-{MAX_ANGLES} angles; each angle 1-{MAX_QUERIES_PER_ANGLE} queries; "
             "ONE QUESTION, ONE QUERY - across the WHOLE plan, never spend two queries "
             "restating the same question with different qualifiers. Measured on a real run: "
@@ -411,18 +531,22 @@ class ResearchEngine:
             "live evidence (e.g. a dossier needs separate angles for products & features, pricing, "
             "target audience/customers, and positioning) - don't collapse the whole report into "
             "one or two angles.\n"
-            "The FIRST angle of a dossier covers the company itself, and it must go after the HARD "
-            "NUMBERS a founder sizes a rival by - headquarters and legal entity, founding year, "
-            "funding raised, headcount, revenue estimate, named customers - not just a line about "
-            "what the company says it is. Those metrics live on different pages from the marketing "
-            "copy (about/company pages, Crunchbase, LinkedIn, press coverage), so spend that "
-            "angle's queries reaching them. Skip it and the report's company-metrics section comes "
-            "back empty even though the rest is full."
+            + ("" if not dossier else
+               "The FIRST angle of a dossier covers the company itself, and it must go after the HARD "
+               "NUMBERS a founder sizes a rival by - headquarters and legal entity, founding year, "
+               "funding raised, headcount, revenue estimate, named customers - not just a line about "
+               "what the company says it is. Those metrics live on different pages from the marketing "
+               "copy (about/company pages, Crunchbase, LinkedIn, press coverage), so spend that "
+               "angle's queries reaching them. Skip it and the report's company-metrics section comes "
+               "back empty even though the rest is full.")
         )
         data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_TOOL)
         angles = []
         for a in (data.get("angles") or [])[:MAX_ANGLES]:
-            queries = [str(q).strip() for q in (a.get("queries") or []) if str(q).strip()]
+            # A template left in a query is searched as written: '"[Company Name]" employees' found
+            # some company's LinkedIn page, and its headcount and VMware work became the brief.
+            queries = [str(q).strip() for q in (a.get("queries") or [])
+                       if str(q).strip() and not self._PLACEHOLDER.search(str(q))]
             if not queries:
                 continue
             angles.append(InvestigationAngle(
@@ -760,6 +884,12 @@ class ResearchEngine:
             "current evidence supports the same claim, cite that evidence instead.\n"
             "- Fill why_we_believe with one honest line on why the claim is trusted, e.g. 'confirmed "
             "independently by 2 official pages' or 'single third-party mention, not corroborated'.\n"
+            "- Fill detail with one or two sentences saying exactly what the evidence states behind "
+            "the headline - its wording, its figure and whose it is. A finding with no detail is a "
+            "headline nobody can check; never leave it empty.\n"
+            "- A figure is copied as the evidence writes it, with its unit and scale: a source's "
+            "'$2.5M' is never '$2.5 billion'. A figure that is not in the evidence block you cite is "
+            "removed by code, with its finding.\n"
             "- When two sources disagree (different prices, dates, figures), put the disagreeing one(s) "
             "in conflicting_sources with a conflict_note explaining the discrepancy - never silently "
             "pick one.\n"
@@ -841,9 +971,15 @@ class ResearchEngine:
                 rows = [row for row in data.get("rows") or [] if isinstance(row, dict)
                         and str(row.get("option") or "").casefold() in requested
                         and str(row.get("option") or "").casefold() not in own_labels]
+                # One line in the table; the whole profile stays in our finding's detail. Pasted into
+                # this cell, it filled a founder's matrix with "Pricing: NOT STATED" and a page of
+                # site extracts.
+                said = str(own.get("description") or own.get("industry") or "").strip()
                 rows += [{"option": option, "best_for": "", "pros": [], "cons": [],
-                          "evidence_strength": "high", "notes": "Stored workspace profile; "
-                          "facts absent here are not on file.\n" + profile_text(own)}
+                          "evidence_strength": "high",
+                          "notes": (f"Us, from our stored workspace profile: {said}" if said else
+                                    "Us - beyond the name, nothing about us is on file in the workspace "
+                                    "profile, so nothing is claimed.")}
                          for option in own["options"]]
                 by_option = {str(row["option"]).casefold(): row for row in rows}
                 data["rows"] = [by_option.get(str(option).casefold()) or {
@@ -866,15 +1002,19 @@ class ResearchEngine:
                 for row in data["rows"]:
                     option = str(row.get("option") or "")
                     best_for = str(row.get("best_for") or "").strip()
-                    if (not best_for or option.casefold() in own_labels
+                    # With best_for left empty, a row's own pros still say what it stands on: on a
+                    # five-brand matrix every best_for was empty and the only finding left was ours.
+                    lead = (f"best for {best_for}" if best_for else
+                            next((self._uncite(str(p)) for p in row.get("pros") or [] if str(p).strip()), ""))
+                    if (not lead or option.casefold() in own_labels
                             or any(option.casefold() in str(f.get("headline") or "").casefold()
                                    for f in data["findings"])):
                         continue
                     hit = next((e for e in evidence if e.url and option.casefold()
                                 in str(e.title or "").casefold()), None)
                     data["findings"].append({
-                        "headline": f"{option}: best for {best_for}"[:300],
-                        "detail": "; ".join(str(p) for p in (row.get("pros") or [])[:3]),
+                        "headline": f"{option}: {lead}"[:300],
+                        "detail": "; ".join(self._uncite(str(p)) for p in (row.get("pros") or [])[:3]),
                         "confidence": (str(row.get("evidence_strength") or "").lower()
                                        if str(row.get("evidence_strength") or "").lower()
                                        in ("high", "medium", "low") else "medium"),
@@ -887,12 +1027,22 @@ class ResearchEngine:
                     data["recommendation"] = (f"For {own['name']}, use the stored workspace profile; facts "
                                               "not present there remain not on file. Compare the other "
                                               "options using their cited evidence.")
-                summary = own.get("description") or own.get("industry") or "Company identity is on file."
-                data["findings"].append({"headline": f"{own['name']}: {summary}"[:300],
-                                         "detail": profile_text(own), "confidence": "high",
-                                         "sources": [{"label": f"Stored workspace profile: {own['name']}",
-                                                      "source_type": "workspace", "url": None,
-                                                      "origin": "prior_work", "excerpt": summary}]})
+                # Without a description there is nothing to say about us: "<Us>: Company identity is
+                # on file." was the one headline a founder's matrix handed back.
+                summary = own.get("description") or own.get("industry") or ""
+                if summary:
+                    data["findings"].append({"headline": f"{own['name']}: {summary}"[:300],
+                                             "detail": profile_text(own), "confidence": "high",
+                                             "sources": [{"label": f"Stored workspace profile: {own['name']}",
+                                                          "source_type": "workspace", "url": None,
+                                                          "origin": "prior_work", "excerpt": summary}]})
+            for row in data.get("rows") or []:
+                if isinstance(row, dict):
+                    for side in ("pros", "cons"):
+                        row[side] = [self._cite(str(p), evidence) for p in row.get(side) or [] if str(p).strip()]
+                    for field_name in ("best_for", "notes"):
+                        if isinstance(row.get(field_name), str):
+                            row[field_name] = self._cite(row[field_name], evidence)
             data.setdefault("criteria", ctx.get("criteria") or [])
         # Generalized "synthesis produced nothing usable" fallback - covers ANY report type
         # with a `findings` list (research_brief, competitor_dossier, comparison_matrix all
@@ -944,6 +1094,31 @@ class ResearchEngine:
             if "gaps" in schema_fields:
                 data["gaps"] = [note]
         return data
+
+    #: An evidence id the synthesis copied into a line ("... - source: web-15"), hyphen written
+    #: either way. It means nothing to a reader; the page it stands for does.
+    _CITED_IDS = re.compile(
+        r"\s*[–—-]?\s*\(?\bsources?:\s*((?:[a-z_]+[‑-]\d+)(?:\s*(?:,|and)\s*[a-z_]+[‑-]\d+)*)\)?"
+        r"|\s*\(((?:[a-z_]+[‑-]\d+)(?:\s*(?:,|and)\s*[a-z_]+[‑-]\d+)*)\)", re.IGNORECASE)
+
+    @classmethod
+    def _uncite(cls, text: str) -> str:
+        """The line without the evidence ids in it."""
+        return cls._CITED_IDS.sub("", text or "").strip()
+
+    @classmethod
+    def _cite(cls, text: str, evidence: list[EvidenceHit]) -> str:
+        """The line with each run of evidence ids it names turned into links to those pages, in the
+        order `_format_evidence` numbered them; an id with no page behind it is dropped."""
+        def links(m: re.Match) -> str:
+            found: list[tuple[str, str]] = []
+            for kind, n in re.findall(r"([a-z_]+)[‑-](\d+)", m.group(1) or m.group(2), re.IGNORECASE):
+                hit = evidence[int(n) - 1] if 0 < int(n) <= len(evidence) else None
+                if hit and hit.url and hit.source_type.lower() == kind.lower() and hit.url not in {u for _, u in found}:
+                    found.append(((urlparse(hit.url).hostname or "source").removeprefix("www."), hit.url))
+            return " (" + ", ".join(f"[{name}]({url})" for name, url in found) + ")" if found else ""
+
+        return cls._CITED_IDS.sub(links, text or "").strip() if text else text
 
     def _format_evidence(self, hits: list[EvidenceHit]) -> str:
         if not hits:

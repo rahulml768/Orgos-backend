@@ -21,6 +21,33 @@ def _domain(value) -> str:
     return host if "." in host else ""
 
 
+#: An option that is the writer's word for us rather than a name: "us", "our brand", "Our Co (us)".
+_US = r"(?:us|we|ours|ourselves|our(?:\s+own)?\s+\w+)"
+_US_ALONE = re.compile(rf"(?i)\s*\(?\s*(?P<p>{_US})\s*\)?\s*")
+_US_TAGGED = re.compile(rf"(?i)\s*(?:(?P<before>.+?)\s*\(\s*(?P<p1>{_US})\s*\)"
+                        rf"|(?P<p2>{_US})\s*\(\s*(?P<inside>.+?)\s*\))\s*")
+
+
+def as_named(options: list[str], own_name: str) -> list[str]:
+    """The options with "us" written as our stored name, so our row is read from our profile.
+
+    Given "us" as an option, a founder's matrix carried a row called "us" that matched no stored
+    identity and said "not on file". "US" in capitals is the country and stays as it is. Without a
+    stored name there is nothing to call us, and the row is left out.
+    """
+    out: list[str] = []
+    for option in options:
+        text = str(option or "").strip()
+        alone, tagged = _US_ALONE.fullmatch(text), _US_TAGGED.fullmatch(text)
+        said = alone.group("p") if alone else (tagged.group("p1") or tagged.group("p2")) if tagged else ""
+        if said and said != "US":
+            named = (tagged.group("before") or tagged.group("inside") or "") if tagged and not alone else ""
+            text = own_name.strip() or named.strip()
+        if text and _name(text) not in {_name(o) for o in out}:
+            out.append(text)
+    return out
+
+
 def own_company_context(company: dict, options: list[str]) -> dict | None:
     """Match exact tenant name/domain aliases and snapshot only stored identity facts."""
     name = str(company.get("name") or "").strip()

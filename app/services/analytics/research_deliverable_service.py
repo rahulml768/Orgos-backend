@@ -396,14 +396,17 @@ class ResearchDeliverableService:
 
         elif isinstance(report, ComparisonMatrixReport):
             lines += [f"## Criteria", "", ", ".join(report.criteria) or "-", "", "## Comparison", ""]
+            # The pros and cons are the findings: a table of option, best-for, evidence and notes
+            # alone showed a founder five rows of "Evidence drawn from the annual report".
             lines += [
-                "| Option | Best for | Evidence | Notes |",
-                "|--------|----------|----------|-------|",
+                "| Option | Best for | What it stands on | Gaps | Evidence | Notes |",
+                "|--------|----------|-------------------|------|----------|-------|",
             ]
             for row in report.rows:
-                lines.append(
-                    f"| {row.option} | {row.best_for} | {row.evidence_strength.value} | {row.notes} |"
-                )
+                cells = [row.option, row.best_for, "; ".join(row.pros), "; ".join(row.cons),
+                         row.evidence_strength.value, row.notes]
+                lines.append("| " + " | ".join(" ".join(str(c or "").replace("|", "/").split())
+                                               for c in cells) + " |")
             if report.recommendation:
                 lines += ["", "## Recommendation", "", report.recommendation]
 
@@ -743,9 +746,10 @@ class ResearchDeliverableService:
                 sections.append({
                     "heading": "Comparison", "icon": "📊", "accent": "violet",
                     "table": {
-                        "headers": ["Option", "Best for", "Evidence", "Notes"],
-                        "rows": [[r.option, r.best_for, r.evidence_strength.value, r.notes]
-                                 for r in report.rows],
+                        "headers": ["Option", "Best for", "What it stands on", "Gaps", "Evidence",
+                                    "Notes"],
+                        "rows": [[r.option, r.best_for, "; ".join(r.pros), "; ".join(r.cons),
+                                  r.evidence_strength.value, r.notes] for r in report.rows],
                     },
                 })
             add_findings("Findings", "🔎", report.findings, "violet")
