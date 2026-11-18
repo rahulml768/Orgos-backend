@@ -842,6 +842,7 @@ class InitiativeRunner:
             # an email of its own.
             email=bool(approvals) or bool(result.get("needs_founder")) or result.get("status") != "done")
         team = result.get("team") or {}
+        settle_work_task(company["id"], team.get("work_task_id"), result.get("status") == "done")
         maker, role = first_maker(team.get("makers") or [])
         from app.services.company import activity_log
         activity_log.record(
@@ -900,6 +901,24 @@ def first_maker(makers: list) -> tuple[str | None, str | None]:
         if name:
             return name, None
     return None, None
+
+
+def settle_work_task(company_id: str, task_id: str | None, done: bool) -> None:
+    """The step's Work item once the step is over: done, or back to pending when it got stuck.
+
+    The item is written "in_progress" while the employee works and was never touched again, so a
+    blocked step left its owner shown as "Working on: ..." on the dashboard indefinitely - three
+    people "working" on a team where nothing was running.
+    """
+    if not task_id:
+        return
+    try:
+        from app.repositories.task_repository import TaskRepository
+        patch = ({"status": "done", "completed_at": datetime.now(timezone.utc).isoformat()} if done
+                 else {"status": "pending"})
+        TaskRepository().update(task_id, company_id, patch)
+    except Exception as e:
+        log.warning(f"work item status not settled: {type(e).__name__}")
 
 
 def record_work_task(company_id: str, step: dict, department: dict, agent: str | None, role: str, *,

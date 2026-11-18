@@ -147,14 +147,19 @@ class AssetGenerationService:
         # actually failed - never as a silent default.
         image_bytes = None
         tried: list[str] = []
+        # Set on every path: only the text-only chain set it, so an image drawn from a reference
+        # raised UnboundLocalError at the return and the whole plan step failed with it.
+        drawn_by = ""
         if ref_bytes:
             # Style-lock / mockup / cutout MUST use the reference. A text-only fallback
             # would ignore the source file and invent a cousin of it.
             image_bytes = self._call_gemini_image(
                 full_prompt, aspect_ratio, reference_bytes=ref_bytes)
+            drawn_by = "gemini" if image_bytes else ""
             if not image_bytes and RECRAFT_API_KEY:
                 image_bytes = self._call_recraft_image_to_image(
                     full_prompt, ref_bytes, aspect_ratio, style)
+                drawn_by = "recraft" if image_bytes else ""
             if not image_bytes:
                 detail = getattr(self, "_last_image_error", None) or (
                     "Could not generate from the reference image"
