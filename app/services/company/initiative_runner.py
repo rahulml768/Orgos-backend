@@ -152,8 +152,13 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
                 log.debug(f"delivery evidence unavailable for {report_id}: {exc}")
                 stored = None
             if stored and str(stored.get("content") or "").strip():
-                excerpt = str(stored["content"])[:min(6000, budget)]
-                contents.append({"report_id": report_id, "title": stored.get("title"), "content": excerpt})
+                whole = str(stored["content"])
+                excerpt = whole[:min(6000, budget)]
+                # Said, not left to be guessed: a 30-minute demo script read to its 6,000th
+                # character was judged "missing the rest of the script", and run again.
+                contents.append({"report_id": report_id, "title": stored.get("title"), "content": excerpt,
+                                 **({"cut_here_by_this_check": f"{len(whole)} characters in the file; "
+                                     f"only the first {len(excerpt)} are shown"} if len(whole) > len(excerpt) else {})})
                 budget -= len(excerpt)
     system = (
         "A team was given one step of a plan to do with nobody watching. Below are the step, "
@@ -179,6 +184,10 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
         "out of the team's reach - an account nobody connected, a decision that is "
         "somebody else's, something nobody on the team can read or reach, something "
         "only somebody else knows. Name what was lacking.\n"
+        "A file's contents marked cut_here_by_this_check were shortened for you: what "
+        "follows the cut is in the file, so judge the part shown and never call the rest "
+        "missing. The form a file takes - a table, a page, a sheet instead of a document - "
+        "is not missing work when its contents are what the step asked for.\n"
         "A sentence saying a thing was written is not the thing. A file or an approval "
         "counts only for what its own title and contents show it holds - one that says "
         "something is attached holds nothing. For part and only_a_claim, name what is "

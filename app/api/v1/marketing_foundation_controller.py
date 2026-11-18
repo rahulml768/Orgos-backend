@@ -35,9 +35,15 @@ def view(rows, rbac, setup=None):
 def get_foundation(auth: dict = Depends(get_current_user_with_session), rbac: dict = Depends(get_rbac_context)):
     company_id = access(auth, rbac)
     repo = MarketingFoundationRepository()
-    data = view(repo.list(company_id), rbac, repo.job(company_id))
+    from concurrent.futures import ThreadPoolExecutor
     from app.services.departments.marketing_setup_progress import connections
-    data['connections'] = connections(company_id)
+    # Three independent reads, side by side: one after another they were most of the wait
+    # for the playbook page, which opens on this call.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        rows, job, linked = pool.submit(repo.list, company_id), pool.submit(repo.job, company_id), \
+            pool.submit(connections, company_id)
+        data = view(rows.result(), rbac, job.result())
+        data['connections'] = linked.result()
     return success(data=data)
 
 

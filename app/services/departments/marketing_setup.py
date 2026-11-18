@@ -1304,7 +1304,7 @@ class MarketingSetup:
             return
         publish_progress(company_id)
         from app.services.company import activity_log
-        activity_log.record(company_id, 'playbook_started', actor_type='agent', actor_name='Marketing',
+        activity_log.record(company_id, 'playbook_started', actor_type='agent', actor_name='Alex',
                             entity_type='playbook', entity_id=company_id, entity_title='Research, a four-week plan and five documents')
         stage = 'research'
         try:
@@ -1420,12 +1420,12 @@ class MarketingSetup:
             save_documents(repo, company_id, documents, saved)
             repo.finish_job(job, 'ready', 'complete')
             publish_progress(company_id, False)
-            activity_log.record(company_id, 'playbook_ready', actor_type='agent', actor_name='Marketing',
+            activity_log.record(company_id, 'playbook_ready', actor_type='agent', actor_name='Alex',
                                 entity_type='playbook', entity_id=company_id, entity_title='Five documents are ready to review')
         except Exception as exc:
             repo.finish_job(job, 'failed', stage, str(exc))
             publish_progress(company_id, job['attempts'] < 3)
-            activity_log.record(company_id, 'playbook_failed', actor_type='agent', actor_name='Marketing',
+            activity_log.record(company_id, 'playbook_failed', actor_type='agent', actor_name='Alex',
                                 entity_type='playbook', entity_id=company_id, entity_title=f'Stopped at {stage}')
             log.warning('Marketing setup failed at %s for %s: %s', stage, company_id, type(exc).__name__)
 

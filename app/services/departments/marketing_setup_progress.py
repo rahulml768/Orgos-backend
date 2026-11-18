@@ -10,14 +10,17 @@ def connections(company_id: str) -> list[dict]:
     from app.repositories.integration_repository import IntegrationRepository
     from app.utils.provider_utils import is_provider_connected
     repo = IntegrationRepository()
-    out = []
-    for provider in PROVIDERS:
+
+    def one(provider: str) -> dict:
         try:
             connected = is_provider_connected(repo, company_id, provider)
         except Exception:
             connected = None  # Unknown is not disconnected.
-        out.append({'provider': provider, 'connected': connected})
-    return out
+        return {'provider': provider, 'connected': connected}
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(PROVIDERS) or 1) as pool:
+        return list(pool.map(one, PROVIDERS))
 
 
 def publish(company_id: str, pending: bool = True) -> None:

@@ -447,6 +447,17 @@ _PLAN_CHOICES = ("This is a four-week plan: its themes, tasks, owners, reasons, 
                  "that guarantees nothing) is rewritten to what the evidence does say.")
 
 
+#: The plan is written before the playbook's documents, which are its next step. Unaware of
+#: that, it opened week one with "Finalize the five core documents" and "Develop the brand voice
+#: guide": the strategy copied both, the team wrote a second brand voice file beside the
+#: playbook's own, and both steps blocked waiting on documents already on their way.
+_FOUNDATION_IS_WRITTEN = (
+    "The five foundation documents - product information, marketing strategy, competitor analysis, "
+    "brand voice and content strategy - are written for this company automatically, straight after "
+    "this plan. No week item writes, drafts, finalises or reworks any of them, or makes a separate "
+    "guide covering the same ground; plan the work that uses them instead.")
+
+
 def _plan(evidence: dict) -> dict:
     from app.agents.ceo.agent import _llm_call_resilient, GROQ_MODEL
     from app.services.departments.marketing_setup import source_rules, split_sources
@@ -455,7 +466,8 @@ def _plan(evidence: dict) -> dict:
         providers=", ".join(f"{k} ({v})" for k, v in _CONNECTABLE.items()),
         evidence=json.dumps({"sources": primary, "our_earlier_drafts": drafts},
                             default=str, ensure_ascii=False)[:14000])
-    prompt = prompt.replace("\nReturn JSON only:", "\n" + source_rules() + "\n\nReturn JSON only:", 1)
+    prompt = prompt.replace("\nReturn JSON only:", "\n" + source_rules() + "\n" + _FOUNDATION_IS_WRITTEN
+                            + "\n\nReturn JSON only:", 1)
     resp = _llm_call_resilient(
         model=GROQ_MODEL, temperature=0.3, max_tokens=6000,
         response_format={"type": "json_object"},
