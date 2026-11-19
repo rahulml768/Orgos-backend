@@ -208,7 +208,7 @@ def grounded_candidates(candidates: list, hits: list[dict], own_url: str) -> lis
     """Only returned URLs with exact evidence quotes; discoveries remain proposed competitors."""
     own = (urlsplit(own_url if '://' in own_url else 'https://' + own_url).hostname or '').removeprefix('www.')
     by_url = {r.get('url'): r for r in hits}
-    out, seen = [], set()
+    out, seen, names = [], set(), set()
     for item in candidates[:12]:
         if not isinstance(item, dict):
             continue
@@ -217,13 +217,17 @@ def grounded_candidates(candidates: list, hits: list[dict], own_url: str) -> lis
         host = (parsed.hostname or '').removeprefix('www.')
         evidence = str((by_url.get(url) or {}).get('content') or '')
         # A file a site happens to host is not the page where it sells: one rival was "confirmed" from a
-        # years-old athlete-roster PDF in a blog's uploads folder.
-        if re.search(r'\.(pdf|docx?|pptx?|xlsx?)$|/wp-content/uploads/', parsed.path, re.I):
+        # years-old athlete-roster PDF in a blog's uploads folder. Nor is an email's tracking link: one rival
+        # was kept twice, once under its site and once under a click-tracking address on a subdomain.
+        if re.search(r'\.(pdf|docx?|pptx?|xlsx?)$|/wp-content/uploads/', parsed.path, re.I) \
+                or _OPAQUE_PATH.search(parsed.path):
             continue
+        name = str(item.get('name') or '').strip().casefold()
         if (parsed.scheme not in ('https', 'http') or not host or same_brand(host, own)
-                or host in seen or not item.get('name') or not quote_is_on_page(quote, evidence)):
+                or host in seen or name in names or not name or not quote_is_on_page(quote, evidence)):
             continue
         seen.add(host)
+        names.add(name)
         out.append({'name': str(item['name'])[:100], 'url': url, 'quote': quote[:1000],
                     'reason': str(item.get('reason') or '')[:400], 'status': 'proposed competitor',
                     # What the writer may say about this rival: the page it was confirmed on, as read.
@@ -340,14 +344,45 @@ def discover(company: dict) -> list[dict]:
     return with_more_pages(found)
 
 
+#: A page about several products - a comparison, a blog post, a forum thread - quotes their prices side by
+#: side; it is not where this rival states its own. Read as one, a rival's price came off its "versus"
+#: page, where the number belonged to the product it was being compared with.
+_ABOUT_SEVERAL = re.compile(r'/(?:blogs?|compare|comparisons?|vs|versus|alternatives?|forums?|community|news|t)(?:/|$)'
+                            r'|[-_/]vs[-_/.]|-versus-', re.I)
+_FORUM_HOST = re.compile(r'^(?:forums?|community|discuss)\.', re.I)
+#: A link with an opaque token for a path - an email click or a redirect - not a page of the site.
+_OPAQUE_PATH = re.compile(r'/(?=[A-Za-z0-9_-]{32,}(?:/|$))(?=[^/]*[A-Z])(?=[^/]*\d)[A-Za-z0-9_-]+')
+_BOT_AGENT = {'User-Agent': 'Mozilla/5.0 (compatible; AgentraBot/1.0)'}
+
+
+def _page_text(url: str, limit: int = 4000) -> str:
+    """A page's readable text, read directly; "" when it cannot be. A search snippet of a price table is
+    500 characters with its plan names and billing cut away."""
+    try:
+        from app.core.http_client import get_client
+        from app.services.seo.website_crawler import WebsiteCrawler
+        r = get_client().get(url, timeout=10, follow_redirects=True, headers=_BOT_AGENT)
+        if r.status_code != 200:
+            return ''
+        return re.sub(r'\s+', ' ', WebsiteCrawler._extract(r.text[:600000])).strip()[:limit]
+    except Exception as exc:
+        log.debug('Page %s not read: %s', url, type(exc).__name__)
+        return ''
+
+
 def with_more_pages(found: list[dict]) -> list[dict]:
     """Each rival with up to two more of its own pages, the kind that show products and prices.
 
     A rival known from one category page gave an analysis with no prices and one line of pitch
     each. Search inside its own site for its prices adds what a buyer compares; nothing here is a
-    new rival, and nothing from outside its own domain is kept."""
+    new rival, and nothing from outside its own domain is kept. A page about several products is
+    passed over, and each kept page is read whole rather than as its search snippet. A rival that
+    already carries its own pages (one the founder named, read directly) is not searched again."""
     out = []
     for c in found:
+        if c.get('more_pages'):
+            out.append(c)
+            continue
         host = _host(c.get('url') or '')
         more = []
         try:
@@ -355,14 +390,126 @@ def with_more_pages(found: list[dict]) -> list[dict]:
                                include_domains=[host]):
                 url = str(hit.get('url') or '')
                 h = _host(url)
-                if url and url != c.get('url') and (h == host or h.endswith('.' + host)) and hit.get('content'):
-                    more.append({'url': url, 'content': re.sub(r'\s+', ' ', str(hit['content'])).strip()[:1000]})
+                if (not url or url == c.get('url') or not (h == host or h.endswith('.' + host))
+                        or not hit.get('content') or _ABOUT_SEVERAL.search(urlsplit(url).path)
+                        or _FORUM_HOST.match(h)):
+                    continue
+                text = _page_text(url) or re.sub(r'\s+', ' ', str(hit['content'])).strip()[:1000]
+                more.append({'url': url, 'content': text})
                 if len(more) == 2:
                     break
         except Exception as exc:
             log.debug('More pages of %s not read: %s', host, type(exc).__name__)
         out.append({**c, 'more_pages': more} if more else c)
     return out
+
+
+#: Rivals one analysis covers: the founder's own list first, then what research found.
+MAX_RIVALS = 8
+
+
+def _own_pages(host: str) -> tuple[str, list[dict]]:
+    """(the name a site gives itself, [its home page, its pricing page when the home page links one]),
+    read directly - no search, so a refused search loses none of them."""
+    from html import unescape
+    from urllib.parse import urljoin
+    try:
+        from app.core.http_client import get_client
+        from app.services.seo.website_crawler import WebsiteCrawler
+        r = get_client().get(f'https://{host}', timeout=10, follow_redirects=True, headers=_BOT_AGENT)
+        landed = _host(str(r.url))
+        if r.status_code != 200 or not (landed == host or landed.endswith('.' + host) or host.endswith('.' + landed)):
+            return '', []
+        html = r.text[:600000]
+        home = re.sub(r'\s+', ' ', WebsiteCrawler._extract(html)).strip()[:2500]
+    except Exception as exc:
+        log.debug('Site %s not read: %s', host, type(exc).__name__)
+        return '', []
+    landed_url = str(r.url).rstrip('?')
+    pages = [{'url': landed_url, 'content': home}] if home else []
+    # The site's name, from the part of its title that carries its domain's name: the first part of one
+    # rival's title was "All-in-One Agency Management Software".
+    title = re.search(r'<title[^>]*>(.*?)</title>', html, re.I | re.S)
+    stem = host.split('.')[0].replace('-', '')
+    parts = [p.strip() for p in re.split(r'\s+[|\-–—:·]\s+', unescape(title.group(1)).strip())] if title else []
+    name = next((p for p in parts if stem and stem in re.sub(r'[\W_]+', '', p).casefold()), '')
+    for href in re.findall(r'href=["\']([^"\'#]+)', html):
+        url = urljoin(str(r.url), href)
+        h = _host(url)
+        if (h == landed or h == host) and re.search(r'pric', urlsplit(url).path, re.I):
+            text = _page_text(url)
+            if text:
+                pages.append({'url': url, 'content': text})
+            break
+    return (name if 2 <= len(name) <= 40 else ''), pages
+
+
+def founder_named(company: dict) -> list[dict]:
+    """The competitors the founder named, each read on its own site: its home page, and its pricing page
+    when the home page links one.
+
+    They were names in the evidence and nothing more. Discovery searched for rivals of its own and the
+    analysis covered those: two of the five a founder named were left out, a third was given a price
+    that no page read had shown, and a named rival with no page read was logged as unknown."""
+    if not company.get('id'):
+        return []
+    try:
+        from app.repositories.search_config_repository import SearchConfigRepository
+        named = (SearchConfigRepository().get(company.get('id')) or {}).get('competitors') or []
+    except Exception as exc:
+        log.debug('Named competitors unavailable: %s', type(exc).__name__)
+        return []
+    own = _host(company.get('website') or '')
+    description = str(company.get('description') or company.get('knowledge') or '')[:1500]
+    out, seen = [], set()
+    for raw in named[:MAX_RIVALS]:
+        text = str(raw or '').strip()
+        host = _host(text) if '.' in text and ' ' not in text else ''
+        if not host and text:
+            try:
+                from app.services.content.competitor_domain_resolver import probe_own_site
+                host = probe_own_site(text, description) or ''
+            except Exception:
+                host = ''
+        if not host or same_brand(host, own) or host in seen:
+            continue
+        seen.add(host)
+        name, pages = _own_pages(host)
+        name = (text if '.' not in text else name) or host.split('.')[0].title()
+        if not pages:
+            # A big brand's site often refuses an automated visit; its pages are still in the search index.
+            try:
+                pages = [{'url': str(h.get('url')), 'content': re.sub(r'\s+', ' ', str(h.get('content') or '')).strip()[:1500]}
+                         for h in _search(name, max_results=3, depth='basic', include_domains=[host])
+                         if h.get('url') and h.get('content')
+                         and (_host(str(h['url'])) == host or _host(str(h['url'])).endswith('.' + host))][:1]
+            except Exception as exc:
+                log.debug('Named rival %s not found by search: %s', host, type(exc).__name__)
+        entry = {'name': name[:100], 'url': pages[0]['url'] if pages else f'https://{host}',
+                 'status': 'named by the founder', 'reason': 'Named by the founder as a competitor.',
+                 'quote': '', 'page_excerpt': pages[0]['content'] if pages else ''}
+        if len(pages) > 1:
+            entry['more_pages'] = pages[1:]
+        if not pages:
+            entry['read'] = 'not read - its site did not answer'
+        out.append(entry)
+    return out
+
+
+def named_first(named: list[dict], found: list[dict], cap: int = MAX_RIVALS) -> list[dict]:
+    """The founder's competitors first, then the ones research found, one entry per rival. A named rival
+    whose own site did not answer takes the pages research read for it."""
+    out = [dict(c) for c in named]
+    for c in found or []:
+        host, name = _host(c.get('url') or ''), str(c.get('name') or '').casefold()
+        twin = next((n for n in out if _host(n.get('url') or '') == host or str(n.get('name') or '').casefold() == name),
+                    None)
+        if twin is None:
+            out.append(c)
+        elif twin.get('read'):
+            twin.update({k: c[k] for k in ('url', 'quote', 'page_excerpt', 'more_pages') if c.get(k)})
+            twin.pop('read', None)
+    return out[:max(cap, len(named))]
 
 
 def _host(url: str) -> str:
@@ -1030,7 +1177,9 @@ _BRIEFS = {
         'how (pages read, or public knowledge); "## At a glance" - a table | Competitor | What they lead with | '
         'Who it is for | Price seen | Closest to us on | Threat | with one row per supplied competitor ("not on '
         'the page we read" where the page is silent; Threat is High, Medium or Low, our judgement of how often '
-        'a buyer of ours would pick them instead); one "## <Name> (<domain>)" per supplied competitor with '
+        'a buyer of ours would pick them instead). A competitor whose status is "named by the founder" comes '
+        'first and is never left out: when its site was not read, its row and section say "not read" rather '
+        'than dropping it. One "## <Name> (<domain>)" per supplied competitor with '
         'bullets "What they sell", "Who it is for", "How they pitch it" (their own words, quoted where it '
         'helps), "Where they overlap with us", "Where we differ", "How we win against them" (the message or '
         'proof that wins a buyer comparing the two), "What it means for us" (one concrete, labelled proposal - '
@@ -1041,12 +1190,17 @@ _BRIEFS = {
         'more_pages, those are its own pages found by search: quote and take Price seen only from them and list '
         'their URLs as its Source; with none, quote nothing, write "not read" for Price seen, and give its '
         'Source as "public knowledge - its site was not read". A price, seat minimum or plan for a rival comes '
-        'only from a page in the evidence, never from memory. Write the table and '
+        'only from a page in the evidence, never from memory, and only from that rival\'s own page about its '
+        'own plans: a figure on a page comparing several products may be another product\'s. Write it as the '
+        'page states it - the plan, the unit (per user, per seat or flat) and the billing (monthly or yearly) '
+        'where the page gives them. Write the table and '
         'each section so a reader sees how the rivals DIFFER from each other, not one sentence repeated with '
         'another name. Then "## Positioning map" (two axes that matter to this buyer, chosen from the '
         'evidence, and where we and each rival sit on them, labelled as our reading); "## How we stand apart" '
         '(three to five bullets from our own product facts); "## Where we are exposed" (what a rival shows '
-        'that we do not, from the pages read); "## Moves to make" (three to five concrete, labelled marketing '
+        'that we do not, from the pages read - about this company and what it sells, never about which '
+        'channels our own marketing team covers: a channel nobody runs is a move whose owner is "Nobody '
+        'yet"); "## Moves to make" (three to five concrete, labelled marketing '
         'proposals - a message, a page, a piece of content, a comparison, a channel - each with an owner from '
         'the team list or "Nobody yet"; a product feature to build, a price to change or a new product line is '
         'the founder\'s decision and goes under Unknowns as a question); "## Unknowns". Never add an unsourced '
@@ -1328,6 +1482,8 @@ class MarketingSetup:
                 # refuses our visit is still in the search index, with its products and prices.
                 candidates = candidates + with_more_pages(public_knowledge.rival_profiles(
                     company, {_host(c.get('url') or '') for c in candidates}, market, limit=6 - len(candidates)))
+            # The founder's own list first and whole, each read on its own site; research fills the rest.
+            candidates = named_first(founder_named(company), candidates)
             if candidates:
                 from app.repositories.memory_repository import MemoryRepository
                 saved = MemoryRepository().save(company_id, 'competitor_discovery',
