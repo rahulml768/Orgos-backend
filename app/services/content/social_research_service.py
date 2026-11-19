@@ -275,4 +275,8 @@ def reddit_thread(url: str, top_comments: int = 15) -> dict:
         "num_comments": post.get("num_comments"),
         "body": (post.get("selftext") or "")[:2000],
         "top_comments": comments,
+        # A thread that takes no replies is not one to draft for.
+        "locked": bool(post.get("locked")),
+        "archived": bool(post.get("archived")),
+        "created_utc": post.get("created_utc"),
     }
