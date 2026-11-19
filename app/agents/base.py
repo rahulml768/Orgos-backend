@@ -95,6 +95,46 @@ def tool(name: str, desc: str, props: dict, required: list | None = None) -> dic
         "name": name, "description": desc, "parameters": params}}
 
 
+#: A tool argument that holds a web address, by its name: url, page_url, website, site, domain, link.
+_URL_ARG = re.compile(r"(?:^|_)(?:urls?|website|site|domain|link|homepage)(?:$|_)", re.I)
+#: A markdown link: its target is the address.
+_MD_LINK = re.compile(r"\]\(\s*(https?://[^)\s]+)\s*\)")
+
+
+def clean_url(value: str) -> str:
+    """An address as a tool can read it: the target of a markdown link, without the brackets, quotes or
+    trailing punctuation a model wrote around it. Anything else comes back as it was."""
+    text = str(value or "").strip()
+    link = _MD_LINK.search(text)
+    if link:
+        return link.group(1)
+    bare = text.rstrip(".,;:")
+    # Taken off only as a pair around the whole address: a path may end in a bracket of its own.
+    pairs = {"<": ">", "[": "]", "(": ")", '"': '"', "'": "'", "`": "`"}
+    while len(bare) > 2 and pairs.get(bare[0]) == bare[-1]:
+        bare = bare[1:-1].strip().rstrip(".,;:")
+    # Brackets are what break a host; a path may hold them.
+    m = re.match(r"(https?://[^\s/\[\]()<>\"'`]+(?:/[^\s()<>\"'`]*)?)", bare)
+    return m.group(1).rstrip(".,;:") if m else (bare if bare != text and "." in bare else text)
+
+
+def clean_url_args(args):
+    """Tool arguments whose names say they hold an address, cleaned by clean_url. Given a markdown link as
+    the page to audit, the parser stopped on "Invalid IPv6 URL", and that was what the founder was shown
+    as the reason their audit did not run."""
+    if not isinstance(args, dict):
+        return args
+    out = {}
+    for key, value in args.items():
+        if _URL_ARG.search(str(key)):
+            if isinstance(value, str):
+                value = clean_url(value)
+            elif isinstance(value, list):
+                value = [clean_url(v) if isinstance(v, str) else v for v in value]
+        out[key] = value
+    return out
+
+
 _PROSE_KEYS = ("draft", "content", "copy", "text", "output", "body", "message",
                "deliverable", "post", "caption")
 
@@ -2241,7 +2281,7 @@ class EmployeeAgent:
         # Expose the live delegations accumulator to _execute_extra handlers that need it
         # (a director's decompose_task auto-dispatches its sub-tasks in parallel through it).
         self._active_delegations = delegations
-        handled = self._execute_extra(name, args)
+        handled = self._execute_extra(name, clean_url_args(args))
         if handled is not None:
             return handled
         return {"error": f"unknown tool {name}"}, {"type": "error", "tool": name}

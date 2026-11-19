@@ -221,6 +221,15 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
     return {"delivered": said, "missing": missing[:6]}
 
 
+def stopped_on(error: Exception) -> str:
+    """Why a step stopped on an error, said to the founder. The error's own text was the whole reason
+    before - one plan's step read "Invalid IPv6 URL" - and it told them nothing, not even that it was
+    ours to fix."""
+    detail = " ".join(str(error).split())[:160]
+    return ("It stopped on an error on our side, not on anything you need to do or send; it can be run "
+            f"again once that is fixed. ({type(error).__name__}{': ' + detail if detail else ''})")
+
+
 def due_steps(steps: list[dict], team_names: list[str], today: date,
               *, stale_before: datetime | None = None,
               department: str | None = None) -> list[dict]:
@@ -472,23 +481,23 @@ class InitiativeRunner:
             result = self._run_team(company, step, all_steps)
             result = self._made_good(company, step, all_steps, result, started)
         except Exception as e:
-            log.warning(f"initiative step run failed: {e}")
+            log.warning(f"initiative step run failed: {type(e).__name__}: {e}")
             # Blocked, with the reason, rather than back to pending: a step that fails
             # the same way every thirty minutes would spend a department's work each
             # time and say nothing. Blocked is visible in every review until someone
             # looks at it.
+            why = stopped_on(e)
             if step.get("claim_updated_at"):
                 result = {**(result if isinstance(result, dict) else {}),
-                          "status": "blocked", "summary": str(e)[:300]}
+                          "status": "blocked", "summary": why}
                 return self._save_and_finish(company, step, result, all_steps, started,
                                              failed=True)
-            saved = repo.set_step_status(step["id"], company_id, "blocked",
-                                 f"Could not be run automatically: {str(e)[:300]}",
+            saved = repo.set_step_status(step["id"], company_id, "blocked", why,
                                  **self._claim_filter(step))
             if not saved:
                 return "failed"
             self._tell(company, step, {**(result if isinstance(result, dict) else {}),
-                                      "status": "blocked", "summary": str(e)[:300]}, [], all_steps)
+                                      "status": "blocked", "summary": why}, [], all_steps)
             return "failed"
 
         if step.get("claim_updated_at"):

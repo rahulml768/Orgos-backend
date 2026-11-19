@@ -695,7 +695,9 @@ def test_the_week_becomes_a_plan_whose_steps_name_their_owner_and_what_done_mean
         lambda cid: "WHAT IS ALREADY WRITTEN AND UNPUBLISHED: [1] (linkedin) A draft"))
     week = {"mission": "The site says who it is for.", "work": [
         {"who": "Reese", "role": "seo_specialist", "what": "Audit the home page for clarity",
-         "done_when": "a list of fixes exists", "day": "2026-10-08"}]}
+         "done_when": "a list of fixes exists", "day": "2026-10-08"},
+        {"who": "Quinn", "role": "social_media_manager", "what": "Rework the LinkedIn drafts",
+         "done_when": "three posts ready", "day": "2026-10-08"}]}
     out = MarketingLoop._open_week(COMPANY, DEPT, week, NOW)
     assert out == {"initiative_id": "init-1", "name": "Marketing - week of 05 Oct", "why": ""}
     assert made["outcome"] == "The site says who it is for." and made["target_date"] == "2026-10-11"
@@ -703,7 +705,9 @@ def test_the_week_becomes_a_plan_whose_steps_name_their_owner_and_what_done_mean
     assert step["owner"] == "Marketing" and step["due_date"] == "2026-10-08"
     assert "Reese's (seo specialist) - hand it to them" in step["brief"]
     assert "Done when: a list of fixes exists" in step["brief"]
-    assert step["brief"].endswith("[1] (linkedin) A draft")          # the drafts go with the work
+    # The drafts go with the work of the people who work from them, and not with a site audit.
+    assert "A draft" not in step["brief"]
+    assert made["steps"][1]["brief"].endswith("[1] (linkedin) A draft")
     # five plans already running: this week's is not opened on top of them, and says so
     made["active"] = [{"id": i} for i in range(5)]
     assert MarketingLoop._open_week(COMPANY, DEPT, week, NOW)["why"].startswith("5 plans are already running")

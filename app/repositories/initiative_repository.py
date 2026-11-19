@@ -9,6 +9,20 @@ log = get_logger(__name__)
 #: tracking nothing, and every extra one dilutes the review it feeds.
 MAX_ACTIVE = 5
 
+#: What a step can be. The runner counts a step finished only when it is "done".
+STEP_STATUSES = frozenset({"pending", "in_progress", "done", "blocked"})
+#: The other words a model uses for them - a task's vocabulary, not a step's.
+_STEP_SAYS = {"completed": "done", "complete": "done", "finished": "done", "todo": "pending",
+              "not_started": "pending", "in progress": "in_progress", "started": "in_progress"}
+
+
+def step_status(status: str | None) -> str:
+    """A step's status as the runner reads it, or "" for one it cannot be. Saved as "completed" - the
+    word for a task - a finished step was not done to anything that waited on it, and those never ran."""
+    s = " ".join(str(status or "").strip().lower().split())
+    s = _STEP_SAYS.get(s, s)
+    return s if s in STEP_STATUSES else ""
+
 
 class InitiativeRepository(BaseRepository):
     """What the company is in the middle of, and how far along it is."""
@@ -127,6 +141,10 @@ class InitiativeRepository(BaseRepository):
                         blocked_reason: str | None = None, *,
                         claimed_at: str | None = None,
                         completed_at: str | None = None) -> dict | None:
+        status = step_status(status)
+        if not status:
+            log.warning(f"initiative step {step_id}: not a step status, left as it was")
+            return None
         patch = {
             "status": status,
             "updated_at": completed_at or datetime.now(timezone.utc).isoformat(),

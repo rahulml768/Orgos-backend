@@ -468,12 +468,14 @@ def close_last_week(company_id: str, last_weekly: dict | None) -> list[str]:
         return []
 
 
-def open_week(company: dict, dept: dict, week: dict, now: datetime, *, on_file: str = "") -> dict:
+def open_week(company: dict, dept: dict, week: dict, now: datetime, *, on_file: str = "",
+              on_file_for: set[str] | None = None) -> dict:
     """This week's plan: the mission as its outcome, each part a step owned by the
     department, due on its day, with a brief that names whose it is and what done means.
 
     `on_file` is whatever the team needs to read and has no way to reach on its own; it goes
-    with every part.
+    with every part, or, given `on_file_for`, with the parts of those roles only: a site audit
+    was handed every unpublished social draft, thirteen of them, to read before it began.
     """
     from app.repositories.initiative_repository import MAX_ACTIVE, InitiativeRepository
     from app.services.departments.weekly import _zone, week_start
@@ -490,7 +492,9 @@ def open_week(company: dict, dept: dict, week: dict, now: datetime, *, on_file: 
               "brief": (f"This part of the week is {w['who']}'s ({w['role'].replace('_', ' ')}) - "
                         f"hand it to them.\nWhat: {w['what']}\nDone when: {w['done_when']}\n"
                         f"It serves this week's mission: {week['mission']}"
-                        + (f"\n\n{on_file}" if on_file else ""))}
+                        + (f"\n\n{on_file}" if on_file and (on_file_for is None
+                                                             or str(w.get("role") or "") in on_file_for)
+                           else ""))}
              for w in week["work"]]
     initiative = existing or repo.create(
         company_id, name=name, outcome=week["mission"],

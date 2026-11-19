@@ -597,12 +597,18 @@ class MarketingLoop:
     def _close_last_week(company_id: str, last_weekly: dict | None) -> list[str]:
         return mission.close_last_week(company_id, last_weekly)
 
+    #: Who works from the unpublished drafts: the people who write, picture or check posts.
+    DRAFT_READERS = frozenset({"social_media_manager", "content_writer", "creative_designer",
+                               "brand_voice_specialist"})
+
     @staticmethod
     def _open_week(company: dict, dept: dict, week: dict, now: datetime) -> dict:
-        """This week's plan, with the department's unpublished drafts going with every part:
-        nobody on the team can read the calendar for old copy (see drafts_text)."""
+        """This week's plan, with the department's unpublished drafts going with the parts of the
+        people who work from them: nobody on the team can read the calendar for old copy (see
+        drafts_text), and nobody else needs it."""
         return mission.open_week(company, dept, week, now,
-                                 on_file=MarketingLoop.drafts_on_file(company["id"]))
+                                 on_file=MarketingLoop.drafts_on_file(company["id"]),
+                                 on_file_for=set(MarketingLoop.DRAFT_READERS))
 
     # ── reading ──────────────────────────────────────────────────────────────
 
