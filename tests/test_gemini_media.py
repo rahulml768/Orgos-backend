@@ -80,10 +80,34 @@ def test_gemini_image_moves_past_a_missing_model(monkeypatch):
     assert ags._GEMINI_IMAGE_MODELS[1] in seen[1][1]
 
 
+def test_a_reply_in_words_moves_to_the_next_model_and_says_why(monkeypatch):
+    seen: list = []
+    img = base64.b64encode(b"PNG").decode()
+    words = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "Here is a poster idea"}]}}]}
+    ok = {"candidates": [{"content": {"parts": [{"inlineData": {"data": img}}]}}]}
+    svc = _svc(monkeypatch, {"POST": [_Resp(200, words), _Resp(200, ok)], "GET": []}, seen)
+    assert svc._call_gemini_image("a poster", "1:1") == b"PNG"
+    assert len(seen) == 2
+
+    seen.clear()
+    svc = _svc(monkeypatch, {"POST": [_Resp(200, words)] * len(ags._GEMINI_IMAGE_MODELS), "GET": []}, seen)
+    assert svc._call_gemini_image("a poster", "1:1") is None
+    assert "STOP: Here is a poster idea" in svc._last_image_error
+
+
+def test_a_safety_block_is_not_tried_on_every_model(monkeypatch):
+    seen: list = []
+    blocked = {"candidates": [{"finishReason": "IMAGE_SAFETY", "content": {"parts": []}}]}
+    svc = _svc(monkeypatch, {"POST": [_Resp(200, blocked)], "GET": []}, seen)
+    assert svc._call_gemini_image("a poster", "1:1") is None
+    assert len(seen) == 1 and "IMAGE_SAFETY" in svc._last_image_error
+
+
 def test_video_falls_back_to_zerog_when_veo_declines(monkeypatch):
     monkeypatch.setattr(ags, "GEMINI_API_KEY", "g")
     monkeypatch.setattr(ags, "ZEROG_API_KEY", "z")
     monkeypatch.setattr(ags, "VIDEO_PROVIDER", "auto")
+    monkeypatch.setattr(ags, "veo_models", lambda: ags._VEO_MODELS)
     svc = AssetGenerationService.__new__(AssetGenerationService)
     svc._veo_video = lambda *a: (None, {}, "Veo refused (429)")
     svc._zerog_video = lambda *a: (b"MP4", {"model": "seedance"}, "")
@@ -99,6 +123,7 @@ def test_gemini_leads_both_chains(monkeypatch):
     monkeypatch.setattr(ags, "GEMINI_API_KEY", "g")
     monkeypatch.setattr(ags, "ZEROG_API_KEY", "z")
     monkeypatch.setattr(ags, "VIDEO_PROVIDER", "auto")
+    monkeypatch.setattr(ags, "veo_models", lambda: ags._VEO_MODELS)
     assert AssetGenerationService._video_order() == ["gemini", "zerog"]
     assert AssetGenerationService._veo_aspect("instagram", "720p") == "9:16"
     assert AssetGenerationService._veo_aspect("linkedin", "720p") == "16:9"

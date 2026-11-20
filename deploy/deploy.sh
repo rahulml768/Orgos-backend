@@ -30,6 +30,20 @@ healthy() {
 echo "deploying $(git rev-parse --short HEAD)"
 uv pip install --quiet --python venv/bin/python -r requirements.txt
 
+# THE BROWSER THE DESIGNER DRAWS WITH. The Railway image installed Chromium; this box never got
+# it, so /health/renderer said false and every branded creative fell back to the PIL composer,
+# failed its own QA and shipped no image. The site capture behind a brand's palette needs it too.
+# A no-op when this Playwright's Chromium is already here; never fails the deploy. The headless
+# shell alone: launch() runs headless, and the full browser is ~400MB more on a small disk.
+venv/bin/python -m playwright install --only-shell chromium >/dev/null 2>&1 \
+  || echo "::warning::Chromium download failed - branded creatives fall back to the PIL composer"
+if ! venv/bin/python -c "from playwright.sync_api import sync_playwright as s
+with s() as p: p.chromium.launch().close()" >/dev/null 2>&1; then
+  # Its system libraries need root, once. -n: a box without passwordless sudo warns, never hangs.
+  sudo -n "$APP_DIR/venv/bin/python" -m playwright install-deps chromium >/dev/null 2>&1 \
+    || echo "::warning::Chromium cannot launch and its system libraries could not be installed"
+fi
+
 restart
 if healthy; then
   echo "healthy on $(git rev-parse --short HEAD)"

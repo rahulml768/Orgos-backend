@@ -57,6 +57,46 @@ _VEO_MODELS = tuple(dict.fromkeys(m for m in (
 # auto: Veo when a Gemini key is set (the account the founder funds), 0G otherwise; the
 # other one is the fallback. "gemini" / "zerog" pin one with no fallback.
 VIDEO_PROVIDER = os.getenv("VIDEO_PROVIDER", "auto").strip().lower()
+_VEO_SEEN: dict = {"at": 0.0, "models": None}
+
+
+def veo_models() -> tuple:
+    """The Veo models this Gemini key can start, as the API lists them, kept for an hour.
+
+    Listing is free; generating is not, and a clip is approved before it is made. A key whose
+    project has no video lists none, so the question is answered before the founder is asked,
+    not after they said yes. An hour, so turning video on in AI Studio is picked up without a
+    restart. A listing that fails says nothing either way: the names are tried as before.
+    """
+    if not GEMINI_API_KEY:
+        return ()
+    now = time.time()
+    if _VEO_SEEN["models"] is not None and now - _VEO_SEEN["at"] < 3600:
+        return _VEO_SEEN["models"]
+    names: list[str] = []
+    try:
+        token = None
+        with httpx.Client(timeout=15) as client:
+            for _ in range(5):
+                r = client.get(f"{_GEMINI_API_BASE}/models",
+                               params={"pageSize": 1000, **({"pageToken": token} if token else {})},
+                               headers={"x-goog-api-key": GEMINI_API_KEY})
+                if r.status_code != 200:
+                    return _VEO_MODELS
+                page = r.json()
+                names += [str(m.get("name") or "").split("/")[-1] for m in page.get("models") or []
+                          if "predictLongRunning" in (m.get("supportedGenerationMethods") or [])]
+                token = page.get("nextPageToken")
+                if not token:
+                    break
+    except Exception as e:
+        log.warning(f"could not list the Gemini key's video models: {e}")
+        return _VEO_MODELS
+    found = tuple(m for m in _VEO_MODELS if m in names)
+    if not found:
+        log.info("this Gemini key lists no Veo model - video goes to the next provider or none")
+    _VEO_SEEN.update(at=now, models=found)
+    return found
 # Gemini only accepts this fixed set of ratios; anything else (1.91:1, say) is rejected,
 # so snap to the closest supported one rather than silently getting a square back.
 _GEMINI_RATIOS = {
@@ -683,7 +723,8 @@ class AssetGenerationService:
             parts.append(
                 "This image contains NO text of any kind: no headline, no tagline, no "
                 "caption, no product name, no letters, no numbers, no signage, no logo, no "
-                "watermark. Composition only."
+                "watermark. Every device and object in it is unbranded: no maker's mark on "
+                "a laptop lid, phone, cup or clothing. Composition only."
             )
         parts.append("High quality, professional.")
         return " ".join(parts)
@@ -767,6 +808,7 @@ class AssetGenerationService:
         if image_size:
             image_config["imageSize"] = image_size
 
+        no_image = ""
         try:
             with httpx.Client(timeout=120) as client:
                 # BUSY IS NOT BROKEN. A 503 ("model overloaded") or 429 is Gemini saying
@@ -784,6 +826,17 @@ class AssetGenerationService:
                                 "generationConfig": {"imageConfig": image_config},
                             },
                         )
+                        if resp.status_code == 200:
+                            # A 200 WITH NO PICTURE IS A MISS, NOT AN ANSWER. Image models now
+                            # and then reply in words only; the next model usually draws it. A
+                            # safety block is the exception - every model would refuse it.
+                            image, no_image = self._gemini_image_of(resp)
+                            if image:
+                                return image
+                            log.warning(f"Gemini image model {model} drew nothing: {no_image}")
+                            if any(w in no_image.upper() for w in ("SAFETY", "PROHIBITED", "BLOCK")):
+                                break
+                            continue
                         if resp.status_code not in (404, 429, 500, 503):
                             break
                         log.warning(f"Gemini image model {model} answered "
@@ -792,27 +845,39 @@ class AssetGenerationService:
                         break
                     time.sleep(4)
 
-            if resp.status_code >= 400:
+            # A model that drew nothing says more than a retired one's 404 after it.
+            if resp.status_code >= 400 and not no_image:
                 detail = resp.text[:200]
                 log.error(f"Gemini image API error {resp.status_code}: {detail}")
                 self._last_image_error = f"Gemini image generation failed ({resp.status_code}): {detail}"
                 return None
 
-            for part in (
-                (resp.json().get("candidates") or [{}])[0].get("content", {}).get("parts") or []
-            ):
-                data = (part.get("inlineData") or {}).get("data")
-                if data:
-                    return base64.b64decode(data)
-
-            log.warning("Gemini image returned no inline image data")
-            self._last_image_error = "Gemini image model returned no image (prompt may have been blocked)"
+            self._last_image_error = ("Gemini image model returned no image"
+                                      + (f" ({no_image})" if no_image else ""))
             return None
 
         except Exception as e:
             log.error(f"Gemini image generation failed: {e}")
             self._last_image_error = f"Gemini image generation failed: {e}"
             return None
+
+    @staticmethod
+    def _gemini_image_of(resp) -> tuple[bytes | None, str]:
+        """The picture in a generateContent reply, or why there is none: the finish or block
+        reason and whatever the model said instead. "May have been blocked" was a guess."""
+        try:
+            body = resp.json() or {}
+        except Exception:
+            return None, "unreadable reply"
+        cand = (body.get("candidates") or [{}])[0] or {}
+        got = (cand.get("content") or {}).get("parts") or []
+        for part in got:
+            data = (part.get("inlineData") or {}).get("data")
+            if data:
+                return base64.b64decode(data), ""
+        why = str(cand.get("finishReason") or (body.get("promptFeedback") or {}).get("blockReason") or "")
+        said = " ".join(str(p.get("text") or "") for p in got).strip()[:160]
+        return None, (f"{why}: {said}" if why and said else why or said or "no reason given")
 
     def _call_imagen(self, prompt: str, aspect_ratio: str = "1:1") -> bytes | None:
         """Call Gemini Imagen 3 API and return raw image bytes."""
@@ -1631,11 +1696,13 @@ class AssetGenerationService:
 
     def video_available(self) -> bool:
         """Whether a video can be generated at all. Cheap enough to ask before promising."""
-        return bool(ZEROG_API_KEY or GEMINI_API_KEY)
+        return bool(self._video_order())
 
     @staticmethod
     def _video_order() -> list[str]:
-        have = {"gemini": bool(GEMINI_API_KEY), "zerog": bool(ZEROG_API_KEY)}
+        # A Gemini key is not Veo: a project without video answers 404 to every Veo name, and
+        # the founder was asked to approve a clip that could never be made.
+        have = {"gemini": bool(veo_models()), "zerog": bool(ZEROG_API_KEY)}
         if VIDEO_PROVIDER in have:
             return [VIDEO_PROVIDER] if have[VIDEO_PROVIDER] else []
         return [p for p in ("gemini", "zerog") if have[p]]

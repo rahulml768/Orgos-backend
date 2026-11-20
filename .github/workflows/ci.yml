@@ -134,7 +134,13 @@ jobs:
         if: ${{ env.EC2_HOST != '' && env.EC2_SSH_KEY != '' }}
         run: |
           for i in 1 2 3 4 5 6; do
-            if curl -fsS -m 10 https://api.agentra.live/health; then echo; exit 0; fi
+            if curl -fsS -m 10 https://api.agentra.live/health; then
+              echo
+              # Up is not the same as able to draw: without a browser every creative degrades silently.
+              curl -fsS -m 60 https://api.agentra.live/health/renderer | grep -q '"renderer":true' \
+                || echo "::warning::api.agentra.live cannot launch a browser - branded creatives fall back to PIL"
+              exit 0
+            fi
             sleep 5
           done
           echo "api.agentra.live did not answer"; exit 1

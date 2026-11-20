@@ -1096,11 +1096,15 @@ class CreativeDesigner(ContentBaseAgent):
             {"success": True, "asset_id": out.get("asset_id"),
              "file_path": out.get("file_path"), "platform": platform,
              "concept": directed.get("concept") or "",
+             "what_it_shows": qa.get("shows") or "",
              "qa_pass": qa.get("pass"),
              "qa_issues": qa.get("vision_review") if not qa.get("pass") else "",
              "instruction": (
                  "The image is generated and stored, with no text on it. Say in one line "
-                 "what it shows and, if a concept is given, the idea behind it. "
+                 "what it shows - from what_it_shows when given, which is what was seen in "
+                 "the picture; the brief and concept are only what was asked for, so name "
+                 "nothing from them that what_it_shows does not mention - and, if a concept "
+                 "is given, the idea behind it. "
                  + ("QA passed; it can go with the post. " if qa.get("pass") else
                     "QA flagged it; show it, name the issue in one line, and offer to "
                     "redo it. Do NOT generate another one unless the founder asks. ")
@@ -2106,14 +2110,18 @@ class CreativeDesigner(ContentBaseAgent):
              "visual_idea": brief.get("visual_idea"),
              "composition_params": params,
              "asset_source": resolved_source,
+             "what_it_shows": qa.get("shows") or "",
              "qa_pass": qa.get("pass"),
              "qa_rerendered": loop.get("rerendered"),
              "qa_issues": qa.get("vision_review") if not qa.get("pass") else "",
              "instruction": ("Rendered and stored, with the real logo and the exact "
-                             "headline. Say which direction it uses and what it reads. "
+                             "headline. Say which direction it uses and what it reads; "
+                             "describe the picture only from what_it_shows when given. "
                              + ("QA passed; it can ship." if qa.get("pass") else
                                 "QA failed. This is a preview needing revision; do not "
-                                "offer it as a publish-ready social asset. Say what failed.")
+                                "offer it as a publish-ready social asset. Say what failed, "
+                                "and offer a redo as the founder's choice - nothing is "
+                                "re-rendering now, so never say you will.")
                              + " Do not claim it was posted.")},
             {"type": "creative_designed", "asset_id": out.get("asset_id") if qa.get("pass") else None,
              "qa_pass": qa.get("pass"),
@@ -2133,9 +2141,9 @@ class CreativeDesigner(ContentBaseAgent):
         if not self._assets.video_available():
             return self._err(
                 "generate_video",
-                "No video provider is configured (GEMINI_API_KEY or ZEROG_API_KEY). Offer the storyboard "
-                "from create_video_brief instead, and say plainly that no clip can be "
-                "produced yet.")
+                "No video model is reachable: the Gemini key lists no Veo model and no 0G key is "
+                "set. Nothing was queued for approval. Offer the storyboard from "
+                "create_video_brief instead, and say plainly that no clip can be produced yet.")
 
         seconds = max(1, min(int(args.get("seconds") or 5), 15))
         size = (args.get("size") or "720p").strip()
@@ -2956,6 +2964,7 @@ class CreativeDesigner(ContentBaseAgent):
         vision_txt = ""
         vision_fail = False
         vision_flags: dict = {}
+        shows = ""
         if vision:
             try:
                 from app.core.gemini_client import gemini_is_resting
@@ -3002,7 +3011,8 @@ class CreativeDesigner(ContentBaseAgent):
                     b64,
                     "Design QA. Return JSON only: "
                     '{"pass": true|false, "legible": true|false, "balanced": true|false, '
-                    '"social_ready": true|false, "issues": ["short strings"]}. '
+                    '"social_ready": true|false, "issues": ["short strings"], '
+                    '"shows": "one plain sentence naming what is actually in the picture"}. '
                     "Judge the actual image as a finished social post: readable type, "
                     "unclipped headline, clear visual hierarchy, and a specific intentional "
                     "subject. Mark social_ready=false for generic AI tropes such as floating "
@@ -3014,7 +3024,8 @@ class CreativeDesigner(ContentBaseAgent):
                     + brand_q
                     + (" This image is meant to carry NO text: judge the picture alone. "
                        "Do not fail it for having no headline or type - fail it if ANY "
-                       "letters, words, numbers or logos appear in it."
+                       "letters, words, numbers or logos appear in it, a maker's mark on a "
+                       "device included."
                        if text_free else ""))
                 blob = self._json_blob(vision_txt) if hasattr(self, "_json_blob") else None
                 if isinstance(blob, dict):
@@ -3025,6 +3036,9 @@ class CreativeDesigner(ContentBaseAgent):
                     # examples and were walked past by the next real output.
                     vision_flags = {"legible": blob.get("legible"),
                                     "balanced": blob.get("balanced")}
+                    # What the picture holds, seen. The reply described the brief instead -
+                    # "a holographic overlay" over a picture with none in it.
+                    shows = str(blob.get("shows") or "").strip()[:240]
                 if isinstance(blob, dict) and (blob.get("pass") is False
                                                or blob.get("social_ready") is False):
                     vision_fail = True
@@ -3056,6 +3070,7 @@ class CreativeDesigner(ContentBaseAgent):
             "failed_checks": failed,
             "findings": findings,
             "vision_review": vision_txt,
+            "shows": shows,
             "fix_hint": fix,
             "fix": vision_flags,
             "retryable": retryable,
