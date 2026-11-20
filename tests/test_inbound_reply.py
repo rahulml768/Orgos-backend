@@ -11,6 +11,8 @@ only way to reach it is for a person to approve.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from app.services.workflow.approval_service import ApprovalService
@@ -302,6 +304,13 @@ def test_an_email_that_was_never_a_forward_keeps_its_body():
     assert InboundReplyService._customer_wrote(row) == "Can you send them the deck?"
 
 
+# These read the frontend repository. The backend's CI checks out the backend alone, so they run
+# on a machine that has both and skip where the sibling folder is absent.
+_needs_frontend = pytest.mark.skipif(not os.path.isdir("../Orgos-frontend/src"),
+                                     reason="the frontend repository is not checked out next to this one")
+
+
+@_needs_frontend
 def test_the_card_shows_what_only_the_founder_can_answer():
     """`unknowns` is the one thing on the card Alex cannot supply. Anywhere it can be
     scrolled past is somewhere the reply goes out with the real question unanswered."""
@@ -312,11 +321,17 @@ def test_the_card_shows_what_only_the_founder_can_answer():
     assert "reply_from" in src
 
 
+@_needs_frontend
 def test_the_card_sends_the_founders_edits_not_the_draft():
-    src = open("../Orgos-frontend/src/app/(dashboard)/dashboard/page.tsx",
-               encoding="utf-8").read()
-    assert "approveInboundReply" in src
-    assert "subject: edit.subject, body: edit.body" in src
+    """Home draws approvals through ApprovalItem since the rebuild; the rewrite must ride the approval
+    all the way to the API, or the draft Alex wrote is what goes out."""
+    fe = "../Orgos-frontend/src/"
+    item = open(fe + "components/features/dashboard/ApprovalItem.tsx", encoding="utf-8").read()
+    assert "subject: edit.subject, body: edit.body" in item
+    waiting = open(fe + "components/features/dashboard/WaitingOnYou.tsx", encoding="utf-8").read()
+    assert "'approved', undefined, edited" in waiting
+    home = open(fe + "hooks/useHome.ts", encoding="utf-8").read()
+    assert "approvalsApi.review(token, id, status, feedback, edited)" in home
 
 
 def test_the_probe_exists_and_names_what_to_look_for():

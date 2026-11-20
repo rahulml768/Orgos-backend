@@ -226,12 +226,17 @@ def deliver(
     chat_body: str | None = None,
     chat_message_id: str | None = None,
     email: bool = True,
+    email_body: str | None = None,
 ) -> dict:
     """Put one digest in front of the founder everywhere we can reach them.
 
     `email=False` keeps it out of the inbox only: the chat thread, the in-app copy and the
     other channels are unchanged. For reports that are worth reading in the app but not worth
     a mail of their own.
+
+    `email_body` is what the email says when it carries more than this digest: the morning
+    briefing's email also carries Alex's update and, on the review's day, the weekly review,
+    which go to every other channel on their own.
 
     `kind`/`subject_id` tag the in-app copy so the dashboard can tell a morning briefing
     from a meeting brief, and so a brief about a meeting can be traced back to it.
@@ -289,6 +294,8 @@ def deliver(
             # mails its own dev address out - measured, in a digest already delivered.
             if reachable(FRONTEND_URL):
                 body = f"{body}\n\nContinue this: {FRONTEND_URL}/chat/{session_id}"
+                if email_body:
+                    email_body = f"{email_body}\n\nContinue this: {FRONTEND_URL}/chat/{session_id}"
             else:
                 log.warning(f"digest: FRONTEND_URL is {FRONTEND_URL!r} - no chat link "
                             f"added. Set it to the real app URL.")
@@ -406,15 +413,18 @@ def deliver(
                 # This dict is the only record of where a digest actually went. A channel
                 # that reports success it did not have is worse than one that fails loudly,
                 # because nobody goes looking.
+                waiting = waiting_count(company_id)
+                mailed = email_body or body
                 ok = asyncio.run(send_digest_email(
-                    to_address, subject, body, eyebrow=_EYEBROWS.get(kind, "From Alex"),
-                    company_id=company_id))
+                    to_address, subject, mailed, eyebrow=_EYEBROWS.get(kind, "From Alex"),
+                    company_id=company_id, waiting=waiting))
                 if not ok:
                     # SMTP is not a way out of every host (Render blocks its ports), and
                     # the founder then gets nothing by mail while the briefing is written
                     # every day. The company's own connected Gmail goes out over HTTPS.
                     ok = _send_through_connected_gmail(
-                        company_id, to_address, subject, body, _EYEBROWS.get(kind, "From Alex"))
+                        company_id, to_address, subject, mailed, _EYEBROWS.get(kind, "From Alex"),
+                        waiting=waiting)
                 sent["email"] = bool(ok)
             except Exception as e:
                 log.warning(f"digest owner email failed: {e}")
@@ -424,8 +434,30 @@ def deliver(
     return sent
 
 
+def waiting_count(company_id: str) -> int:
+    """How many things wait on the founder right now: approvals, and the questions departments have
+    taken to Alex that nobody has answered.
+
+    Read here because a digest's own text is not the whole of it. On a morning two requests waited on
+    the founder, an update that listed only what Alex did and a weekly review written as prose both
+    went out saying nothing needed them - an hour after the briefing had said five things did."""
+    n = 0
+    try:
+        from app.db.client import supabase
+        n += len(supabase.table("approvals").select("id").eq("company_id", company_id)
+                 .eq("status", "pending").limit(50).execute().data or [])
+    except Exception as e:
+        log.debug(f"digest: pending approvals not counted: {e}")
+    try:
+        from app.repositories.department_signal_repository import DepartmentSignalRepository
+        n += len(DepartmentSignalRepository().open_requests(company_id) or [])
+    except Exception as e:
+        log.debug(f"digest: open requests not counted: {e}")
+    return n
+
+
 def _send_through_connected_gmail(company_id: str, to: str, subject: str, body: str,
-                                  eyebrow: str) -> bool:
+                                  eyebrow: str, *, waiting: int = 0) -> bool:
     """The digest, to the founder's own address, from the company's connected Gmail.
 
     Only ever to the founder: `to` is their profile address, nothing here takes a recipient
@@ -443,7 +475,7 @@ def _send_through_connected_gmail(company_id: str, to: str, subject: str, body: 
         if not account or account.get("status") != "connected":
             log.info(f"digest[{company_id[:8]}]: no connected Gmail to send through")
             return False
-        subject_line, html = render_digest_html(subject, body, eyebrow=eyebrow)
+        subject_line, html = render_digest_html(subject, body, eyebrow=eyebrow, waiting=waiting)
         result = asyncio.run(IntegrationActionService().execute(
             company_id, "gmail", "gmail-send-email",
             {"to": to, "subject": subject_line, "body": html, "bodyType": "html"},

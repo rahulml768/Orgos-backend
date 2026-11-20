@@ -4,13 +4,22 @@
 {% block hero_extra %}
   {# Whether this needs the founder at all, decided in the preview pane. Reading a digest
      to discover that none of it needed you is how an unprompted email stops being opened. #}
+  {# "Nothing needs you" only when it was looked for and is true: the digest came in its parts,
+     lists nothing, and nothing waits on the founder outside it. A weekly review written as
+     prose went out under that chip an hour after the briefing said five things did. #}
   {% if action_count > 0 %}
   <div style="margin-top:16px;display:inline-block;background:#5B3DF5;border-radius:999px;padding:6px 14px;">
     <span style="color:#ffffff;font-size:12.5px;font-weight:700;">
       {{ action_count }} thing{{ 's' if action_count != 1 else '' }} need{{ '' if action_count != 1 else 's' }} you
     </span>
   </div>
-  {% else %}
+  {% elif waiting and waiting > 0 %}
+  <div style="margin-top:16px;display:inline-block;background:#5B3DF5;border-radius:999px;padding:6px 14px;">
+    <span style="color:#ffffff;font-size:12.5px;font-weight:700;">
+      {{ waiting }} thing{{ 's' if waiting != 1 else '' }} waiting for you
+    </span>
+  </div>
+  {% elif looked %}
   <div class="chip" style="margin-top:16px;display:inline-block;background:#F1F0F5;border-radius:999px;padding:6px 14px;">
     <span class="t-muted" style="color:#5F5A6E;font-size:12.5px;font-weight:600;">Nothing needs you right now</span>
   </div>
@@ -20,8 +29,12 @@
 {% block preheader %}
   {%- if action_count > 0 -%}
     {{ action_count }} thing{{ 's' if action_count != 1 else '' }} need{{ '' if action_count != 1 else 's' }} you
-  {%- else -%}
+  {%- elif waiting and waiting > 0 -%}
+    {{ waiting }} thing{{ 's' if waiting != 1 else '' }} waiting for you
+  {%- elif looked -%}
     Nothing needs you — here's where things stand.
+  {%- else -%}
+    Here's where things stand.
   {%- endif -%}
 {% endblock %}
 

@@ -245,8 +245,11 @@ async def _heartbeat_loop():
             # has not arrived, and each job keeps its own per-day marker - which is also
             # why a deploy during the briefing hour no longer costs that day's briefing.
             if True:
-                await _step("daily briefing", container.briefing,
-                            "generate_for_all_companies", BRIEFING_HOUR)
+                # ONE EMAIL A MORNING. Alex's update and the weekly review go first and reach the
+                # chat, the app and Slack on their own; the morning briefing goes last and its
+                # email carries them both. Sent in the other order, a founder had two emails
+                # every morning, three minutes apart, and three on the review's day.
+                #
                 # Proactive Alex - a self-initiated daily review that acts on safe signals
                 # and posts a digest. Its own per-day dedupe makes the 30-min ticks within
                 # the hour idempotent, so this runs once/day even though the clock matches
@@ -265,6 +268,8 @@ async def _heartbeat_loop():
                                  timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
                 if wk.get("posted"):
                     log.info(f"Weekly review tick: {wk}")
+                await _step("daily briefing", container.briefing,
+                            "generate_for_all_companies", BRIEFING_HOUR)
 
                 # The team roster, once a week, with the week's new arrivals highlighted.
                 # No weekday gate: the per-week marker inside makes it weekly, so a server

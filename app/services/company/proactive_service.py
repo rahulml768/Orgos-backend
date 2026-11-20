@@ -2140,7 +2140,7 @@ class ProactiveService:
         sent = deliver(company_id, company, digest,
                 header=header or f":sunrise: *{titled(company, label)}*\n\n",
                 subject=subject or titled(company, label),
-                kind=kind)
+                kind=kind, email=self._mails_itself(company_id, company, kind))
         if not any(sent.get(channel) for channel in ("chat", "in_app", "email", "slack", "whatsapp")):
             log.warning(f"{kind}[{company_id[:8]}]: no channel accepted the digest")
             return False
@@ -2154,6 +2154,22 @@ class ProactiveService:
             except Exception as e:
                 log.debug(f"proactive digest memory skipped: {e}")
         return True
+
+    @staticmethod
+    def _mails_itself(company_id: str, company: dict, kind: str) -> bool:
+        """Whether this digest is emailed on its own. Alex's update and the weekly review reach the
+        inbox inside the morning briefing's email (BriefingService._carried_today), which the
+        scheduler sends after them; only one that lands after this morning's briefing has already
+        gone out is emailed by itself. Every other kind is its own email, as before."""
+        from app.services.company.briefing_service import BriefingService
+        if kind not in BriefingService.CARRIED_KINDS:
+            return True
+        try:
+            from app.repositories.briefing_repository import BriefingRepository
+            return BriefingRepository().exists_today(company_id, company=company)
+        except Exception as e:
+            log.debug(f"{kind}[{company_id[:8]}]: briefing state unreadable, emailing it: {e}")
+            return True
 
     def _retry_pending_delivery(self, company_id: str, company: dict, *, kind: str) -> dict | None:
         import json
@@ -2233,9 +2249,9 @@ class ProactiveService:
 
         digest, actions = self._review(company, _WEEKLY_PROMPT, max_iterations=9)
         clean = (digest or "").strip()
-        if not clean or self._is_truncated(clean) or not any(
-            isinstance(a, dict) and a.get("type") not in (None, "error") for a in actions
-        ):
+        if not clean or self._is_truncated(clean) or not self._weekly_is_review(clean, actions):
+            # Not sent: the next tick tries again, within the day's attempts.
+            log.warning(f"weekly[{company_id[:8]}]: not a review - not sent ({clean[:120]!r})")
             return {"posted": False, "review_failed": True}
         from app.services.social.digest_delivery import titled
         if not self._deliver(company_id, company, clean,
@@ -2246,6 +2262,25 @@ class ProactiveService:
         self._mark_ran_week(company_id)
         log.info(f"weekly[{company_id[:8]}]: posted review ({len(actions)} tool calls)")
         return {"posted": True, "digest": clean}
+
+    #: The reads a weekly review is written from: where work stands, the goals, the teams.
+    _WEEKLY_READS = frozenset({"task_overview_fetched", "okrs_fetched", "team_standup",
+                               "team_activity_fetched"})
+    #: The review's own parts, as _WEEKLY_PROMPT names them.
+    _WEEKLY_PARTS = ("company summary", "department reports", "risks", "opportunities",
+                     "next week")
+
+    @classmethod
+    def _weekly_is_review(cls, digest: str, actions: list) -> bool:
+        """A weekly review is one: written in its parts, from at least one read of where the company
+        stands. On a morning its reads failed, it went out under the weekly review's subject as "I
+        wasn't able to pull the latest task, OKR, or team-standup data ... Would you like me to retry
+        the queries?" - though its prompt says never to send news of its own failed attempts. Any one
+        tool call that was not an error was all it had to show."""
+        text = (digest or "").lower()
+        parts = sum(1 for part in cls._WEEKLY_PARTS if part in text)
+        read = any(isinstance(a, dict) and a.get("type") in cls._WEEKLY_READS for a in actions or [])
+        return parts >= 2 and read
 
     # ── Guards / dedupe ────────────────────────────────────────────────────────
 

@@ -66,7 +66,8 @@ def test_the_weekly_review_is_delivered_as_weekly(monkeypatch):
 
     monkeypatch.setattr(svc, "_already_ran_this_week", lambda cid: False)
     monkeypatch.setattr(svc, "_mark_ran_week", lambda cid: None)
-    monkeypatch.setattr(svc, "_review", lambda *a, **kw: ("A real weekly review.", [{"type": "tasks_fetched"}]))
+    monkeypatch.setattr(svc, "_review", lambda *a, **kw: (
+        "*1. Company summary*\n- A real week.\n*3. Risks*\n- None new.", [{"type": "okrs_fetched"}]))
     monkeypatch.setattr(svc, "_companies", type("C", (), {
         "find_one": staticmethod(lambda **kw: {"id": "co1", "owner_id": "o1"})})())
 

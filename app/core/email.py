@@ -385,8 +385,13 @@ async def send_report_email(to: str, subject: str, *,
             log.info(f"temporary report file not cleaned up: {e}")
 
 
-def _digest_parts(subject: str, body: str, eyebrow: str, chat_url: str | None) -> tuple[str, dict]:
-    """(the subject line the inbox shows, what the digest template is filled with)."""
+def _digest_parts(subject: str, body: str, eyebrow: str, chat_url: str | None,
+                  waiting: int = 0) -> tuple[str, dict]:
+    """(the subject line the inbox shows, what the digest template is filled with).
+
+    `waiting` is what waits on the founder outside this digest's own text (see
+    digest_delivery.waiting_count): "nothing needs you" is said only when the digest was
+    written in its parts, lists nothing, and nothing is waiting."""
     from app.services.social import digest_format
 
     clean = (body or "").replace(":sunrise:", "").replace(":calendar_spiral:", "").strip()
@@ -394,12 +399,14 @@ def _digest_parts(subject: str, body: str, eyebrow: str, chat_url: str | None) -
     # a button, so lift it out rather than leaving a bare URL mid-paragraph.
     clean, found_url = _split_chat_link(clean)
     sections = digest_format.parse(clean)
-    return digest_format.subject_for(subject, sections), {
+    return digest_format.subject_for(subject, sections, waiting=waiting), {
         "subject": subject,
         "eyebrow": eyebrow,
         "headline": subject,
         "sections": digest_format.to_blocks(sections),
         "action_count": digest_format.action_count(sections),
+        "looked": not digest_format.is_unstructured(sections),
+        "waiting": max(int(waiting or 0), 0),
         "chat_url": chat_url or found_url,
         **_alex_signature(),
     }
@@ -417,7 +424,7 @@ def _alex_signature() -> dict:
 
 
 def render_digest_html(subject: str, body: str, *, eyebrow: str = "From Alex",
-                       chat_url: str | None = None) -> tuple[str, str]:
+                       chat_url: str | None = None, waiting: int = 0) -> tuple[str, str]:
     """(subject line, finished HTML) for a digest, without the SMTP mailer.
 
     The same template and the same fields `send_digest_email` fills, for a delivery path that
@@ -425,7 +432,7 @@ def render_digest_html(subject: str, body: str, *, eyebrow: str = "From Alex",
     """
     from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-    subject_line, fields = _digest_parts(subject, body, eyebrow, chat_url)
+    subject_line, fields = _digest_parts(subject, body, eyebrow, chat_url, waiting)
     env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)),
                       autoescape=select_autoescape(["html"]))
     return subject_line, env.get_template("digest.html").render(**fields)
@@ -434,7 +441,7 @@ def render_digest_html(subject: str, body: str, *, eyebrow: str = "From Alex",
 async def send_digest_email(
     to: str, subject: str, body: str, *,
     eyebrow: str = "Proactive check-in", chat_url: str | None = None,
-    company_id: str | None = None,
+    company_id: str | None = None, waiting: int = 0,
 ) -> bool:
     """The digest Alex wrote unprompted, in the founder's inbox.
 
@@ -455,7 +462,7 @@ async def send_digest_email(
         return False
     from fastapi_mail import MessageSchema, MessageType
 
-    subject_line, template_body = _digest_parts(subject, body, eyebrow, chat_url)
+    subject_line, template_body = _digest_parts(subject, body, eyebrow, chat_url, waiting)
     message = MessageSchema(
         subject=subject_line,
         recipients=[to],

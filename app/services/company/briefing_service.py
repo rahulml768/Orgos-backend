@@ -6,6 +6,8 @@ approvals, stale work) into a short daily briefing written in Alex's voice.
 Used by the scheduler (auto, daily) and the manual /briefings/generate endpoint.
 """
 
+import re
+
 from app.repositories.briefing_repository import BriefingRepository
 from app.repositories.task_repository import TaskRepository
 from app.repositories.commitment_repository import CommitmentRepository
@@ -38,9 +40,11 @@ class BriefingService:
     def generate(self, company_id: str, user_id: str, force: bool = False) -> dict | None:
         """Build + persist a briefing. Returns the saved row (or None on failure)."""
         data = self._gather(company_id)
+        carried = self._carried_today(company_id, data.get("company"))
 
-        # Skip empty briefings on the auto path - nothing worth pinging about.
-        if not force and not data["has_content"]:
+        # Skip empty briefings on the auto path - nothing worth pinging about - unless it carries
+        # Alex's update or the weekly review: those go to the inbox only inside this email.
+        if not force and not data["has_content"] and not carried:
             # ...except once. A workspace signed up yesterday has no tasks, no approvals
             # and nothing overdue, so this returned None every morning and the founder's
             # first week was silence - from the product whose whole promise is that
@@ -87,9 +91,12 @@ class BriefingService:
                 took = deliver(
                     company_id, co, content,
                     header=f":sunrise: *{titled(co, 'morning briefing')}*\n\n",
-                    subject=titled(co, "morning briefing"),
+                    subject=titled(co, "morning briefing" + (" + weekly review" if "weekly" in carried else "")),
                     kind="daily", want_thread=True, save_in_app=False,
                     chat_title="Morning briefing",
+                    # One email a morning: this one, with what Alex did and the week's review
+                    # under it. Each still reaches the chat, the app and Slack on its own.
+                    email_body=("\n\n".join([content, *carried.values()]) if carried else None),
                 )
                 log.info(f"Briefing delivered: company={company_id} "
                          f"{ {k: v for k, v in took.items() if k != 'refs'} }")
@@ -383,9 +390,74 @@ class BriefingService:
         prior = self._prior_briefing_excerpt(company_id)
         llm_text = (self._llm_briefing(structured, prior=prior)
                     if data["has_content"] else None)
+        if llm_text:
+            llm_text = self._without_copied_times(llm_text, structured) or None
         body = llm_text or self._template_briefing(data)
         evidence = (data.get('team') or {}).get('marketing_evidence')
         return body + ('\n\n' + evidence if evidence else '')
+
+    #: What the other morning passes send to every channel but the inbox; this email carries them.
+    CARRIED_KINDS = ("proactive", "weekly")
+
+    def _carried_today(self, company_id: str, company: dict | None) -> dict[str, str]:
+        """Alex's update and the weekly review, as they went out today - {kind: text}.
+
+        Each used to be an email of its own: two every morning, three minutes apart, and on the
+        review's day three in seven minutes - one of them saying five things needed the founder
+        and the other two that nothing did. They now reach the inbox only inside this one."""
+        from datetime import datetime as _dt
+
+        from app.services.company.company_clock import local_now
+        try:
+            now = local_now(company_id, company=company)
+            rows = self._briefings.list_recent(company_id, limit=12)
+        except Exception as e:
+            log.debug(f"Briefing: today's other digests unreadable: {e}")
+            return {}
+        out: dict[str, str] = {}
+        for row in rows:
+            kind = row.get("kind")
+            if kind not in self.CARRIED_KINDS or kind in out:
+                continue
+            try:
+                sent = _dt.fromisoformat(str(row.get("sent_at") or "").replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if sent.tzinfo is None or sent.astimezone(now.tzinfo).date() != now.date():
+                continue
+            text = "\n".join(line for line in str(row.get("content") or "").splitlines()
+                             if not line.strip().startswith("Continue this:")).strip()
+            if text:
+                out[kind] = text
+        return {kind: out[kind] for kind in self.CARRIED_KINDS if kind in out}
+
+    #: A time as the team records say it: "yesterday 21:06", "today 09:12", "2 days ago 18:40".
+    _SPOKEN_TIME = re.compile(r"\b(?:today|yesterday|\d+\s+days\s+ago)\s+\d{1,2}:\d{2}\b", re.I)
+
+    @classmethod
+    def _without_copied_times(cls, text: str, structured: str) -> str:
+        """The briefing without the lines that carry a time today's records do not have.
+
+        Shown yesterday's briefing so as not to repeat it, the model repeated it: two mornings
+        running, "What the teams did" listed the same work "(yesterday 21:06)" - true the first
+        morning and copied the second, when that work was two days old. A spoken time that is not
+        in today's records can only have come from yesterday's text. A heading left with nothing
+        under it goes too."""
+        known = {m.group(0).lower() for m in cls._SPOKEN_TIME.finditer(structured or "")}
+        lines = []
+        for line in (text or "").splitlines():
+            said = [m.group(0).lower() for m in cls._SPOKEN_TIME.finditer(line)]
+            if said and not any(s in known for s in said):
+                continue
+            lines.append(line)
+        out: list[str] = []
+        for i, line in enumerate(lines):
+            heading = line.strip().startswith("*") and line.strip().endswith("*") and len(line.strip()) > 2
+            rest = next((l for l in lines[i + 1:] if l.strip()), "")
+            if heading and (not rest or (rest.strip().startswith("*") and rest.strip().endswith("*"))):
+                continue
+            out.append(line)
+        return "\n".join(out).strip()
 
     def _prior_briefing_excerpt(self, company_id: str) -> str:
         """Most recent morning briefing already sent - novelty ground truth."""

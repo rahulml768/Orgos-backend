@@ -167,7 +167,7 @@ def is_unstructured(sections: list[dict]) -> bool:
     return not any((s.get("title") or "").strip() for s in sections)
 
 
-def subject_for(base: str, sections: list[dict]) -> str:
+def subject_for(base: str, sections: list[dict], *, waiting: int = 0) -> str:
     """The subject, which exists to answer "do I have to open this?" before it is opened.
 
     THE UNSTRUCTURED CASE IS NOT ZERO. Measured on real deliveries: four of five daily
@@ -182,10 +182,16 @@ def subject_for(base: str, sections: list[dict]) -> str:
 
     When there ARE asks, name the first one rather than only the count. "2 things need you"
     is a badge; "Priya waiting 4d · +1 more" is a reason to open.
+
+    And a digest that lists none is not the whole of it: `waiting` is what waits on the founder
+    outside its text. An update listing only what Alex did went out as "nothing needs you" on a
+    morning two requests waited on the founder.
     """
     if is_unstructured(sections):
         return base
     n = action_count(sections)
+    if n <= 0 and waiting > 0:
+        return f"{base} - {waiting} waiting for you"
     if n <= 0:
         return f"{base} - nothing needs you"
     hook = _subject_hook(sections)

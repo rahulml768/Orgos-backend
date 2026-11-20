@@ -192,7 +192,10 @@ def proactive(monkeypatch):
     service._memory = Memory()
     service._companies = SimpleNamespace(find_one=lambda **_: {"id": "company", "name": "Acme"})
     service._sweep_comments = lambda *_: {}
-    service._review = Mock(return_value=("I prepared a brief.", [{"type": "deliverable_created", "title": "Brief"}]))
+    # Written in its parts, from a read of where things stand - what a weekly review has to be to go out.
+    service._review = Mock(return_value=(
+        "*1. Company summary*\n- I prepared a brief.\n*5. Next week's priorities*\n- Send it.",
+        [{"type": "deliverable_created", "title": "Brief"}, {"type": "task_overview_fetched"}]))
     service._ensure_shelf_follow_through = lambda c, d, a: (d, a)
     service._ensure_one_safe_execution = lambda c, d, a: (d, a)
     service._reconcile_did = lambda d, a: d
