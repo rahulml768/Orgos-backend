@@ -71,12 +71,15 @@ class EmailMarketingManager(ContentBaseAgent):
         if bp:
             parts.append(bp.strip())
         try:
+            from app.services.content.ended import is_refusal, passed_dates
             rows = self._memory.search(
                 self.company_id, "email sequence subject line nurture welcome", limit=2)
-            lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
-                     for r in (rows or []) if (r.get("content") or "").strip()]
+            lines = [c for c in ((r.get("content") or "").strip()[:MEM_SNIPPET_CHARS] for r in (rows or []))
+                     if c and not is_refusal(c) and not passed_dates(c)]
             if lines:
-                parts.append("EXISTING EMAIL COPY (reuse - do not rewrite):\n"
+                parts.append("EARLIER EMAIL COPY (reuse what still holds - do not rewrite; it is not a "
+                             "source of facts: an offer, price, date or delivery promise in it is used "
+                             "only when the company's facts state it today):\n"
                              + "\n".join(f"- {c}" for c in lines))
         except Exception:
             pass

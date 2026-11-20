@@ -438,7 +438,17 @@ def test_stopping_short_twice_is_stuck_and_says_what_was_not_done(monkeypatch):
         {"delivered": "stopped_short", "missing": ["research on three accounts"]}], second=CLAIM)
     out = runner._made_good({"id": "co"}, S, [S], CLAIM, NOW)
     assert out["status"] == "blocked" and len(calls["corrections"]) == 1
-    assert "research on three accounts" in out["summary"]
+    # Said as what happened: it stopped, and this is what it still needs - not "the work is not there".
+    assert out["summary"] == "Marketing stopped before finishing this, twice. Still needed: research on three accounts."
+
+
+def test_a_team_that_finds_on_the_second_try_it_cannot_is_said_to_have_not_finished(monkeypatch):
+    runner, calls = _runner(monkeypatch, [
+        {"delivered": "stopped_short", "missing": ["a logo file"]},
+        {"delivered": "could_not", "missing": ["the company's own logo file - none is on file"]}], second=CLAIM)
+    out = runner._made_good({"id": "co"}, S, [S], CLAIM, NOW)
+    assert out["summary"] == "Marketing could not finish this: the company's own logo file - none is on file."
+    assert out["needs_founder"] == "the company's own logo file - none is on file"
 
 
 def test_the_check_offers_stopped_short_beside_could_not(monkeypatch):

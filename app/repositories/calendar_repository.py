@@ -87,6 +87,13 @@ class CalendarRepository(BaseRepository):
             return None
 
     def create_item(self, record: dict) -> dict | None:
+        # A holding reply is not a post. One was stored as a draft, handed to the writers as copy
+        # already written, and opened a new post on the next run.
+        if str(record.get("content_type") or "post").lower() in ("post", "social_post"):
+            from app.services.content.ended import is_refusal
+            if is_refusal(str(record.get("body") or "")):
+                log.warning("calendar create refused: the body is a holding reply, not a post")
+                return None
         try:
             res = self._db.table(self._table).insert(record).execute()
             return res.data[0] if res.data else None

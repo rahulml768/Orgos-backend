@@ -635,11 +635,19 @@ class InitiativeRunner:
             if verdict["delivered"] == "the_work":
                 return {**again, "team": team}
             missing = "; ".join(verdict["missing"]) or missing
-        return {**result, "team": team, "status": "blocked",
-                "summary": (f"{step['team']} reported this finished, but the work is not "
-                            f"there to open: {missing}. It was sent back once and is still "
-                            "missing."),
-                "needs_founder": result.get("needs_founder") or ""}
+        # Said as what happened. One summary for every kind read "the work is not there to open:
+        # official logo file" for a mock-up whose designer had stopped for want of a logo - as if
+        # the logo were the work.
+        if verdict["delivered"] == "stopped_short":
+            summary = (f"{step['team']} stopped before finishing this, twice. Still needed: {missing}.")
+        elif verdict["delivered"] == "could_not":
+            summary = f"{step['team']} could not finish this: {missing}."
+        else:
+            summary = (f"{step['team']} reported this finished, but the work is not there to "
+                       f"open: {missing}. It was sent back once and is still missing.")
+        return {**result, "team": team, "status": "blocked", "summary": summary,
+                "needs_founder": result.get("needs_founder")
+                                 or (missing if verdict["delivered"] == "could_not" else "")}
 
     @staticmethod
     def _unverified(result: dict) -> dict:

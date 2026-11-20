@@ -265,8 +265,11 @@ class SocialCopyMixin:
                 parts.append("WHAT THE FOUNDER TOLD US:\n" + str(co["description"])[:1200])
             if co.get("knowledge"):
                 # Whole enough to hold the feature list: cut at 2000, a feature named further
-                # down the site read as one the copy made up.
-                parts.append("READ OFF OUR OWN SITE:\n" + str(co["knowledge"])[:6000])
+                # down the site read as one the copy made up. Without the lines whose date has
+                # passed: a promotion read off the site in September was still "on our site" -
+                # a source for a post - in November.
+                from app.services.content.ended import current_lines
+                parts.append("READ OFF OUR OWN SITE:\n" + current_lines(str(co["knowledge"]))[:6000])
         except Exception as e:
             log.debug(f"claim sources unavailable: {e}")
         block = self._brand_profile_block()

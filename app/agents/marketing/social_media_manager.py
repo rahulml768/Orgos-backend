@@ -134,12 +134,17 @@ class SocialMediaManager(ContentBaseAgent):
         if bp:
             parts.append(bp.strip())
         try:
+            from app.services.content.ended import is_refusal, passed_dates
             rows = self._memory.search(
                 self.company_id, "social posts LinkedIn Instagram copy hashtags", limit=2)
-            lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
-                     for r in (rows or []) if (r.get("content") or "").strip()]
+            lines = [c for c in ((r.get("content") or "").strip()[:MEM_SNIPPET_CHARS] for r in (rows or []))
+                     if c and not is_refusal(c) and not passed_dates(c)]
             if lines:
-                parts.append("EXISTING SOCIAL COPY (adapt - do not rewrite from scratch):\n"
+                # Earlier copy for its angles, not its claims: "adapt - do not rewrite" carried an
+                # ended offer and a delivery promise into new posts as if they were current.
+                parts.append("EARLIER SOCIAL COPY (adapt its angles - do not rewrite from scratch; "
+                             "it is not a source of facts: an offer, price, date or delivery promise in "
+                             "it is used only when the company's facts state it today):\n"
                              + "\n".join(f"- {c}" for c in lines))
         except Exception:
             pass
@@ -1515,11 +1520,13 @@ class SocialMediaManager(ContentBaseAgent):
         assets = self._handoff_assets()
         spare = list(assets.get("_spare") or [])
         self._draft_row_ids = {}
+        from app.services.content.ended import is_refusal
         for p in posts or []:
             if not isinstance(p, dict):
                 continue
             copy = str(p.get("copy") or "").strip()
-            if len(copy) < 8:
+            # Stored, a holding reply is handed to the next run as copy already written.
+            if len(copy) < 8 or is_refusal(copy):
                 continue
             tags = str(p.get("hashtags") or "").strip()
             body = copy if (not tags or tags.lower() in copy.lower()) else f"{copy}\n\n{tags}"
@@ -1774,6 +1781,19 @@ class SocialMediaManager(ContentBaseAgent):
             return self._err("adapt_posts_for_platforms",
                              "every draft came back as a refusal to guess rather than "
                              "copy - nothing was written")
+        # AN OFFER THAT HAS ENDED IS NOT A CALL TO ACTION. Written in November, a post closed on
+        # "extra 15% off if you order by Oct 5" - read off the site, or off an old draft. The
+        # sentence that names a date that has passed is taken out; the rest of the post stands.
+        from app.services.content.ended import passed_dates, without_ended
+        for p in posts:
+            if passed_dates(p["copy"]):
+                log.warning(f"post: took out a sentence naming a passed date {passed_dates(p['copy'])[:2]}")
+                p["copy"] = without_ended(p["copy"])
+        posts = [p for p in posts if len(p["copy"].strip()) >= 8]
+        if not posts:
+            return self._err("adapt_posts_for_platforms",
+                             "every draft was built on an offer or date that has passed - nothing "
+                             "current was left to post")
 
         asked = {self.canonical_social_platform(p) for p in platforms if str(p).strip()}
         if asked:

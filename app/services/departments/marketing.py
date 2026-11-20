@@ -305,8 +305,13 @@ def drafts_text(items: list[dict], budget: int = 5200, each: int = 420) -> str:
     reach, and the brand-voice specialist waited on both. So the drafts go with the work.
     The same post written three times is shown once; what does not fit is counted, not
     silently left out.
+
+    What has ended is left out, and counted: a holding reply stored as a post, and a draft that names
+    a date that has passed. Handed over as copy already written, an offer whose deadline had passed
+    and a reply that was not a post were both taken as current by the next run.
     """
-    seen, lines, used = set(), [], 0
+    from app.services.content.ended import is_refusal, passed_dates
+    seen, lines, used, ended = set(), [], 0, 0
     drafts = [i for i in items or [] if i.get("status") == "draft" and str(i.get("body") or "").strip()]
     for item in drafts:
         body = " ".join(str(item["body"]).split())
@@ -314,6 +319,9 @@ def drafts_text(items: list[dict], budget: int = 5200, each: int = 420) -> str:
         if key in seen:
             continue
         seen.add(key)
+        if is_refusal(body) or passed_dates(body):
+            ended += 1
+            continue
         line = f"[{len(lines) + 1}] ({item.get('platform') or 'no channel'}) {body[:each]}"
         if used + len(line) > budget:
             continue
@@ -321,10 +329,14 @@ def drafts_text(items: list[dict], budget: int = 5200, each: int = 420) -> str:
         used += len(line)
     if not lines:
         return ""
-    rest = len(seen) - len(lines)
+    rest = len(seen) - len(lines) - ended
     return ("WHAT IS ALREADY WRITTEN AND UNPUBLISHED - the department's own drafts, quoted "
             "here because the team has no other way to read them"
-            + (f" ({rest} more exist and did not fit)" if rest > 0 else "") + ":\n"
+            + (f" ({rest} more exist and did not fit)" if rest > 0 else "")
+            + (f" ({ended} left out: an offer or date that has passed, or a reply that was not a post)"
+               if ended else "")
+            + ". They are earlier copy, not facts: an offer, price, date or delivery promise in one is "
+              "repeated only when the company's facts state it today.\n"
             + "\n".join(lines))
 
 
