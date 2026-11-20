@@ -112,6 +112,8 @@ class DuePosts:
 
             ok = str(res.get("status") or "").lower() in ("published", "ok", "success")
             self._finish(company_id, item_id, ok, res)
+            if not ok:
+                self._tell_founder(company_id, row, res)
             (out["published"] if ok else out["failed"]).append(
                 {"id": item_id, "platform": row.get("platform"),
                  "result": str(res.get("message") or res.get("status"))[:160]})
@@ -167,6 +169,40 @@ class DuePosts:
             }).eq("id", item_id).eq("company_id", company_id).execute()
         except Exception as e:
             log.warning(f"could not close out {item_id}: {e}")
+
+    @staticmethod
+    def _tell_founder(company_id: str, row: dict, res: dict) -> None:
+        """A post they approved for a time did not go out at that time - they hear why.
+
+        The row turned `failed` and that was all: an expired X token or a duplicate the
+        platform refused reached nobody, and the founder found out from their own feed.
+        The reason goes on the row for the planner, and to them as an open ask from
+        Marketing - the list the morning email and the briefing already read.
+        """
+        why = str(res.get("error") or res.get("message") or res.get("status") or "it was refused")[:300]
+        plat = str(row.get("platform") or "social").replace("twitter", "X").title()
+        try:
+            from app.db.client import supabase
+            supabase.table("marketing_calendar_items").update({
+                "metadata": {**(row.get("metadata") or {}), "publish_error": why},
+            }).eq("id", row.get("id")).eq("company_id", company_id).execute()
+        except Exception as e:
+            log.debug(f"publish error not kept on {row.get('id')}: {e}")
+        try:
+            from app.repositories.department_signal_repository import DepartmentSignalRepository
+            reconnect = bool(res.get("needs_reconnect")) or res.get("status") == "not_connected"
+            DepartmentSignalRepository().record({
+                "company_id": company_id, "department": "Marketing", "kind": "POST_NOT_PUBLISHED",
+                "subject_ids": [str(row.get("id"))], "decision": "escalate",
+                "payload": {"platform": row.get("platform"), "scheduled_at": row.get("scheduled_at"),
+                            "copy": str(row.get("body") or "")[:280], "error": why},
+                "reason": (f"The {plat} post you approved for {str(row.get('scheduled_at') or '')[:16]} "
+                           f"did not go out: {why}."
+                           + (f" Reconnect {plat} in Integrations, then schedule it again."
+                              if reconnect else " It can be scheduled again from the planner.")),
+            })
+        except Exception as e:
+            log.warning(f"could not tell the founder post {row.get('id')} failed: {e}")
 
     def run_for_all_companies(self) -> dict:
         totals = {"published": 0, "failed": 0, "companies": 0}

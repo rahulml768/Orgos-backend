@@ -56,7 +56,8 @@ def test_raising_a_publish_approval_stamps_an_expiry(monkeypatch):
     svc = ApprovalService()
     monkeypatch.setattr(svc, "_approvals", type("R", (), {
         "create": staticmethod(lambda *a, **kw: seen.update(kw) or None)})())
-    svc.request_approval("co1", "Publish linkedin post: Launch", "social_post", {})
+    svc.request_approval("co1", "Publish linkedin post: Launch", "social_post",
+                         {"platform": "linkedin", "post_copy": "Launch day: the waitlist opens."})
     assert seen.get("expires_at"), "no shelf life recorded - it can never be retired"
 
 

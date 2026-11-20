@@ -45,6 +45,17 @@ _PLATFORM_MAP = {
 }
 
 
+def _as_utc(value) -> datetime | None:
+    """An ISO time as an aware UTC datetime, or None when there is none to read."""
+    if not value:
+        return None
+    try:
+        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
 class CalendarService:
 
     def __init__(self) -> None:
@@ -156,8 +167,20 @@ class CalendarService:
                 # block and nothing could ever be picked up for publishing. Approval is
                 # still what decides whether a scheduled row goes out - see `due_posts` -
                 # so this changes what the planner SAYS, not what it sends.
-                if record.get("scheduled_at") and record.get("status") == "draft":
+                #
+                # A date AND a post. A plan slot holds a theme and no copy, and as `scheduled`
+                # it was due the moment its date passed: the tick found five empty Nike slots
+                # and raised three approvals to publish "" ("copy is only 0 characters"). A
+                # slot with nothing written stays a dated draft until a post is written into it.
+                if (record.get("scheduled_at") and record.get("status") == "draft"
+                        and str(record.get("body") or "").strip()):
                     record["status"] = "scheduled"
+                # NOT INTO THE PAST. Week 1 is the week the plan is made in, so a plan made on a
+                # Friday dated its Monday-to-Thursday slots days ago - planned already late.
+                when = _as_utc(record.get("scheduled_at"))
+                if when and when < base:
+                    log.debug(f"calendar: slot dated {when.date()} is already past - skipped")
+                    continue
 
                 key = self._slot_key(record)
                 if key in existing:

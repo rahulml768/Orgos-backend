@@ -46,20 +46,20 @@ def test_the_card_is_sent_to_the_owners_phone(wired):
     assert wired["sent"][0]["to"] == "919876543210"
 
 
-def test_it_carries_exactly_two_decisions(wired):
-    """Meta allows three buttons and the temptation is to add "Open in app" - which is not
-    a decision, and would sit next to two that are. The escape hatch is the one that gets
-    tapped."""
+def test_it_carries_three_decisions_with_edit_last(wired):
+    """Meta allows three buttons. The third is Edit, not "Open in app": moving a date or cutting
+    a line used to have to be spelled Reject. It sits last so Approve and Reject keep the
+    positions a thumb already knows."""
     post()
     titles = [t for _, t in wired["sent"][0]["buttons"]]
-    assert titles == ["Approve", "Reject"]
+    assert titles == ["Approve", "Reject", "Edit"]
 
 
 def test_each_button_carries_the_approval_it_decides(wired):
     """There is no response_url here - the id is the entire context that survives a tap."""
     post()
     ids = [i for i, _ in wired["sent"][0]["buttons"]]
-    assert ids == ["approve::a1b2c3", "reject::a1b2c3"]
+    assert ids == ["approve::a1b2c3", "reject::a1b2c3", "edit::a1b2c3"]
 
 
 def test_the_title_leads_because_it_is_the_decision(wired):

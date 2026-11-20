@@ -10,6 +10,39 @@ from app.services.content.claim_checks import unsourced_claims
 
 log = get_logger(__name__)
 
+#: Where one sentence ends and the next starts: end punctuation, space, a capital or a quote.
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'“‘(])")
+
+
+def paragraphed(text: str) -> str:
+    """A LinkedIn post in short paragraphs when the writer handed back one block.
+
+    The brief asks for "three or four short paragraphs, a blank line between", and the draft
+    model returned every post as a single run of text; growing it to length then made a
+    1,356-character wall. Feeds show the first line or two before "see more", so the hook
+    stands alone, the body goes two sentences at a time, and a closing question stands alone.
+    Text that already has a line break, or is short, is the writer's layout and is left alone.
+    """
+    t = str(text or "").strip()
+    if "\n" in t or len(t) < 280:
+        return t
+    sents = [s.strip() for s in _SENTENCE_BREAK.split(t) if s.strip()]
+    if len(sents) < 3:
+        return t
+    paras, rest = [sents[0]], sents[1:]
+    closing = rest.pop() if rest[-1].endswith("?") else None
+    buf: list[str] = []
+    for s in rest:
+        buf.append(s)
+        if len(buf) == 2 or sum(len(x) for x in buf) > 220:
+            paras.append(" ".join(buf))
+            buf = []
+    if buf:
+        paras.append(" ".join(buf))
+    if closing:
+        paras.append(closing)
+    return "\n\n".join(paras)
+
 
 class SocialCopyMixin:
     """Part of ContentBaseAgent: everything that turns drafted posts into publishable ones."""
@@ -283,7 +316,11 @@ class SocialCopyMixin:
                 parts.append(told)
         except Exception as e:
             log.debug(f"founder answers unavailable: {e}")
-        return "\n\n".join(parts)
+        # One hyphen and one space, as the copy has after plain_social. The strategy said
+        # "GORE‑TEX" with a non-breaking hyphen, the post said "GORE-TEX", and the judge
+        # flagged a brand name the sources hold as one they do not.
+        return ("\n\n".join(parts).replace("‑", "-").replace("‐", "-")
+                .replace(" ", " ").replace(" ", " "))
 
     #: Playbook angles per company: (what the documents were when read, when, the angles).
     _ANGLE_CACHE: dict = {}
@@ -481,7 +518,9 @@ class SocialCopyMixin:
         for p in posts or []:
             if not isinstance(p, dict):
                 continue
-            claims = self.unsourced_claims(p.get("copy") or p.get("post_copy") or "")
+            # Read as it will be published: a non-breaking hyphen made "GORE‑TEX" a name the
+            # sources do not hold, though they say "GORE-TEX" in so many words.
+            claims = self.unsourced_claims(self.plain_social(p.get("copy") or p.get("post_copy") or ""))
             if claims:
                 p["unsourced"] = claims
                 flagged.append({"platform": p.get("platform"), "claims": claims})
@@ -842,10 +881,11 @@ class SocialCopyMixin:
             if not band:
                 continue
             if len(str(p.get("copy") or p.get("post_copy") or "")) < band[0]:
-                out[i] = self.grow_post(p, band[0], topic=topic)
+                out[i] = self.grow_post(p, band[0], topic=topic, most=band[1])
         return out
 
-    def grow_post(self, post: dict, minimum: int, topic: str = "") -> dict:
+    def grow_post(self, post: dict, minimum: int, topic: str = "",
+                  most: int | None = None) -> dict:
         """Rewrite ONE post at the length it should have had.
 
         Given the whole batch and told which member was short, the writer left the short
@@ -860,8 +900,8 @@ class SocialCopyMixin:
         try:
             out = self._llm_json_ctx(
                 f"This {plat} post is {len(copy)} characters long. It must be at least "
-                f"{minimum}, and as written it leaves most of the platform's room "
-                f"unused.\n"
+                f"{minimum}" + (f" and at most {most}" if most else "")
+                + ", and as written it leaves most of the platform's room unused.\n"
                 "Rewrite it in full at that length. Keep the point, the voice and the "
                 "opening sentence. What is missing is usually the mechanism - how the "
                 "thing actually works - the consequence for the reader, or the reason "
@@ -881,6 +921,13 @@ class SocialCopyMixin:
             log.warning(f"could not lengthen the {plat} post: {e}")
             return post
         grown = self.plain_social(out.get("copy"))
+        # PAST THE TOP OF THE BAND IS NOT GROWN, IT IS OVER. Told only "at least 200", a
+        # 152-character tweet came back at 592, and the limit rewrite and the trim that
+        # followed cut a sentence and added an invented feature on the way. A short post
+        # that is true beats a long one that has to be cut back to fit.
+        if most and len(grown) > most * 1.1:
+            log.info(f"{plat} post grew past its band ({len(grown)} > {most}) - keeping the original")
+            return post
         if len(grown) <= len(copy):
             log.info(f"{plat} post came back no longer ({len(grown)} vs {len(copy)}) - "
                      f"keeping the original")
@@ -941,6 +988,8 @@ class SocialCopyMixin:
             if not isinstance(p, dict):
                 continue
             plat = str(p.get("platform") or "").strip().lower()
+            if plat == "linkedin" and p.get("copy"):
+                p["copy"] = paragraphed(str(p["copy"]))
             seen[plat] = seen.get(plat, 0) + 1
             if not p.get("post_number"):
                 p["post_number"] = seen[plat]

@@ -25,6 +25,10 @@ _SOCIAL_PLATFORMS = ("linkedin", "instagram", "facebook", "twitter", "tiktok")
 ACTIVE_PLATFORMS = ("linkedin", "twitter")
 _NOT_RUN = ("Only LinkedIn and X are set up right now - Instagram, Facebook and TikTok are not. "
             "Say so plainly and offer the post for LinkedIn or X instead.")
+#: A holding reply ("I don't have a confirmed price - I'll check") reached a week's
+#: Approve-all card as a tweet. It is an answer to a person, never a caption.
+_NOT_A_POST = ("That copy is a holding reply, not a post - nothing was queued for it. Write "
+               "the post from what is on file, or tell the founder which fact is missing.")
 
 #: A string shaped like a file is a claim that the file exists.
 _FILENAME_RE = re.compile(
@@ -392,7 +396,9 @@ class SocialMediaManager(ContentBaseAgent):
                 {
                     "platform": {"type": "string", "description": "linkedin, instagram, facebook, twitter"},
                     "post_copy": {"type": "string"},
-                    "scheduled_at": {"type": "string", "description": "ISO datetime or human-readable"},
+                    "scheduled_at": {"type": "string",
+                                     "description": "YYYY-MM-DDTHH:MM on the company's own clock, "
+                                                    "or 'asap' for the next good slot"},
                     "asset_id": {"type": "string",
                                  "description": "Id of an image Jordan generated. The real "
                                                 "picture that gets posted - required for "
@@ -420,7 +426,8 @@ class SocialMediaManager(ContentBaseAgent):
                                 "platform": {"type": "string"},
                                 "post_copy": {"type": "string"},
                                 "scheduled_at": {"type": "string",
-                                                 "description": "ISO datetime for that slot"},
+                                                 "description": "YYYY-MM-DDTHH:MM on the company's "
+                                                                "own clock, or 'asap'"},
                                 "asset_id": {"type": "string"},
                                 "title": {"type": "string"},
                             },
@@ -1804,6 +1811,20 @@ class SocialMediaManager(ContentBaseAgent):
                          f"wanted {sorted(asked)}")
                 posts = kept
 
+        # AS MANY AS WERE ASKED FOR, NOT AS MANY AS CAME BACK. Asked for "one LinkedIn post
+        # and one X post", the draft returned two of each and the founder got two LinkedIn
+        # posts. The count was only ever raised to meet the ask, never held to it.
+        per_platform: dict = {}
+        capped = []
+        for p in posts:
+            k = self.canonical_social_platform(p.get("platform"))
+            per_platform[k] = per_platform.get(k, 0) + 1
+            if per_platform[k] <= per:
+                capped.append(p)
+        if len(capped) != len(posts):
+            log.info(f"kept {per} post(s) per platform of {len(posts)} drafted")
+            posts = capped
+
         posts = self.ensure_social_platforms(posts, platforms, topic=topic)
         posts = self.differentiate_social_posts(posts, topic=topic)
         posts = self.ground_social_urls(
@@ -1854,6 +1875,9 @@ class SocialMediaManager(ContentBaseAgent):
         # The same check Blake's path runs - see ContentBase.strip_unsourced - and what it flags is
         # rewritten out once before anyone sees it (ensure_sourced).
         unsourced = self.ensure_sourced(posts, topic)
+        # That rewrite is a writer too, and ran after the last clean-up: it put non-breaking
+        # hyphens back into a published brand name.
+        posts = self.strip_social_dashes(posts)
 
         # Later rewrites must not reintroduce the same caption under different labels.
         from app.services.content.social_channel_strategy import duplicate_channel_posts
@@ -2290,17 +2314,25 @@ class SocialMediaManager(ContentBaseAgent):
             return self._err("schedule_social_post", "platform and post_copy required")
         if platform not in ACTIVE_PLATFORMS:
             return self._err("schedule_social_post", _NOT_RUN)
+        from app.services.content.ended import is_refusal
+        if is_refusal(copy):
+            return self._err("schedule_social_post", _NOT_A_POST)
 
-        scheduled = args.get("scheduled_at") or "asap"
+        # One time, settled before anything is written: the calendar, the approval and the
+        # reply all carry this same moment - see _resolve_when.
+        sched_iso, when_note, when_err = self._resolve_when(platform, args.get("scheduled_at"))
+        if when_err:
+            return self._err("schedule_social_post", when_err)
         media = args.get("media_notes") or ""
         campaign = args.get("campaign") or ""
         title = campaign or f"{platform.title()} post"
 
-        # Posts a person approves should pass the critic first - same gate as adapt tools.
-        copy = self.improve_before_showing(copy, channel=platform, topic=campaign or title)
+        # Posts a person approves pass the same checks as adapted ones - see _finish_written.
         checked = [{"platform": platform, "copy": copy}]
-        over = self.enforce_post_limits(checked, self.account_post_limits())
+        notes = self._finish_written(checked, campaign or title)
+        over = notes["over"]
         copy = checked[0]["copy"]
+        changed = self._what_changed(notes)
         if not copy:
             return self._err("schedule_social_post", "Post copy is empty after review")
         if over:
@@ -2332,12 +2364,6 @@ class SocialMediaManager(ContentBaseAgent):
         calendar_row = None
         try:
             from app.services.scheduling.calendar_service import CalendarService
-            from datetime import datetime, timedelta, timezone
-            if scheduled == "asap":
-                from app.agents.marketing.best_times import asap_iso
-                sched_iso, _basis = asap_iso(self.company_id, platform)
-            else:
-                sched_iso = scheduled
             calendar_row = CalendarService().create_item(self.company_id, {
                 "department_id": self._dept_id,
                 "title": title[:500],
@@ -2362,7 +2388,9 @@ class SocialMediaManager(ContentBaseAgent):
             payload={
                 "platform": platform,
                 "post_copy": copy,
-                "scheduled_at": scheduled,
+                # The slot itself, never "asap": approving holds the post until this moment.
+                # As "asap" the planner showed tomorrow 09:00 and approving published at once.
+                "scheduled_at": sched_iso,
                 "media_notes": media,
                 "campaign": campaign,
                 # What the publisher actually posts. The link is signed and short-lived,
@@ -2411,13 +2439,122 @@ class SocialMediaManager(ContentBaseAgent):
         else:
             instruction = ("Tell the user the post is on the Marketing Calendar as scheduled "
                            "and pending human approval - do NOT say it is live.")
+        when = sched_iso
+        instruction += (" Show the post exactly as `copy`"
+                        + (f", going out {self._when_local(when)} - never another time" if when else "")
+                        + "." + (f" Also say: {when_note}" if when_note else ""))
+        if changed:
+            instruction = f"BEFORE the post, say what the checks changed: {changed[:900]} THEN: {instruction}"
         result = {"success": True, "status": "pending_approval", "approval_id": approval["id"],
-                  "platform": platform, "connected": connected,
+                  "platform": platform, "connected": connected, "copy": copy,
+                  "when_local": self._when_local(when) if when else "",
                   "calendar_item_id": (calendar_row or {}).get("id"),
                   "instruction": instruction}
         action = (extra_action or
                   {"type": "schedule_social_post", "platform": platform, "agent": self.ROLE})
         return result, action
+
+    def _finish_written(self, posts: list, topic: str) -> dict:
+        """THE SAME CHECKS, WHICHEVER WAY THE COPY ARRIVED.
+
+        adapt_posts_for_platforms runs a post through the critic, the URL and emoji pass,
+        the humaniser, the language check, the length rewrite and both claim checks. The
+        two tools that put a post in front of the founder took copy straight from the
+        agent's own arguments, and the agent learned to write it there: measured, asked for
+        a LinkedIn and an X post, it skipped adaptation ("the copy was already crafted"),
+        and the card carried two emoji bullets, an invented /demo link, features nobody
+        listed - and an X post 16 characters over, which was then dropped while the reply
+        said both were queued. Copy adapted this turn has had all of it and passes as is.
+
+        Edits `posts` in place; returns what changed, for the founder to be told.
+        """
+        finished = {str(p.get("copy") or "").strip()
+                    for p in (getattr(self, "_posts_this_turn", None) or []) if isinstance(p, dict)}
+        fresh = [p for p in posts if isinstance(p, dict)
+                 and str(p.get("copy") or "").strip() not in finished]
+        limits = self.account_post_limits()
+        notes = {"trimmed": [], "removed": [], "unsourced": []}
+        if fresh:
+            for p in fresh:
+                p["copy"] = self.improve_before_showing(
+                    str(p.get("copy") or ""), channel=str(p.get("platform") or ""), topic=topic)
+            fresh = self.ground_social_urls(fresh, f"{getattr(self, '_task', '') or ''}\n{topic}")
+            fresh = self.humanize_social(fresh)
+            fresh = self.ensure_publish_language(fresh, topic)
+            if self.enforce_post_limits(fresh, limits):
+                fresh = self.rewrite_over_limit(fresh, topic)
+                if self.enforce_post_limits(fresh, limits):
+                    notes["trimmed"] = self.fit_to_limit(fresh, limits)
+            notes["removed"] = self.drop_invented_specifics(fresh)
+            notes["unsourced"] = self.ensure_sourced(fresh, topic)
+            self.strip_social_dashes(fresh)
+            self.fill_post_fields(fresh)        # the layout pass: a LinkedIn block in paragraphs
+        notes["over"] = self.enforce_post_limits(posts, limits)
+        return notes
+
+    def _resolve_when(self, platform: str, raw) -> tuple[str, str, str]:
+        """The moment a post goes out, in UTC: (iso, what to tell the founder, error).
+
+        The tool took "ISO datetime or human-readable" and passed it on as it came.
+        "Monday 9am" was no time the calendar could store, so no row was written, the
+        approval could not read it either, and approving it published at once. A time
+        with no zone was read as UTC - 09:00 meant 14:30 in Asia/Kolkata. Now: "asap" is
+        the next good slot, a bare time is on the company's own clock, a passed time
+        moves to the next slot and says so, and anything else is sent back to be given
+        as a date and time.
+        """
+        from datetime import datetime, timezone
+        from app.agents.marketing.best_times import asap_iso
+        text = str(raw or "").strip()
+        if not text or text.lower() in ("asap", "now", "next", "soon", "next slot"):
+            return asap_iso(self.company_id, platform)[0], "", ""
+        try:
+            when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return "", "", (f"'{text}' is not a time that can be scheduled. Pass scheduled_at as "
+                            "YYYY-MM-DDTHH:MM on the company's own clock, or 'asap' for the next "
+                            "good slot. Nothing was queued.")
+        if when.tzinfo is None:
+            from zoneinfo import ZoneInfo
+            from app.services.company.company_clock import company_timezone
+            when = when.replace(tzinfo=ZoneInfo(company_timezone(self.company_id) or "UTC"))
+        when = when.astimezone(timezone.utc)
+        if when <= datetime.now(timezone.utc):
+            nxt = asap_iso(self.company_id, platform)[0]
+            return nxt, f"{text} had already passed, so it goes in the next slot instead.", ""
+        return when.isoformat(), "", ""
+
+    def _when_local(self, iso: str) -> str:
+        """A scheduled time the way the founder reads it: their own clock, weekday named.
+        Left to the agent, 10:00 UTC on a Monday reached them as "09:00 IST (Tue)"."""
+        from datetime import datetime, timezone
+        try:
+            when = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+            when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+            from zoneinfo import ZoneInfo
+            from app.services.company.company_clock import company_timezone
+            tz = company_timezone(self.company_id) or "UTC"
+            local = when.astimezone(ZoneInfo(tz))
+            return f"{local.strftime('%a %d %b, %H:%M')} {local.tzname() or tz}"
+        except Exception:
+            return str(iso or "")
+
+    @staticmethod
+    def _what_changed(notes: dict) -> str:
+        """The founder hears what the checks took out, before the post. Empty when nothing."""
+        parts = []
+        cut = [r for item in notes.get("removed") or [] for r in (item.get("removed") or [])]
+        if cut:
+            parts.append("Cut because nothing on file backs them (quote them): "
+                         + " | ".join(str(c) for c in cut[:4]))
+        flagged = [c for u in notes.get("unsourced") or [] for c in (u.get("claims") or [])]
+        if flagged:
+            parts.append("Still not supported by anything on file - say so and quote them: "
+                         + " | ".join(str(c) for c in flagged[:4]))
+        for t in notes.get("trimmed") or []:
+            parts.append(f"{t.get('platform')} would not fit and was trimmed "
+                         f"({t.get('was')} -> {t.get('now')} of {t.get('limit')}).")
+        return " ".join(parts)
 
     def _submit_campaign_for_approval(self, args: dict):
         """One week of posts = one Approve-all card.
@@ -2431,13 +2568,13 @@ class SocialMediaManager(ContentBaseAgent):
         if not isinstance(raw_posts, list) or not raw_posts:
             return self._err("submit_campaign_for_approval", "posts array required")
 
-        from datetime import datetime, timedelta, timezone
         from app.services.scheduling.calendar_service import CalendarService
         from app.services.content.social_media_upload import publishable_url
 
         cal = CalendarService()
         packed: list[dict] = []
         skipped: list[dict] = []
+        changed: list[str] = []
 
         for i, raw in enumerate(raw_posts):
             if not isinstance(raw, dict):
@@ -2451,6 +2588,10 @@ class SocialMediaManager(ContentBaseAgent):
             if platform not in ACTIVE_PLATFORMS:
                 skipped.append({"index": i, "platform": platform, "reason": _NOT_RUN})
                 continue
+            from app.services.content.ended import is_refusal
+            if is_refusal(copy):
+                skipped.append({"index": i, "platform": platform, "reason": _NOT_A_POST})
+                continue
 
             # THE THIRD WAY SOCIAL COPY REACHES A PLATFORM, and the one that was still
             # unguarded. A 354-character tweet was packed into a batch, approved, and only
@@ -2458,11 +2599,14 @@ class SocialMediaManager(ContentBaseAgent):
             # something that cannot be sent. Cleaned and measured here like everywhere
             # else; still too long is a skip with the number in it, not a silent truncation
             # that posts half a sentence.
-            copy = self.improve_before_showing(copy, channel=platform, topic=campaign)
             checked = [{"platform": platform, "copy": copy,
                         "hashtags": raw.get("hashtags") or ""}]
-            over = self.enforce_post_limits(checked, self.account_post_limits())
+            notes = self._finish_written(checked, campaign)
             copy = checked[0]["copy"]
+            over = notes["over"]
+            said = self._what_changed(notes)
+            if said:
+                changed.append(f"{platform}: {said}")
             if over:
                 o = over[0]
                 skipped.append({
@@ -2494,25 +2638,18 @@ class SocialMediaManager(ContentBaseAgent):
                 continue
 
             title = (raw.get("title") or f"{campaign} · {platform}")[:500]
-            sched_iso = scheduled
-            if scheduled.lower() != "asap":
-                # A TIME THAT HAS PASSED CANNOT BE SCHEDULED. A batch came back for
-                # 2024-10-01 - a year the model remembered - and was filed as-is, so the
-                # founder approved posts dated two years ago. Unreadable counts the same:
-                # both go to the next good slot, which is what "schedule it" meant.
-                try:
-                    when = datetime.fromisoformat(scheduled.replace("Z", "+00:00"))
-                    if when.tzinfo is None:
-                        when = when.replace(tzinfo=timezone.utc)
-                    if when <= datetime.now(timezone.utc):
-                        log.info(f"scheduled_at {scheduled} is in the past - next slot")
-                        scheduled = "asap"
-                except ValueError:
-                    log.info(f"scheduled_at {scheduled!r} is not a time - next slot")
-                    scheduled = "asap"
-            if scheduled.lower() == "asap":
+            # A TIME THAT HAS PASSED CANNOT BE SCHEDULED. A batch came back for 2024-10-01 - a
+            # year the model remembered - and was filed as-is, so the founder approved posts
+            # dated two years ago. Unreadable counts the same here: in a batch, one bad time
+            # moves that post to the next good slot rather than costing the rest of the week.
+            # A bare time is on the company's clock - see _resolve_when.
+            sched_iso, when_note, when_err = self._resolve_when(platform, scheduled)
+            if when_err:
                 from app.agents.marketing.best_times import asap_iso
-                sched_iso, _basis = asap_iso(self.company_id, platform)
+                sched_iso = asap_iso(self.company_id, platform)[0]
+                when_note = f"'{scheduled}' was not a time, so it goes in the next slot."
+            if when_note:
+                changed.append(f"{platform}: {when_note}")
 
             calendar_row = None
             try:
@@ -2542,6 +2679,7 @@ class SocialMediaManager(ContentBaseAgent):
                 "platform": platform,
                 "post_copy": copy[:2000],
                 "scheduled_at": sched_iso,
+                "when_local": self._when_local(sched_iso),
                 "calendar_item_id": (calendar_row or {}).get("id"),
                 "asset_id": asset_id or None,
                 "image_url": image_url or None,
@@ -2630,12 +2768,27 @@ class SocialMediaManager(ContentBaseAgent):
             )
             extra_action = None
 
+        # WHAT IS IN THE CARD, POST BY POST, AND WHAT IS NOT. Told only "one approval covers
+        # all N posts", the reply listed a post the tool had left out as "ready for approval",
+        # and gave times from the best-times card instead of the ones scheduled.
+        instruction += (" Show each post's copy exactly as in `posts` and its time exactly as "
+                        "`when_local` - never another time.")
+        if skipped:
+            instruction += (" These were NOT put in the approval and will not go out - say so "
+                            "plainly, with the reason, and never call them queued: "
+                            + "; ".join(f"{s.get('platform') or s.get('index')}: {s.get('reason')}"
+                                        for s in skipped[:6]) + ".")
+        if changed:
+            instruction = ("BEFORE the posts, say what the checks changed: " + " ".join(changed)[:900]
+                           + " THEN: " + instruction)
         result = {
             "success": True,
             "status": "pending_approval",
             "approval_id": approval["id"],
             "campaign": campaign,
             "posts_count": len(packed),
+            "posts": [{"platform": p["platform"], "copy": p["post_copy"],
+                       "when_local": p.get("when_local")} for p in packed],
             "skipped": skipped,
             "platforms": platforms,
             "instruction": instruction,

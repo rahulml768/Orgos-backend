@@ -318,6 +318,10 @@ class MarketingTick:
                 continue
             if (r.get("content_type") or "post").lower() != "post":
                 continue
+            # NOTHING WRITTEN, NOTHING TO PUBLISH OR APPROVE. An empty plan slot marked
+            # scheduled became three approvals asking the founder to publish "".
+            if not str(r.get("body") or "").strip():
+                continue
             meta = r.get("metadata") or {}
             aid = meta.get("approval_id") or r.get("approval_id")
             # Pending multi_channel / social_post approvals stamp approval_id and must wait.

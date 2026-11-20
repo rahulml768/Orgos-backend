@@ -71,12 +71,20 @@ _HOLD_PRICE_HI = (
 HOLDING_LINES = (_HOLD_FEATURE_EN, _HOLD_FEATURE_HI, _HOLD_PRICE_EN, _HOLD_PRICE_HI)
 
 
+def _plain_line(text: str) -> str:
+    """Dashes and apostrophes as one form, spaces collapsed: the same sentence came back with
+    " - " instead of " — " (and a curly ’), and an exact match let it through as a tweet."""
+    out = (text or "").lower().replace("’", "'").replace("‘", "'")
+    out = re.sub(r"\s*[—–-]\s*", " - ", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
 def is_holding_line(text: str) -> bool:
     """Whether this text is one of our own refusals rather than copy."""
-    head = (text or "").strip().lower()[:160]
+    head = _plain_line(text)[:160]
     if not head:
         return False
-    return any(h.strip().lower()[:60] in head for h in HOLDING_LINES)
+    return any(_plain_line(h)[:60] in head for h in HOLDING_LINES)
 
 
 def _hi(text: str) -> bool:

@@ -6,6 +6,7 @@ There is no timeout - a user can return hours later and the run resumes from
 the same gate. On rejection the workflow service builds a revised plan.
 """
 
+import re
 from datetime import datetime, timezone
 
 from app.repositories.approval_repository import ApprovalRepository
@@ -103,6 +104,13 @@ class ApprovalService:
         override; the types with no natural shelf life (an agent review, a hiring step) get
         none. ApprovalSLA is what acts on it.
         """
+        payload, unpostable = self._only_postable(type, payload)
+        if payload is None:
+            log.warning(f"approval not raised: {type} '{title}' - {unpostable}")
+            return None
+        if type == "social_campaign":
+            # The count in the title follows what is actually in the card.
+            title = re.sub(r"\(\d+ posts\)", f"({len(payload.get('posts') or [])} posts)", title)
         if expires_at is None:
             from app.services.workflow.approval_sla_service import expiry_for
             expires_at = expiry_for(type)
@@ -172,6 +180,51 @@ class ApprovalService:
             except Exception as e:
                 log.warning(f"approval audit failed: {e}")
         return row
+
+    @staticmethod
+    def _only_postable(type_: str, payload: dict) -> tuple[dict | None, str]:
+        """A post the founder is asked to publish has to be a post.
+
+        Every social approval passes through here, whoever raised it. Measured on a real
+        workspace: a week's Approve-all card carried "I don't have a confirmed price I can
+        quote here - I'll check and come back" as a tweet, and the publish tick raised three
+        approvals to post "" from empty plan slots. A holding reply or an empty caption is
+        dropped from the card; with nothing left, no card is raised. (None, why) then."""
+        if type_ not in ("social_post", "social_campaign", "multi_channel_post"):
+            return payload, ""
+        from app.services.content.ended import is_refusal
+
+        def unpostable(copy) -> str:
+            text = str(copy or "").strip()
+            if not text:
+                return "no copy"
+            return "a holding reply, not a post" if is_refusal(text) else ""
+
+        p = dict(payload or {})
+        key = {"social_campaign": "posts", "multi_channel_post": "variants"}.get(type_)
+        items = p.get(key) if key else None
+        if not isinstance(items, list):
+            why = unpostable(p.get("post_copy"))
+            return (None, why) if why else (p, "")
+        kept, dropped = [], []
+        for i, item in enumerate(items):
+            why = unpostable(item.get("post_copy")) if isinstance(item, dict) else "not a post"
+            if why:
+                dropped.append({"index": i, "reason": why,
+                                "platform": item.get("platform") if isinstance(item, dict) else None})
+            else:
+                kept.append(item)
+        if not kept:
+            return None, "; ".join(f"{d.get('platform') or d['index']}: {d['reason']}" for d in dropped)
+        if dropped:
+            log.warning(f"{type_}: {len(dropped)} item(s) left out - "
+                        + "; ".join(d["reason"] for d in dropped))
+            p[key] = kept
+            if type_ == "social_campaign":
+                p["skipped"] = list(p.get("skipped") or []) + dropped
+            if type_ == "multi_channel_post":
+                p["post_copy"] = kept[0].get("post_copy")
+        return p, ""
 
     @staticmethod
     def _approval_detail(type_: str, payload: dict) -> str:
@@ -841,6 +894,10 @@ class ApprovalService:
         payload = dict(approval.get("payload") or {})
         if approval.get("company_id"):
             payload["company_id"] = approval.get("company_id")
+        # Which approval this is, so a post held for its slot can be found by the one
+        # publisher that checks a person actually approved it - see _hold_until.
+        if approval.get("id"):
+            payload.setdefault("approval_id", approval.get("id"))
         try:
             if type_ == "workflow_gate":
                 return {
@@ -1522,6 +1579,13 @@ class ApprovalService:
             if sched_raw and sched_raw.lower() != "asap":
                 try:
                     when = datetime.fromisoformat(sched_raw.replace("Z", "+00:00"))
+                    if when.tzinfo is None:
+                        # A bare time is on the company's clock, and compared bare against
+                        # an aware "now" it raised outside any guard - one edited slot
+                        # failed the whole Approve-all.
+                        from zoneinfo import ZoneInfo
+                        from app.services.company.company_clock import company_timezone
+                        when = when.replace(tzinfo=ZoneInfo(company_timezone(company_id) or "UTC"))
                 except Exception:
                     when = None
             publish_now = when is None or when <= now
@@ -1649,17 +1713,53 @@ class ApprovalService:
         return when if when > datetime.now(timezone.utc) else None
 
     def _hold_until(self, company_id: str, payload: dict, when) -> dict:
-        """Mark the post approved and waiting for its slot, without publishing."""
+        """Mark the post approved and waiting for its slot, without publishing.
+
+        DuePosts sends it, and DuePosts reads the calendar - so a held post has to HAVE a
+        row there carrying this approval. When the row was never written (a calendar
+        hiccup at scheduling time) the founder was told "it publishes at 09:00" about a
+        post nothing would ever pick up; the row is written here instead. The row's own
+        metadata is merged, not replaced: replacing it dropped the picture and the
+        campaign the planner shows.
+        """
+        from app.services.scheduling.calendar_service import CalendarService
+        cal = CalendarService()
         item_id = payload.get("calendar_item_id")
         if item_id:
             try:
-                from app.services.scheduling.calendar_service import CalendarService
-                CalendarService().update_item(company_id, item_id, {
+                row = cal.get_item(company_id, item_id) or {}
+                cal.update_item(company_id, item_id, {
                     "status": "scheduled",
-                    "metadata": {**(payload.get("metadata") or {}), "approved": True},
+                    "approval_id": payload.get("approval_id") or row.get("approval_id"),
+                    "metadata": {**(row.get("metadata") or {}), "approved": True},
                 })
             except Exception as e:
                 log.warning(f"could not mark {item_id} approved-and-waiting: {e}")
+        else:
+            try:
+                row = cal.create_item(company_id, {
+                    "title": (payload.get("campaign") or f"{payload.get('platform') or 'Social'} post")[:500],
+                    "content_type": "post",
+                    "platform": payload.get("platform"),
+                    "status": "scheduled",
+                    "scheduled_at": when.isoformat(),
+                    "body": payload.get("post_copy"),
+                    "author_name": payload.get("requested_by"),
+                    "metadata": {"asset_id": payload.get("asset_id"),
+                                 "image_url": payload.get("image_url"), "approved": True},
+                })
+                item_id = (row or {}).get("id")
+                if item_id and payload.get("approval_id"):
+                    cal.update_item(company_id, item_id, {"approval_id": payload["approval_id"]})
+            except Exception as e:
+                log.warning(f"could not put the approved post on the calendar: {e}")
+            if not item_id:
+                # Nothing will pick it up later, so holding it would be a promise with
+                # nothing behind it. Say so rather than claim a time.
+                return {"status": "not_scheduled", "platform": payload.get("platform"),
+                        "message": ("Approved, but it could not be put on the calendar for "
+                                    f"{when.isoformat()}, so nothing would send it then. "
+                                    "Schedule it again.")}
         return {
             "status": "scheduled",
             "publish_at": when.isoformat(),
