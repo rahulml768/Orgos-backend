@@ -58,7 +58,12 @@ real and showable. Think like a designer, not a template:
    large enough to read on a phone - three or four short ones, not a screen full of
    interface: small dense text is what comes out garbled, and it was never what made a
    post stop anyone. Every word that will appear goes in `texts`, exactly as it reads.
-4. Pick the site section whose look and content this frame should borrow from.
+   The layout adds no words of its own: a badge, button or label it describes carries
+   only words that are in `texts`. No offer, duration, price or booking line unless the
+   evidence above states it.
+5. Any page, browser or screen in the frame is this company's own product. Never another
+   company's name, logo or web address, and never a placeholder like "yourcompany.com".
+6. Pick the site section whose look and content this frame should borrow from.
 
 Never show a customer name, a result, a metric or a claim the evidence does not hold.
 
@@ -91,7 +96,9 @@ LAYOUT: {layout}
 WORDS - render these exactly, spelled exactly, crisp and legible:
 {texts}
 Any other word in the frame - a label inside the product interface - must be short, real
-English, spelled correctly and say nothing factual (no numbers, names or results).
+English, spelled correctly and say nothing factual (no numbers, names or results). No badge,
+button or tag with words beyond these. Any page or browser shown is {company}'s own: no other
+company's name, logo or web address, and no placeholder brand or domain.
 
 Composition: generous whitespace, a clear hierarchy, the headline largest. Keep every word
 and the logo well inside the frame, clear of the top and bottom edges. Premium and calm,
@@ -107,8 +114,9 @@ The graphic was meant to contain exactly these strings:
 Return JSON only: {{"texts_seen": ["each text exactly as rendered"],
  "misspelled_or_garbled": ["any intended string that is wrong, cut off or garbled"],
  "bad_extra_text": ["any OTHER text that is garbled, nonsense, misspelled, cut off, or
-   states a number, a name or a result. Short correct interface labels are fine - do not
-   list those. Ignore the brand name beside the logo."],
+   states a number, a name or a result - and any company name, logo or web address that is
+   not {company}'s own, placeholders like yourcompany.com included. Short correct interface
+   labels are fine - do not list those. Ignore {company}'s name beside its logo."],
  "logo_ok": true|false, "polished": true|false,
  "issues": ["short, concrete"]}}"""
 
@@ -239,7 +247,13 @@ def _check(agent, path: str, texts: list[str], headline: str = "") -> dict:
     retried into one with a garbled label, a worse picture chosen by a stricter rule."""
     from app.core.vision import describe_image
     b64 = base64.b64encode(Path(path).read_bytes()).decode()
-    question = _CHECK.format(texts="\n".join(f"- {t}" for t in texts))
+    company = ""
+    try:
+        company = (agent._company_name() if hasattr(agent, "_company_name") else "") or ""
+    except Exception:
+        pass
+    question = _CHECK.format(texts="\n".join(f"- {t}" for t in texts),
+                             company=company or "the company")
     blob = None
     # Read twice before giving up: an unread image is unverified, and unverified words do
     # not ship - but one failed vision call is not evidence the words are wrong.

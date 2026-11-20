@@ -28,6 +28,12 @@ _IMAGE_STYLES = (
     "photo-realistic", "illustrated", "flat-vector", "3d-render",
 )
 
+#: What a reply says about a picture no vision model looked at: the measurements passed, the
+#: eyes never ran. Shown, never called ready.
+_NOT_LOOKED_AT = ("Nobody has looked at this one: the visual check was unavailable, so only its "
+                  "size and file were measured. Show it, say plainly that it has not been "
+                  "reviewed by eye, and do not call it ready to publish.")
+
 _PLATFORM_DIMS = {
     "linkedin": ("1200x628", "1.91:1"),
     "instagram": ("1080x1080", "1:1"),
@@ -86,7 +92,25 @@ class CreativeDesigner(ContentBaseAgent):
             "platform": platform,
             "prompt": prompt[:120],
             "url": f"/api/v1/assets/{asset_id}/file",
+            "tool": getattr(self, "_dispatching", ""),
         })
+
+    def _plan_shortfall(self) -> list[str]:
+        """ONE ASK, ONE PICTURE. The planner lists alternatives side by side - design_creative
+        AND generate_scene_image for one LinkedIn graphic - and the shortfall nudge then forced
+        the second after the first had already passed review. The founder got two images, the
+        extra one a failed render, and a reply about that one. A planned tool from a family
+        that has already delivered is not missing; one from another family (a clip after a
+        still) still is."""
+        missing = super()._plan_shortfall()
+        made_by = {a.get("tool") for a in self._generated_assets if a.get("tool")}
+        if not missing or not made_by:
+            return missing
+        answered: set = set()
+        for _why, tools in self._capability_families().values():
+            if made_by & set(tools):
+                answered |= set(tools)
+        return [m for m in missing if m not in answered]
 
     def _source_asset(self, asset_id: str) -> tuple[dict | None, Path | None, str | None]:
         """Load a company-owned asset and its real file. Error string if missing."""
@@ -687,6 +711,7 @@ class CreativeDesigner(ContentBaseAgent):
         return bool(self._NO_TEXT_RE.search(blob))
 
     def _before_dispatch(self, name: str, args: dict):
+        self._dispatching = name            # so a recorded asset knows which tool made it
         # NO TEXT MEANS NO HEADLINE AND NO LOGO. With generate_scene_image in the list,
         # asked for "one LinkedIn image, no text", Jordan still reached for the branded
         # path, found no logo on file and asked the founder to send one - for a picture
@@ -1105,7 +1130,8 @@ class CreativeDesigner(ContentBaseAgent):
                  "the picture; the brief and concept are only what was asked for, so name "
                  "nothing from them that what_it_shows does not mention - and, if a concept "
                  "is given, the idea behind it. "
-                 + ("QA passed; it can go with the post. " if qa.get("pass") else
+                 + (_NOT_LOOKED_AT + " " if qa.get("pass") and qa.get("unreviewed") else
+                    "QA passed; it can go with the post. " if qa.get("pass") else
                     "QA flagged it; show it, name the issue in one line, and offer to "
                     "redo it. Do NOT generate another one unless the founder asks. ")
                  + "Do not claim it was posted, and do not paste its URL or asset id - "
@@ -1182,6 +1208,10 @@ class CreativeDesigner(ContentBaseAgent):
                 "- Show the work through physical, believable things. Beams, pulses, glows "
                 "and floating diagrams standing in for software are the look that review "
                 "rejects as generic.\n"
+                "- AI is never a robot, android, humanoid, hologram, glowing brain or "
+                "circuitry - not a head on a rack, not a translucent figure in a chair. The "
+                "image model is told the same afterwards, so a prompt that asks for one "
+                "argues with itself and the render comes back as neither.\n"
                 "- The imagery direction describes a look to carry into a full-frame picture. "
                 "Interface details it mentions (how a site crops a headshot, its cards) are "
                 "not a frame for the image.\n"
@@ -2112,12 +2142,14 @@ class CreativeDesigner(ContentBaseAgent):
              "asset_source": resolved_source,
              "what_it_shows": qa.get("shows") or "",
              "qa_pass": qa.get("pass"),
+             "qa_unreviewed": bool(qa.get("unreviewed")),
              "qa_rerendered": loop.get("rerendered"),
              "qa_issues": qa.get("vision_review") if not qa.get("pass") else "",
              "instruction": ("Rendered and stored, with the real logo and the exact "
                              "headline. Say which direction it uses and what it reads; "
                              "describe the picture only from what_it_shows when given. "
-                             + ("QA passed; it can ship." if qa.get("pass") else
+                             + (_NOT_LOOKED_AT if qa.get("pass") and qa.get("unreviewed") else
+                                "QA passed; it can ship." if qa.get("pass") else
                                 "QA failed. This is a preview needing revision; do not "
                                 "offer it as a publish-ready social asset. Say what failed, "
                                 "and offer a redo as the founder's choice - nothing is "
@@ -2965,6 +2997,12 @@ class CreativeDesigner(ContentBaseAgent):
         vision_fail = False
         vision_flags: dict = {}
         shows = ""
+        # SEEN OR NOT SEEN. With every vision model unavailable the check fell through to the
+        # pixel measurements alone and still said pass - a near-black frame with half of it
+        # empty went out as "ready for upload". Pixels say the file is the right size, not
+        # that anyone looked at it.
+        looked = False
+        wanted_eyes = bool(vision)
         if vision:
             try:
                 from app.core.gemini_client import gemini_is_resting
@@ -3039,6 +3077,7 @@ class CreativeDesigner(ContentBaseAgent):
                     # What the picture holds, seen. The reply described the brief instead -
                     # "a holographic overlay" over a picture with none in it.
                     shows = str(blob.get("shows") or "").strip()[:240]
+                    looked = True
                 if isinstance(blob, dict) and (blob.get("pass") is False
                                                or blob.get("social_ready") is False):
                     vision_fail = True
@@ -3071,6 +3110,7 @@ class CreativeDesigner(ContentBaseAgent):
             "findings": findings,
             "vision_review": vision_txt,
             "shows": shows,
+            "unreviewed": wanted_eyes and not looked,
             "fix_hint": fix,
             "fix": vision_flags,
             "retryable": retryable,
