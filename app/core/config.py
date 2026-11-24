@@ -380,6 +380,16 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 #: this backend lives.
 BACKEND_PUBLIC_URL = PUBLIC_BACKEND_URL
 
+#: Agentra as an MCP server - the link a founder pastes into Claude or ChatGPT as a
+#: custom connector (see app/mcp). Off until migration 149 has been run: with the switch
+#: on and the tables missing, every connect attempt would fail at the database instead of
+#: never being offered.
+MCP_SERVER_ENABLED = os.getenv("MCP_SERVER_ENABLED", "").strip().lower() in ("1", "true", "yes")
+#: The OAuth issuer is this API's root and the MCP endpoint lives under it. Both are
+#: public addresses a client fetches, so they come from the one public-URL setting.
+MCP_ISSUER_URL = PUBLIC_BACKEND_URL
+MCP_RESOURCE_URL = f"{PUBLIC_BACKEND_URL}/mcp"
+
 CLERK_JWKS_URL = os.getenv(
     "CLERK_JWKS_URL",
     "https://healthy-hedgehog-91.clerk.accounts.dev/.well-known/jwks.json",

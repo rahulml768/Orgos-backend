@@ -36,6 +36,9 @@ langgraph-prebuilt==1.1.0
 langgraph-sdk==0.4.2
 langsmith==0.8.16
 MarkupSafe==3.0.3
+# Agentra's MCP connector (app/mcp). Pinned: the 2.x server API (MCPServer, the OAuth
+# provider protocol) is what app/mcp/server.py and oauth_provider.py are written against.
+mcp==2.1.1
 multidict==6.7.1
 orjson==3.11.9
 ormsgpack==1.12.2

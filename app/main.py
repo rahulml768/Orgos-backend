@@ -629,9 +629,17 @@ async def lifespan(_app: FastAPI):
     except Exception as exc:
         log.warning(f"Interrupted marketing setups not resumed: {type(exc).__name__}")
     log.info("Proactive heartbeat started")
+    # The MCP connector's session manager. A mounted app's own lifespan never runs, so
+    # without this every /mcp request fails with "task group is not initialized".
+    from contextlib import AsyncExitStack
+    mcp_stack = AsyncExitStack()
+    if _mcp_server is not None:
+        await mcp_stack.enter_async_context(_mcp_server.session_manager.run())
+        log.info("MCP connector live at /mcp")
     try:
         yield
     finally:
+        await mcp_stack.aclose()
         task.cancel()
         reminder_task.cancel()
         watch_task.cancel()
@@ -811,3 +819,22 @@ def health_mail():
     """
     from app.core.email import mail_route, mail_sends
     return {"success": True, **mail_route(), "since_start": mail_sends()}
+
+
+# ── Agentra as an MCP server (the Claude / ChatGPT connector) ──────────────────
+# Mounted at the root because OAuth discovery lives there: clients read
+# /.well-known/oauth-authorization-server and /.well-known/oauth-protected-resource/mcp
+# from the API host. It MUST stay the last thing in this file - a mount at "/" matches
+# every path, so any route declared after it would never be reached.
+from app.core.config import MCP_SERVER_ENABLED  # noqa: E402
+
+_mcp_server = None   # read by lifespan(); stays None while the connector is off
+if MCP_SERVER_ENABLED:
+    try:
+        from app.mcp.server import asgi_app as _mcp_asgi_app, build as _build_mcp  # noqa: E402
+
+        _mcp_server = _build_mcp()
+        app.mount("/", _mcp_asgi_app(_mcp_server))
+    except Exception as _mcp_error:  # noqa: BLE001 - a broken connector must not take the API down
+        _mcp_server = None
+        log.error(f"MCP connector is DISABLED - failed to start: {_mcp_error}")
