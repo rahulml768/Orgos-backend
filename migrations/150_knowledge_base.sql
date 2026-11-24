@@ -147,9 +147,19 @@ begin
      order by c.embedding <=> p_query_embedding
      limit p_dense_k
   ),
+  -- Any of the question's words, not all of them: a question asked in a sentence ("how
+  -- many seats does the plan include") never has every word in one piece, so an AND query
+  -- matched nothing. ts_rank_cd still puts the piece with the most of them first. Words of
+  -- one or two letters (the, ka, se) would match everything and are left out.
+  terms as (
+    select string_agg(quote_literal(l), ' | ') as expr
+      from unnest(tsvector_to_array(to_tsvector('simple', coalesce(p_query, '')))) as l
+     where length(l) > 2
+  ),
   q as (
-    select case when coalesce(trim(p_query), '') = '' then null
-                else websearch_to_tsquery('simple', p_query) end as tsq
+    select case when t.expr is null then null
+                else to_tsquery('simple', t.expr) end as tsq
+      from terms t
   ),
   sparse as (
     select c.id, row_number() over (order by ts_rank_cd(c.fts, q.tsq) desc)::int as r
@@ -162,7 +172,7 @@ begin
   ),
   fused as (
     select coalesce(d.id, s.id) as id, d.r as dr, s.r as sr,
-           coalesce(1.0 / (p_rrf_k + d.r), 0) + coalesce(1.0 / (p_rrf_k + s.r), 0) as score
+           (coalesce(1.0 / (p_rrf_k + d.r), 0) + coalesce(1.0 / (p_rrf_k + s.r), 0))::double precision as score
       from dense d full outer join sparse s on d.id = s.id
   )
   select c.id, c.document_id, c.version, c.ordinal, c.section, c.content, f.dr, f.sr, f.score

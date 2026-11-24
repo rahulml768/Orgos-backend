@@ -1679,7 +1679,9 @@ class EmployeeAgent:
             tool("web_search", "Search the live web for facts, data, market/competitor info, trends.",
                  {"query": {"type": "string"}}, ["query"]),
             tool("recall", "Search your memory (company knowledge + team history + your own past work) "
-                 "for anything decided or learned before. Use before redoing work or to stay consistent.",
+                 "and the company's own uploaded documents (pricing sheets, policies, decks) for "
+                 "anything decided, learned or written down before. Use before redoing work, to stay "
+                 "consistent, and before searching the web for a fact about the company itself.",
                  {"query": {"type": "string"}}, ["query"]),
             tool("save_learning", "Save an important finding, decision or learning so it persists. "
                  "scope 'team' = shared with your department; 'personal' = only you.",
@@ -2613,8 +2615,22 @@ class EmployeeAgent:
         def snip(rows):
             return [(r.get("content") or "")[:MEM_SNIPPET_CHARS] for r in rows if r.get("content")]
         hits = {"company": snip(company), "team": snip(dept), "mine": snip(mine)}
-        total = sum(len(v) for v in hits.values())
-        return ({"query": query, "found": total, "memory": hits},
+        # The company's own documents, searched by passage. Recall used to stop at memory,
+        # so asked "what does our Orchid plan include", a specialist found nothing, went to
+        # the web, and the answer that came back was invented - while the uploaded
+        # handbook said it in one line.
+        try:
+            from app.services.knowledge_base.retrieval import search as search_documents
+            docs = [{"text": d["content"][:MEM_SNIPPET_CHARS], "source": d["citation"]}
+                    for d in search_documents(self.company_id, query, k=3)]
+        except Exception:
+            docs = []
+        total = sum(len(v) for v in hits.values()) + len(docs)
+        result = {"query": query, "found": total, "memory": hits, "documents": docs}
+        if docs:
+            result["instruction"] = ("Passages under 'documents' are the company's own written "
+                                     "material: prefer them to the web, and name the source.")
+        return (result,
                 {"type": "memory_recalled", "query": query, "agent": self.node.get("role")})
 
     def _save_learning(self, args: dict) -> tuple[dict, dict]:

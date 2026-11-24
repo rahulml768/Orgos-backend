@@ -149,7 +149,18 @@ def build_system_prompt(
     pending_approvals_count: int = 0,
     pending_tasks_count: int = 0,
     overdue_tasks_count: int = 0,
+    documents: list | None = None,
 ) -> str:
+    # Which documents the company has given us, by title - so Alex knows there is something
+    # to read. Asked what the uploaded handbook said about a plan, she asked the founder to
+    # share a document they had already uploaded: nothing in her context said it existed.
+    doc_titles = [str(t) for t in (documents or []) if t]
+    documents_str = (
+        f"\nCompany documents on file ({len(doc_titles)}): {', '.join(doc_titles[:12])}"
+        + (f" and {len(doc_titles) - 12} more" if len(doc_titles) > 12 else "")
+        + ". What they SAY is read with recall(kind='documents') - never guessed, and never "
+          "asked for again."
+    ) if doc_titles else ""
     integrations_str = (
         ", ".join(connected_integrations)
         if connected_integrations
@@ -571,7 +582,7 @@ Profile:
 {profile_str}
 {foundation}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
-Connected tools: {integrations_str}{email_note}{broken_str}
+Connected tools: {integrations_str}{email_note}{broken_str}{documents_str}
 Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{questions_str}{holds_str}{playbooks_str}{initiatives_str}{suggestions_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
 
 CRITICAL: Use the snapshot for known company facts. For current task, approval, inbox, calendar or account state, read the relevant tool. If a read fails or a fact is missing, say what could not be verified; never invent a status to sound informed.

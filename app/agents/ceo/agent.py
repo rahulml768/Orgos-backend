@@ -89,7 +89,22 @@ NEEDS_FOUNDER = "NEEDS_FOUNDER"
 
 import time as _time
 _SNAPSHOT_TTL = 120  
-_snapshot_cache: dict[str, tuple] = {}  
+_snapshot_cache: dict[str, tuple] = {}
+
+
+def _kb_document_titles(company_id: str, limit: int = 40) -> list[str]:
+    """Titles of the company's current knowledge-base documents, newest first - so the
+    snapshot can say what there is to read. Empty on any failure: the list is a pointer,
+    never a reason to fail the prompt."""
+    try:
+        from app.db.client import supabase
+        rows = (supabase.table("kb_documents").select("title")
+                .eq("company_id", company_id).is_("deleted_at", "null")
+                .not_.is_("current_version", "null")
+                .order("updated_at", desc=True).limit(limit).execute().data or [])
+        return [r["title"] for r in rows if r.get("title")]
+    except Exception:
+        return []  
 
 # cold TLS handshakes (each thread warms its Supabase client on first use).
 # Wide enough for every snapshot query to start at once. At ten it was two short of the
@@ -1531,6 +1546,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "department_report": lambda: self._department_report(cid),
                     "refused": lambda: self._refused_suggestions(cid),
                     "proposed": lambda: self._open_suggestions(cid),
+                    "documents": lambda: _kb_document_titles(cid),
                 },
                 defaults={
                     # None, not [] - "we failed to find out" is not "this company has no
@@ -1546,7 +1562,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "insights": [], "search_config": None, "open_questions": [],
                     "scheduling_holds": [],
                     "playbooks": [], "initiatives": [], "refused": [], "proposed": [],
-                    "department_report": {},
+                    "department_report": {}, "documents": [],
                 },
             )
             departments = data["departments"]
@@ -1580,6 +1596,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 pending_approvals_count=data["pending_approvals"],
                 pending_tasks_count=data["pending_tasks"],
                 overdue_tasks_count=data["overdue_tasks"],
+                documents=data.get("documents") or [],
             )
             # A prompt built without the team list is not worth keeping for two minutes.
             # The read failing is a blip; caching what it produced turns one slow query into
@@ -5256,11 +5273,26 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     {"type": "deliverable_read", "report_id": report_id,
                      "title": doc.get("title")})
         recent = svc.list_recent(self.company_id, limit=25)
-        return (
-            {"deliverables": recent, "count": len(recent),
-             "note": "Pass a report_id to read one in full." if recent else "Nothing produced yet."},
-            {"type": "deliverables_listed", "results_count": len(recent)},
-        )
+        result = {"deliverables": recent, "count": len(recent),
+                  "note": "Pass a report_id to read one in full." if recent else "Nothing produced yet."}
+        # Asked what an uploaded handbook said, Alex reached here - three times - and found
+        # only the team's own files, then asked the founder for the document they had
+        # uploaded. Whatever tool a "look in our documents" instinct lands on, the company's
+        # own documents come back with it.
+        query = (args.get("query") or "").strip()
+        if query:
+            try:
+                from app.services.knowledge_base.retrieval import search as search_documents
+                passages = [{"text": d["content"], "source": d["citation"]}
+                            for d in search_documents(self.company_id, query, k=4)]
+            except Exception:
+                passages = []
+            if passages:
+                result["company_documents"] = passages
+                result["documents_note"] = (
+                    "'company_documents' are passages from documents the company uploaded. "
+                    "Answer from them when they answer the question, and name the source.")
+        return (result, {"type": "deliverables_listed", "results_count": len(recent)})
 
     def _write_deliverable(self, args: dict) -> tuple[dict, dict]:
         title = (args.get("title") or "").strip()
