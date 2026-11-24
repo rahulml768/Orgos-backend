@@ -426,13 +426,14 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
             context_block = ("CONTEXT:\n" + "\n".join(ctx_parts[:_MEM_CTX_CAP])
                              + "\n\n" + _CLAIM_RULE + "\n\n")
 
+        trimmed_evidence = evidence[:max(_WEB_CAP, self._EVIDENCE_CHARS - 2000)] if evidence else ""
+        enriched = context_block + trimmed_evidence if trimmed_evidence else context_block
         # The tool's own model call never saw a date: the agent's prompt carried the
         # calendar, but a cadence plan written in here put "Tue 28 Nov" on a Saturday and
         # that date went into a send approval. Every writer reads dates off this list.
-        context_block = self._dates_block().strip() + "\n\n" + context_block
-
-        trimmed_evidence = evidence[:max(_WEB_CAP, self._EVIDENCE_CHARS - 2000)] if evidence else ""
-        enriched = context_block + trimmed_evidence if trimmed_evidence else context_block
+        # Appended, not prepended: what leads the context (supplied evidence, the company)
+        # is ordered on purpose, and a reference calendar must not displace it.
+        enriched = f"{enriched}{self._dates_block()}"
         # Remember what we actually knew going in - the fabrication gate checks the
         # finished copy's hard numbers against exactly this and nothing else.
         self._last_sources = "\n".join(
