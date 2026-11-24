@@ -274,7 +274,9 @@ def asgi_app(server: MCPServer):
 
     Mounted at the API root by app.main. Its lifespan is NOT run by a mount, so main's
     lifespan runs `server.session_manager.run()` itself."""
-    return server.streamable_http_app(
+    from app.mcp.rate_limit import SignInRateLimit
+
+    return SignInRateLimit(server.streamable_http_app(
         streamable_http_path="/mcp",
         # Stateless: each request stands alone, so a restart or a second worker never
         # strands a client mid-session. Long Alex turns are handled by turn ids instead.
@@ -287,4 +289,4 @@ def asgi_app(server: MCPServer):
             # on the person's own machine (the MCP Inspector) sends a loopback one.
             allowed_origins=["http://localhost:*", "http://127.0.0.1:*"],
         ),
-    )
+    ))

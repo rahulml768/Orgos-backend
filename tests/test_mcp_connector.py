@@ -44,12 +44,18 @@ class _Query:
         self._filters.append(lambda r: str(r.get(col)) == str(val))
         return self
 
+    # NULL compares as unknown in Postgres, so a NULL column never passes gt/lt.
     def gt(self, col, val):
-        self._filters.append(lambda r: (r.get(col) or "") > val)
+        self._filters.append(lambda r: r.get(col) is not None and r.get(col) > val)
         return self
 
     def lt(self, col, val):
-        self._filters.append(lambda r: (r.get(col) or "") < val)
+        self._filters.append(lambda r: r.get(col) is not None and r.get(col) < val)
+        return self
+
+    def in_(self, col, vals):
+        vals = {str(v) for v in vals}
+        self._filters.append(lambda r: str(r.get(col)) in vals)
         return self
 
     def is_(self, col, val):
@@ -489,3 +495,69 @@ def test_a_new_user_gets_ready_made_prompts(store, principal):
         assert "write a launch email" in text
 
     _run(store, scenario)
+
+
+# ── Hardening ──────────────────────────────────────────────────────────────────
+
+def test_sign_in_endpoints_are_rate_limited_per_address(store, principal, monkeypatch):
+    from app.mcp import rate_limit
+    monkeypatch.setattr(rate_limit, "RULES", {"/register": (2, 600)})
+
+    async def scenario(client):
+        ok = [await _register(client) for _ in range(2)]
+        assert all(r.status_code == 201 for r in ok)
+        third = await _register(client)
+        assert third.status_code == 429 and int(third.headers["retry-after"]) > 0
+        # Another address is not held back by the first one's limit.
+        other = await client.post("/register", headers={"X-Real-IP": "203.0.113.9"}, json={
+            "redirect_uris": [REDIRECT], "client_name": "Claude", "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]})
+        assert other.status_code == 201
+
+    _run(store, scenario)
+
+
+def test_purge_keeps_only_what_can_still_be_used(store):
+    from datetime import datetime, timedelta, timezone
+    old = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
+    recent = datetime.now(timezone.utc).isoformat()
+    t = store._db.tables
+    t["mcp_oauth_clients"] = [
+        {"client_id": "used", "client_info": {}, "created_at": old},
+        {"client_id": "never-used", "client_info": {}, "created_at": old},
+        {"client_id": "just-registered", "client_info": {}, "created_at": recent},
+    ]
+    t["mcp_oauth_requests"] = [{"id": "r-old", "client_id": "used", "expires_at": old},
+                               {"id": "r-live", "client_id": "used", "expires_at": "2999-01-01T00:00:00+00:00"}]
+    t["mcp_oauth_codes"] = [{"code_hash": "c-old", "client_id": "used", "expires_at": old}]
+    t["mcp_oauth_tokens"] = [
+        {"token_hash": "live", "client_id": "used", "expires_at": "2999-01-01T00:00:00+00:00", "revoked_at": None},
+        {"token_hash": "long-expired", "client_id": "used", "expires_at": old, "revoked_at": None},
+        {"token_hash": "long-revoked", "client_id": "used", "expires_at": "2999-01-01T00:00:00+00:00", "revoked_at": old},
+    ]
+    out = store.purge_expired()
+    assert [r["id"] for r in t["mcp_oauth_requests"]] == ["r-live"]
+    assert t["mcp_oauth_codes"] == []
+    assert [r["token_hash"] for r in t["mcp_oauth_tokens"]] == ["live"]
+    assert sorted(r["client_id"] for r in t["mcp_oauth_clients"]) == ["just-registered", "used"]
+    assert out == {"requests": 1, "codes": 1, "tokens": 2, "clients": 1}
+
+
+def test_ask_alex_is_capped_per_hour(monkeypatch):
+    from app.mcp import alex_turns
+
+    async def scenario():
+        reg = alex_turns.AlexTurns()
+        monkeypatch.setattr(alex_turns, "MAX_STARTED_PER_HOUR", 2)
+        p = workspace.Principal(user_id=USER, company_id=COMPANY, rbac={"role": "owner"})
+
+        async def instant(self, turn, p, requester):
+            turn.done.set()
+
+        monkeypatch.setattr(alex_turns.AlexTurns, "_run", instant)
+        reg.start(p, "one", None, None)
+        reg.start(p, "two", None, None)
+        with pytest.raises(alex_turns.TurnLimit):
+            reg.start(p, "three", None, None)
+
+    asyncio.run(scenario())

@@ -34,6 +34,9 @@ WAIT_SECONDS = 45.0
 KEEP_SECONDS = 2 * 60 * 60
 #: Running turns one person may have at once. Each is a full agent run.
 MAX_RUNNING_PER_PERSON = 3
+#: Turns one person may start in an hour. An assistant stuck in a loop calls ask_alex
+#: again and again, and each call is a full agent run billed to the company.
+MAX_STARTED_PER_HOUR = 40
 
 
 class TurnLimit(Exception):
@@ -51,6 +54,7 @@ class Turn:
     reply: list[str] = field(default_factory=list)
     error: str | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
+    started_monotonic: float = field(default_factory=time.monotonic)
     finished_monotonic: float | None = None
     task: asyncio.Task | None = None
 
@@ -83,6 +87,13 @@ class AlexTurns:
         if running >= MAX_RUNNING_PER_PERSON:
             raise TurnLimit(f"You already have {running} requests with Alex in progress. "
                             "Check on one with check_alex_turn before starting another.")
+        hour_ago = time.monotonic() - 3600
+        started = sum(1 for t in self._turns.values()
+                      if t.user_id == p.user_id and t.started_monotonic >= hour_ago)
+        if started >= MAX_STARTED_PER_HOUR:
+            raise TurnLimit(f"That is {started} requests to Alex in the last hour from this "
+                            "connector, which is the limit. Continue in the Agentra app, or try "
+                            "again later.")
         turn = Turn(id=uuid4().hex, user_id=p.user_id, company_id=p.company_id, message=message,
                     started_at=datetime.now(timezone.utc).isoformat(), session_id=session_id)
         self._turns[turn.id] = turn

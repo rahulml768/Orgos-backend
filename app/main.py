@@ -150,6 +150,7 @@ async def _heartbeat_loop():
     news = _service("news", "app.services.social.news_service", "NewsService")
     memory = _service("memory maintenance", "app.services.memory.memory_maintenance",
                       "MemoryMaintenance")
+    mcp_oauth = _service("mcp oauth purge", "app.mcp.oauth_store", "OAuthMaintenance")
     kb_embeddings = _service("knowledge base embeddings", "app.services.knowledge_base.ingest",
                              "PendingEmbeddings")
     guardian = _service("campaign guardian", "app.services.campaign_guardian",
@@ -305,6 +306,9 @@ async def _heartbeat_loop():
             # Document pieces saved while the embedding provider was rate-limited are
             # searchable by words already; this gives them their vectors.
             await _step("knowledge base embeddings", kb_embeddings, "run_once")
+            # The connector's OAuth endpoints take requests without sign-in; this keeps
+            # what they leave behind to what can still be used.
+            await _step("mcp oauth purge", mcp_oauth, "run_once")
             await _step("marketing setup", marketing_setup, "run_for_all_companies")
             await _step("sales automation", sales_automation, "run_once")
 

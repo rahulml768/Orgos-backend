@@ -176,11 +176,51 @@ class OAuthStore:
 
     # ── Housekeeping ───────────────────────────────────────────────────────────
 
-    def purge_expired(self) -> None:
-        """Expired requests and codes are dead weight; tokens are kept for the audit trail."""
-        now = _iso(_now())
-        for table in (REQUESTS, CODES):
-            try:
-                self._db.table(table).delete().lt("expires_at", now).execute()
-            except Exception as e:  # noqa: BLE001 - housekeeping never fails a request
-                log.warning(f"mcp oauth purge of {table} failed: {e}")
+    def purge_expired(self, *, token_grace: timedelta = timedelta(days=30),
+                      client_grace: timedelta = timedelta(days=1), batch: int = 500) -> dict:
+        """Keep the OAuth tables to what can still be used.
+
+        /register and /authorize need no sign-in, so anyone can add rows; without this they
+        only ever grow. Removed: requests and codes past their expiry; tokens that expired
+        (or were revoked) more than `token_grace` ago - kept that long as an audit trail;
+        clients older than `client_grace` that never got a token, which is what a
+        registration that went nowhere - or a flood of them - leaves behind.
+        """
+        now = _now()
+        out = {"requests": 0, "codes": 0, "tokens": 0, "clients": 0}
+
+        def gone(table, *filters):
+            q = self._db.table(table).delete()
+            for f in filters:
+                q = f(q)
+            return len(q.execute().data or [])
+
+        try:
+            out["requests"] = gone(REQUESTS, lambda q: q.lt("expires_at", _iso(now)))
+            out["codes"] = gone(CODES, lambda q: q.lt("expires_at", _iso(now)))
+            cutoff = _iso(now - token_grace)
+            out["tokens"] = (gone(TOKENS, lambda q: q.lt("expires_at", cutoff))
+                             + gone(TOKENS, lambda q: q.lt("revoked_at", cutoff)))
+            stale = [r["client_id"] for r in (
+                self._db.table(CLIENTS).select("client_id")
+                .lt("created_at", _iso(now - client_grace)).limit(batch).execute().data or [])]
+            if stale:
+                used = {r["client_id"] for r in (
+                    self._db.table(TOKENS).select("client_id").in_("client_id", stale)
+                    .execute().data or [])}
+                unused = [c for c in stale if c not in used]
+                if unused:
+                    out["clients"] = gone(CLIENTS, lambda q: q.in_("client_id", unused))
+        except Exception as e:  # noqa: BLE001 - housekeeping never fails anything else
+            log.warning(f"mcp oauth purge failed: {e}")
+        return out
+
+
+class OAuthMaintenance:
+    """The heartbeat's handle on purge_expired."""
+
+    def run_once(self) -> dict:
+        out = OAuthStore().purge_expired()
+        if any(out.values()):
+            log.info(f"mcp oauth purge: {out}")
+        return out

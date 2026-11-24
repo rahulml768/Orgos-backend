@@ -54,7 +54,21 @@ def get_consent(
         return error(str(e), code="CONSENT_EXPIRED", status_code=410)
     profile = auth.get("profile") or {}
     return success(data={**details, "workspace": _workspace(auth),
-                         "account": profile.get("email") or auth.get("email")})
+                         "account": profile.get("email") or auth.get("email"),
+                         "sales_replies_send_directly": _sales_sends_directly(
+                             auth["session"]["active_company_id"])})
+
+
+def _sales_sends_directly(company_id: str) -> bool:
+    """Whether this workspace switched on Sales direct delivery. The consent page promises
+    that what goes out waits for approval; for a workspace that let its Sales team reply to
+    leads on its own, that promise needs its exception stated, not hidden."""
+    try:
+        from app.services.company.guardrail_service import GuardrailService
+        rails = GuardrailService().get_guardrails(company_id) or {}
+        return (rails.get("sales_delivery") or {}).get("enabled") is True
+    except Exception:  # noqa: BLE001 - unknown is shown as the safer statement
+        return True
 
 
 @router.post("/consent/{request_id}")
