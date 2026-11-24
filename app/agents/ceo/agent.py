@@ -2127,6 +2127,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 # unread. graph_lookup existed and worked; it was simply not among the
                 # options at the moment recall was the right instinct.
                 "person": "graph_lookup", "connections": "graph_lookup",
+                "documents": "search_documents",
             },
             "default": "memory",
         },
@@ -2849,6 +2850,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                                 "available": result["available"]}
             if name == "graph_lookup":
                 return self._graph_lookup(args)
+            if name == "search_documents":
+                return self._search_documents(args)
 
             if name == "present_visually":
                 return self._present_visually(args)

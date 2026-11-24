@@ -150,6 +150,8 @@ async def _heartbeat_loop():
     news = _service("news", "app.services.social.news_service", "NewsService")
     memory = _service("memory maintenance", "app.services.memory.memory_maintenance",
                       "MemoryMaintenance")
+    kb_embeddings = _service("knowledge base embeddings", "app.services.knowledge_base.ingest",
+                             "PendingEmbeddings")
     guardian = _service("campaign guardian", "app.services.campaign_guardian",
                         "CampaignGuardian")
     ppc_auto = _service("ppc automation", "app.services.analytics.google_ads_automation",
@@ -300,6 +302,9 @@ async def _heartbeat_loop():
             # comment it has already handled, so a quiet tick reads and stops.
             comm = await _step("community pass", community, "run_for_all_companies") or {}
             await _step("sales events", sales_events, "run_once")
+            # Document pieces saved while the embedding provider was rate-limited are
+            # searchable by words already; this gives them their vectors.
+            await _step("knowledge base embeddings", kb_embeddings, "run_once")
             await _step("marketing setup", marketing_setup, "run_for_all_companies")
             await _step("sales automation", sales_automation, "run_once")
 

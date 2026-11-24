@@ -521,6 +521,10 @@ _HANDLER_TOOLS = [
           "See how something CONNECTS across the company's knowledge graph - a client, a person, a competitor, a project, a decision. Returns the entity and its relationships (who worked on it, what it's linked to, decisions around it), following links a couple of hops out. Use when the answer depends on CONNECTIONS, not a single fact - 'show me everything about NCA', 'what have we done for this client', 'how is X connected to Y'. Built from what's actually been said; if the thing isn't in the graph yet, it says so - never invents links.",
           {"entity": {"type": "string", "description": "The thing to look up - a name (client, person, competitor, project, etc.)"}},
           ["entity"]),
+    _tool("search_documents",
+          "Search the company's own documents (uploaded pricing sheets, decks, policies, playbooks) by meaning and by words, and get the passages that answer the question, each with the document, version and section it came from.",
+          {"query": {"type": "string"}, "limit": {"type": "integer"}},
+          ["query"]),
 ]
 
 # ─── Tool families ────────────────────────────────────────────────────────────
@@ -568,7 +572,7 @@ _FAMILY_MEMBERS = {
     "get_tasks", "get_approvals", "get_okrs", "get_commitments", "task_overview",
     "awaiting_replies",
     "record_decision", "record_observation", "remember_preference", "track_commitment",
-    "record_suggestion", "search_memory", "recall_decisions", "recall_timeline",
+    "record_suggestion", "search_memory", "search_documents", "recall_decisions", "recall_timeline",
     "recall_conversations", "resolve_commitment", "resolve_open_question",
     "resolve_meeting_hold", "resolve_department_request",
     "resolve_suggestion", "social_pending_replies", "social_send_reply",
@@ -707,10 +711,14 @@ _FAMILY_TOOLS = [
           "holds their address, what they are working on and what is open with them. The "
           "other kinds do not hold people, so asking them about a person returns nothing "
           "and reads as if the company has never met them), 'connections' (how things link "
-          "to each other - a client, a project, a decision and what surrounds it).",
+          "to each other - a client, a project, a decision and what surrounds it), "
+          "'documents' (what the company's OWN DOCUMENTS say - pricing sheets, decks, "
+          "policies, playbooks they uploaded. Use it whenever the answer should come from "
+          "their written material: 'what does our refund policy say', 'what's in the "
+          "Enterprise plan'. Returns passages with the document and section to cite).",
           {"kind": {"type": "string",
                     "enum": ["memory", "decisions", "timeline", "conversations",
-                             "person", "connections"]},
+                             "person", "connections", "documents"]},
            "query": {"type": "string"},
            "window_days": {"type": "integer",
                            "description": "timeline only - count recurrence within this many days"},

@@ -205,6 +205,34 @@ class MemoryMixin:
             {"type": "timeline_recalled", "mode": "timeline", "count": len(items)},
         )
 
+    def _search_documents(self, args: dict) -> tuple[dict, dict]:
+        """The company's own documents, searched by meaning and words, best passages first."""
+        query = (args.get("query") or "").strip()
+        if not query:
+            return ({"error": "query is required"},
+                    {"type": "error", "tool": "search_documents", "message": "missing query"})
+        from app.services.knowledge_base.retrieval import search
+        try:
+            limit = max(1, min(int(args.get("limit") or 6), 12))
+        except (TypeError, ValueError):
+            limit = 6
+        hits = search(self.company_id, query, k=limit)
+        return (
+            {
+                "count": len(hits),
+                "passages": [{"text": h["content"], "source": h["citation"]} for h in hits],
+                "instruction": (
+                    "Answer from these passages and name the source of what you use (the "
+                    "document, and the section when given). Where they do not answer the "
+                    "question, say the documents do not cover it - do not fill the gap."
+                ) if hits else (
+                    "No uploaded document covers this. Say so plainly; do not answer as if "
+                    "a document did."),
+            },
+            {"type": "documents_searched", "count": len(hits),
+             "sources": sorted({h["document"] for h in hits})},
+        )
+
     def _graph_lookup(self, args: dict) -> tuple[dict, dict]:
         entity = (args.get("entity") or "").strip()
         if not entity:

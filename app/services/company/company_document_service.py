@@ -122,6 +122,7 @@ def ingest(company_id: str, filename: str, data: bytes) -> dict:
         raise ValueError("Something went wrong saving what we read. Try again in a moment.")
 
     _remember_text(company_id, name, text)
+    _index_in_knowledge_base(company_id, name, text)
     _close_site_question(company_id, name)
     log.info(f"document[{company_id[:8]}]: {name} -> {len(lines)} facts ({len(text)} chars)")
     return {"filename": name, "facts": lines, "chars": len(text)}
@@ -147,7 +148,35 @@ def remove(company_id: str, filename: str) -> bool:
     if write_section(company_id, header, [], current=current) is None:
         return False
     _forget_text(company_id, name)
+    try:
+        from app.services.knowledge_base.store import PostgresKnowledgeStore
+        PostgresKnowledgeStore().delete_document(company_id, _kb_key(name))
+    except Exception as e:  # noqa: BLE001 - the fact sheet is already updated
+        log.warning(f"document remove: knowledge base not updated for {name}: {e}")
     return True
+
+
+def _kb_key(name: str) -> str:
+    """The document's identity in the knowledge base: the same file name uploaded again is
+    a new version of the same document."""
+    return f"upload:{name}"
+
+
+def _index_in_knowledge_base(company_id: str, name: str, text: str) -> None:
+    """The WHOLE text, versioned and chunked, for search - the memory row above keeps only
+    its first 8,000 characters. In the background: a long document is many embeddings, and
+    the founder's upload should not wait on them."""
+    import threading
+
+    def run():
+        try:
+            from app.services.knowledge_base.ingest import ingest_text
+            ingest_text(company_id, _kb_key(name), name, text,
+                        mime=Path(name).suffix.lower().lstrip(".") or None, created_by="founder_upload")
+        except Exception as e:  # noqa: BLE001 - logged in ingest; the upload itself succeeded
+            log.warning(f"document[{company_id[:8]}]: {name} not indexed for search: {e}")
+
+    threading.Thread(target=run, name=f"kb-ingest-{name[:20]}", daemon=True).start()
 
 
 def _memory_title(name: str) -> str:
