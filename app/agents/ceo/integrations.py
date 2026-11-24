@@ -43,8 +43,11 @@ class IntegrationsMixin:
         "linkedin_ads": "LinkedIn Ads - sponsored content / paid campaigns",
         "tiktok": "TikTok - publishing videos",
         "tiktok_ads": "TikTok Ads - paid campaigns",
-        "gmail": "Gmail - sending emails",
-        "mailchimp": "Mailchimp - email newsletters/campaigns",
+        "gmail": ("Gmail - one-to-one email from the founder's own mailbox to people they "
+                  "name (correspondence, replies, outreach to a person)"),
+        "mailchimp": ("Mailchimp - email that goes to a list or audience segment: welcome or "
+                      "nurture sequences, newsletters, campaigns, blasts. A mailbox cannot send "
+                      "these; this is the platform they need"),
         "wordpress": "WordPress - publishing a BLOG POST live to an existing site (NOT a landing page - those are built and previewed directly, no platform needed until the founder chooses to publish it themselves)",
         "slack": "Slack - sending messages",
     }

@@ -42,7 +42,18 @@ class EmailMarketingManager(ContentBaseAgent):
             "or own cross-channel campaigns (Parker).\n"
             "DO: audience segments, automation flows, send cadence, A/B test plans, "
             "deliverability audits, list hygiene, performance snapshots, and scheduling "
-            "sends (via approval). Pull copy from memory if Blake already drafted it.\n"
+            "sends (via approval).\n"
+            "A SEQUENCE IS DELIVERED WRITTEN. When asked to set up a sequence or a send, the "
+            "founder gets every email ready to go - subject, preview text, body, CTA - not a "
+            "list of subject lines with the copy left for later. Reuse copy Blake already "
+            "wrote (it is in memory/context when it exists); otherwise write it with "
+            "write_email_sequence. Each scheduled send carries its own body, and the send time "
+            "is the one the founder asked for, read off the dated calendar.\n"
+            "SCHEDULED MEANS QUEUED. Setting up a sequence means every email in it is queued - "
+            "one schedule_email_send call with all of them in `emails`, each at its own date - "
+            "not the first one alone. An email you "
+            "did not queue is 'planned for <date>', never 'scheduled', in every table and "
+            "summary, so the founder knows exactly what is waiting on their approval.\n"
             f"\n{metrics_rule}"
         )
 
@@ -97,7 +108,7 @@ class EmailMarketingManager(ContentBaseAgent):
                 "designing the sending program - audience segments, an automation flow, "
                 "the send cadence, and an A/B test",
                 ("segment_audience", "design_automation_flow", "email_cadence_plan",
-                 "ab_test_plan"),
+                 "write_email_sequence", "ab_test_plan"),
             ),
             "HYGIENE": (
                 "keeping the list and the inbox healthy - a deliverability audit "
@@ -197,15 +208,44 @@ class EmailMarketingManager(ContentBaseAgent):
             tool(
                 "schedule_email_send",
                 "Request approval to schedule or blast an email send. ALWAYS requires human approval "
-                "before any live send. Payload includes segment, subject, send time, and ESP.",
+                "before any live send. For a sequence, pass every email in `emails` in this one "
+                "call - each is queued for approval at its own send_at.",
                 {
+                    "emails": {"type": "array",
+                               "description": "A sequence: one entry per email, each with "
+                                              "subject_line, preview_text, body, cta_text, send_at",
+                               "items": {"type": "object",
+                                         "properties": {
+                                             "subject_line": {"type": "string"},
+                                             "preview_text": {"type": "string"},
+                                             "body": {"type": "string"},
+                                             "cta_text": {"type": "string"},
+                                             "send_at": {"type": "string"}}}},
                     "campaign_name": {"type": "string"},
                     "segment": {"type": "string"},
                     "subject_line": {"type": "string"},
-                    "send_at": {"type": "string", "description": "ISO datetime or human-readable schedule"},
+                    "preview_text": {"type": "string"},
+                    "body": {"type": "string",
+                             "description": "The full email copy that will go out - what the founder approves."},
+                    "cta_text": {"type": "string"},
+                    "send_at": {"type": "string",
+                                "description": "ISO datetime with offset, taken from the dated calendar"},
                     "esp": {"type": "string", "description": "mailchimp or gmail"},
                 },
-                ["campaign_name", "segment", "subject_line"],
+                ["campaign_name", "segment"],
+            ),
+            tool(
+                "write_email_sequence",
+                "Write the emails of a sequence in full: subject, preview text, body and CTA for "
+                "each, in the brand voice. Exports emails CSV/xlsx.",
+                {
+                    "purpose": {"type": "string", "description": "e.g. welcome series, lead nurture, re-engagement"},
+                    "emails_count": {"type": "string", "description": "Number of emails (e.g. 3, 5)"},
+                    "audience": {"type": "string"},
+                    "product": {"type": "string"},
+                    "tone": {"type": "string"},
+                },
+                ["purpose"],
             ),
         ]
 
@@ -219,11 +259,19 @@ class EmailMarketingManager(ContentBaseAgent):
             "list_hygiene_plan": self._list_hygiene_plan,
             "email_performance_snapshot": self._email_performance_snapshot,
             "schedule_email_send": self._schedule_email_send,
+            "write_email_sequence": self._write_email_sequence,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
 
     # ── Tool implementations ───────────────────────────────────────────────────
+
+    def _write_email_sequence(self, args: dict):
+        """Blake's writer, run as Elliot: the same brand-voice draft, humanised bodies and
+        ended-offer check. Elliot used to hand back subject lines with "load the copy
+        from Blake" as a next step, so the founder approved sends that had no email in them."""
+        from app.agents.marketing.writer_formats import WriterFormatsMixin
+        return WriterFormatsMixin._write_email_sequence(self, args)
 
     def _segment_audience(self, args: dict):
         goal = (args.get("goal") or "").strip()
@@ -295,8 +343,16 @@ class EmailMarketingManager(ContentBaseAgent):
         weeks = args.get("weeks") or "4"
         freq = args.get("frequency") or "weekly"
 
+        # The plan was written without the founder's words, so "first email next Tuesday at
+        # 10" never reached it and the start date was made up.
+        ask = (getattr(self, "_task", None) or "").strip()[:800]
         data = self._llm_json_ctx(
             f"Plan email cadence for '{program}' over {weeks} weeks, frequency: {freq}.\n"
+            + (f"THE FOUNDER'S ASK (its dates and times are the plan's fixed points):\n{ask}\n" if ask else "")
+            + "Every send_date is written as it appears in the dated calendar above (weekday "
+            "and date together), with the send time. Space the emails the way the program "
+            "needs - a welcome series opens on signup and then spreads out - not one a day "
+            "by default.\n"
             "Return JSON: {\"calendar\": [{\"week\": int, \"send_date\": str, \"segment\": str, "
             "\"email_type\": str, \"subject_theme\": str, \"notes\": str}]}",
             recall_query=f"email cadence {program}",
@@ -471,7 +527,76 @@ class EmailMarketingManager(ContentBaseAgent):
             {"type": "email_performance_snapshot", "period": period, "agent": self.ROLE},
         )
 
+    def _company_tz(self):
+        from zoneinfo import ZoneInfo
+        try:
+            from app.repositories.company_repository import CompanyRepository
+            return ZoneInfo((CompanyRepository().get_by_id(self.company_id) or {})
+                            .get("timezone") or "UTC")
+        except Exception:
+            return ZoneInfo("UTC")
+
+    def _send_time(self, send_at: str):
+        """The send time as an aware datetime, or None when it is not an ISO timestamp.
+        A time with no offset is the company's local time."""
+        from datetime import datetime
+        try:
+            when = datetime.fromisoformat(send_at.replace("Z", "+00:00"))
+        except (ValueError, AttributeError):
+            return None
+        return when if when.tzinfo else when.replace(tzinfo=self._company_tz())
+
+    def _send_label(self, when) -> str:
+        local = when.astimezone(self._company_tz())
+        return local.strftime("%A %d %B %Y, %I:%M %p ") + (local.tzname() or "")
+
     def _schedule_email_send(self, args: dict):
+        """One send, or every email of a sequence in one call.
+
+        Asked to set up a three-email welcome series, Elliot queued email 1 and the reply
+        then called emails 2 and 3 "scheduled (pending approval)" - there were no
+        approvals for them. A brief telling the model to call this once per email did not
+        change its plan, so the sequence goes in as one call and each email gets its own
+        approval. Every email is checked before any is queued, so a bad date on email 3
+        does not leave 1 and 2 waiting alone.
+        """
+        emails = args.get("emails")
+        if not (isinstance(emails, list) and emails):
+            return self._queue_one_send(args)
+        shared = {k: args.get(k) for k in ("segment", "esp") if args.get(k)}
+        base = (args.get("campaign_name") or "Email sequence").strip()
+        sends = []
+        for i, e in enumerate(emails, 1):
+            if not isinstance(e, dict):
+                continue
+            sends.append({**shared, **e,
+                          "campaign_name": e.get("campaign_name") or f"{base} - Email {i}"})
+        from datetime import datetime, timezone
+        for s in sends:
+            if not (s.get("body") or "").strip() or not (s.get("subject_line") or "").strip():
+                return self._err("schedule_email_send",
+                                 f"'{s['campaign_name']}' has no subject or body - nothing was queued.")
+            when = self._send_time((s.get("send_at") or "").strip())
+            if when is not None and when < datetime.now(timezone.utc):
+                return self._err("schedule_email_send",
+                                 f"'{s['campaign_name']}' send_at {s.get('send_at')} is in the past - "
+                                 "nothing was queued. Read the dates off the dated calendar.")
+        queued, failed = [], []
+        for s in sends:
+            out, _ = self._queue_one_send(s)
+            (queued if out.get("success") else failed).append(
+                {"campaign": s["campaign_name"], "send_at": out.get("send_at"),
+                 "approval_id": out.get("approval_id"), "error": out.get("error")})
+        return (
+            {"success": bool(queued), "status": "pending_approval", "queued": queued,
+             "failed": failed,
+             "instruction": ("Each queued email is pending the founder's approval - none was "
+                             "sent. Quote each send time exactly as given. Name any that failed.")},
+            {"type": "schedule_email_send", "campaign": base, "count": len(queued),
+             "agent": self.ROLE},
+        )
+
+    def _queue_one_send(self, args: dict):
         """Schedule a CAMPAIGN send. Not a way to email one person.
 
         Reported from the running product: asked to email one business partner about a
@@ -502,7 +627,26 @@ class EmailMarketingManager(ContentBaseAgent):
                 "schedule_email_send",
                 f"'{segment}' is an email address, not an audience segment. One recipient "
                 "is correspondence, not a campaign - hand it back to be sent directly.")
-        send_at = args.get("send_at") or "TBD"
+        body = (args.get("body") or "").strip()
+        if not body:
+            return self._err(
+                "schedule_email_send",
+                "No email body. The founder approves the email that will go out, so the "
+                "approval has to carry it - write it (write_email_sequence) or reuse Blake's "
+                "copy, then schedule.")
+        send_at = (args.get("send_at") or "").strip() or "TBD"
+        when = self._send_time(send_at)
+        if when is not None:
+            from datetime import datetime, timezone
+            if when < datetime.now(timezone.utc):
+                return self._err(
+                    "schedule_email_send",
+                    f"send_at {send_at} is in the past. Read the date off the dated calendar.")
+            # The card shows the weekday the date really falls on, so a wrong date is
+            # visible to the person approving it rather than hidden inside an ISO string.
+            send_at_label = self._send_label(when)
+        else:
+            send_at_label = send_at
         esp = (args.get("esp") or "mailchimp").strip().lower()
 
         from app.services.workflow.approval_service import ApprovalService
@@ -514,7 +658,11 @@ class EmailMarketingManager(ContentBaseAgent):
                 "campaign_name": name,
                 "segment": segment,
                 "subject_line": subject,
+                "preview_text": (args.get("preview_text") or "").strip(),
+                "body": body,
+                "cta_text": (args.get("cta_text") or "").strip(),
                 "send_at": send_at,
+                "send_at_label": send_at_label,
                 "esp": esp,
                 "requested_by": self.node.get("name"),
             },
@@ -527,6 +675,8 @@ class EmailMarketingManager(ContentBaseAgent):
         self._auto_save(f"Email send '{name}' queued for approval: segment={segment}, esp={esp}")
         return (
             {"success": True, "status": "pending_approval", "approval_id": approval["id"],
-             "instruction": "Tell the user the send is pending human approval - do NOT say it was sent."},
+             "send_at": send_at_label,
+             "instruction": "Tell the user the send is pending human approval - do NOT say it was "
+                            "sent. Quote the send time exactly as send_at here."},
             {"type": "schedule_email_send", "campaign": name, "agent": self.ROLE},
         )

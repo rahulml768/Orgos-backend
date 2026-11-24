@@ -273,7 +273,13 @@ class ApprovalService:
         if type_ == "email_campaign":
             subj = (payload.get("subject_line") or "").strip()
             seg = (payload.get("segment") or "").strip()
-            return f"Email: *{subj}*" + (f"\nSegment: {seg}" if seg else "")
+            when = (payload.get("send_at_label") or payload.get("send_at") or "").strip()
+            body = (payload.get("body") or "").strip()
+            # The card is what gets approved: the time it goes out and the email itself.
+            return "\n".join([f"Email: *{subj}*"]
+                             + ([f"Segment: {seg}"] if seg else [])
+                             + ([f"Sends: {when}"] if when else [])
+                             + ([body[:600]] if body else []))
         if type_ == "ads_bid_change":
             from app.core.money import money as _money
             currency = payload.get("currency")
@@ -2386,13 +2392,27 @@ class ApprovalService:
                                 "connected. Connect one to send to the whole list.")}
         try:
             from app.services.integrations.integration_discovery_service import IntegrationDiscoveryService
+            # The goal used to carry the subject alone: no body, and no send time, so an
+            # approved "Tuesday 10am" campaign would have gone out at approval, empty.
+            body = (payload.get("body") or "").strip()
+            if not body:
+                return {"status": "needs_content", "esp": esp,
+                        "message": "Approved, but this campaign has no email body, so nothing was sent."}
+            send_at = (payload.get("send_at") or "").strip()
+            timing = (f"Schedule it to send at {send_at} - do not send it now."
+                      if send_at and send_at.upper() != "TBD" else "Send it now.")
+            preview = (payload.get("preview_text") or "").strip()
             res = IntegrationDiscoveryService().run_for_goal(
                 company_id, esp,
-                goal=f"Send the approved email campaign '{subject}' to segment: {segment}",
+                goal=(f"Create an email campaign to the audience segment '{segment}'. "
+                      f"Subject: {subject}\n"
+                      + (f"Preview text: {preview}\n" if preview else "")
+                      + f"Body:\n{body}\n\n{timing}"),
             )
         except Exception as e:
             log.error(f"[email] send failed: {e}")
             return {"status": "error", "message": str(e)}
         if not res.get("success"):
             return {"status": "not_sent", "esp": esp, "error": res.get("error")}
-        return {"status": "sent", "esp": esp, "message": res.get("message")}
+        return {"status": "scheduled" if timing.startswith("Schedule") else "sent",
+                "esp": esp, "send_at": send_at or None, "message": res.get("message")}
