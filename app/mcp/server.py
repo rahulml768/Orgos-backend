@@ -187,6 +187,40 @@ async def list_documents(category: str | None = None, limit: int = 20) -> dict:
     return await _with_footer(p, {"documents": items})
 
 
+# ── Prompts ────────────────────────────────────────────────────────────────────
+# Ready-made starting points the person picks in Claude or ChatGPT. Someone who has just
+# connected does not know what to ask Agentra for; these are the questions it answers
+# best, each worded as the person would say it. They run the same tools as typing it.
+
+def approvals_prompt() -> str:
+    """See what is waiting for your approval in Agentra."""
+    return ("Show me what is waiting for my approval in Agentra - for each one, what it is, who "
+            "it goes to and when - and tell me which ones look most urgent.")
+
+
+def weekly_review_prompt() -> str:
+    """A weekly review of your company from Alex."""
+    return ("Ask Alex in Agentra for my weekly review: what the team got done this week, what is "
+            "off pace, and what needs a decision from me.")
+
+
+def team_capabilities_prompt() -> str:
+    """Find out what your Agentra team can do for you."""
+    return ("Ask Alex in Agentra what my team can take off my plate this week, given what my "
+            "company does and what is already in progress. Suggest three concrete things.")
+
+
+def delegate_prompt(task: str) -> str:
+    """Hand a piece of work to your team in Agentra."""
+    return f"Ask Agentra to do this, and tell me what is waiting for my approval afterwards: {task}"
+
+
+def content_week_prompt(channels: str = "LinkedIn and X") -> str:
+    """Get next week's social posts drafted by your marketing team."""
+    return (f"Ask Agentra's marketing team to draft next week's posts for {channels}, grounded in "
+            "what my company does. Show me the drafts and what is waiting for my approval.")
+
+
 # ── Assembly ───────────────────────────────────────────────────────────────────
 
 _READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
@@ -227,6 +261,11 @@ def build(store=None) -> MCPServer:
     server.tool(title="Tasks", annotations=_READ)(list_tasks)
     server.tool(title="Task details", annotations=_READ)(get_task)
     server.tool(title="Documents", annotations=_READ)(list_documents)
+    server.prompt(name="approvals", title="What's waiting on me")(approvals_prompt)
+    server.prompt(name="weekly_review", title="Weekly review")(weekly_review_prompt)
+    server.prompt(name="what_can_my_team_do", title="What can my team do?")(team_capabilities_prompt)
+    server.prompt(name="delegate", title="Give my team a task")(delegate_prompt)
+    server.prompt(name="plan_next_weeks_posts", title="Plan next week's posts")(content_week_prompt)
     return server
 
 

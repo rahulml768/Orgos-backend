@@ -473,3 +473,19 @@ def test_a_document_link_is_only_given_when_it_opens_without_agentra_sign_in(mon
     by_id = {d["id"]: d for d in workspace.documents(p)}
     assert by_id["d1"]["url"] is None and by_id["d1"]["open_in_app"].endswith("/documents")
     assert by_id["d2"]["url"] == "https://docs.google.com/presentation/d/x"
+
+
+def test_a_new_user_gets_ready_made_prompts(store, principal):
+    async def scenario(client):
+        _, tokens, _, _ = await _connect(client, store)
+        token = tokens["access_token"]
+        listed = (await _rpc(client, token, "prompts/list", rid=2)).json()["result"]["prompts"]
+        names = {p["name"] for p in listed}
+        assert {"approvals", "weekly_review", "what_can_my_team_do", "delegate",
+                "plan_next_weeks_posts"} <= names
+        got = (await _rpc(client, token, "prompts/get",
+                          {"name": "delegate", "arguments": {"task": "write a launch email"}}, rid=3)).json()
+        text = got["result"]["messages"][0]["content"]["text"]
+        assert "write a launch email" in text
+
+    _run(store, scenario)
