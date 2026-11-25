@@ -1055,9 +1055,77 @@ class EmployeeAgent:
 
     def _plan_shortfall(self) -> list[str]:
         """Planned tools that were never called. The check that turns a plan into
-        coverage - compared against what actually ran, not what the agent says it did."""
+        coverage - compared against what actually ran, not what the agent says it did.
+
+        A question back to a person is never owed. Asking is what an agent does when the
+        work cannot find something out for itself, so a plan that names `clarify` records
+        a maybe, not a step the job needs - and holding the agent to it forces a question
+        it already decided it did not have to ask. Measured: Noa planned only `clarify`,
+        wrote the whole tracking plan instead, was made to call a tool, and the turn ended
+        on "the plan is fully detailed above" - which became the deliverable. It would
+        also have contradicted the ask guard in `_execute`, which refuses an ask while
+        planned steps are unrun: the ask itself would have been the unrun step."""
         called = {k.split("|", 1)[0] for k in (getattr(self, "_call_cache", None) or {})}
-        return [p for p in (getattr(self, "_plan", None) or []) if p not in called]
+        return [p for p in (getattr(self, "_plan", None) or [])
+                if p not in called and p not in self._ASK_TOOLS]
+
+    def _settle_after_nudge(self, task: str, draft: str, later: str) -> str:
+        """Which text is the deliverable when the agent was stopped once mid-answer.
+
+        Before the nudge it wrote `draft`; after it, `later`. The reader sees one message,
+        so `later` alone is right only when it is itself the complete answer - a revision
+        that supersedes the draft (a preflight that failed, a figure the tool corrected).
+        When it is a note ABOUT the draft ("the plan is detailed above", "I dropped the
+        audit because..."), delivering it alone throws the work away.
+
+        That is a reading of the two texts, so the model makes it, as a named choice code
+        branches on - not a length ratio, which cannot tell a short correction from a
+        short shrug. The question asked is the reader's: with ONLY the second message,
+        do they have the answer? Asked as "is it a note or a complete answer", the model
+        called a correction ("I did not launch - preflight failed") a note, which would
+        have shipped the overturned "launching now" draft beside it. Anything unclear
+        keeps both, newest last: an answer that repeats itself is a smaller fault than an
+        answer with the work missing."""
+        draft, later = (draft or "").strip(), (later or "").strip()
+        if not draft or draft == later:
+            return later or draft
+        if not later:
+            return draft
+        both = f"{draft}\n\n{later}"
+        import json as _json, re as _re
+        try:
+            resp = llm(
+                [{"role": "system", "content":
+                    "An assistant wrote a first message for a task, was asked to check its own "
+                    "plan, and then wrote a second message. The person who asked will be "
+                    "shown ONLY the second message unless you say they need the first too. "
+                    "Imagine them reading the second message alone, never having seen the "
+                    "first.\n"
+                    "- stands_alone: from the second message alone they know the outcome of "
+                    "the task. This includes a second message that corrects, overturns or "
+                    "replaces the first - the first is then out of date and must not be "
+                    "shown.\n"
+                    "- needs_first: the second message relies on the first being read - it "
+                    "points back to it, confirms it, or adds a remark to it - and the work "
+                    "the task asked for is only in the first.\n"
+                    'Reply with JSON only: {"second_message": "stands_alone" | "needs_first"}'},
+                 {"role": "user", "content":
+                    f"TASK:\n{self._job_text(task)[:600]}\n\n"
+                    f"FIRST MESSAGE ({len(draft)} characters):\n{draft[:2500]}\n\n"
+                    f"SECOND MESSAGE ({len(later)} characters):\n{later[:2500]}"}],
+                None, 0.0, 300, reasoning_effort="low",
+            )
+            txt = (resp.choices[0].message.content or "").strip()
+            m = _re.search(r"\{.*\}", txt, _re.S)
+            choice = str((_json.loads(m.group(0)) if m else {}).get("second_message") or "")
+        except Exception as e:
+            log.warning(f"settle after nudge failed (keeping both): {e}")
+            return both
+        log.info(f"Agent[{self.node.get('role')}] answer after plan nudge: {choice or 'unclear'} "
+                 f"(draft {len(draft)} chars, later {len(later)} chars)")
+        if choice == "stands_alone":
+            return later
+        return both
 
     def _scope_always(self) -> tuple:
         """Tool names that must survive scoping no matter which family is open - the spine
@@ -1207,6 +1275,7 @@ class EmployeeAgent:
         self._call_cache = {}
         self._plan: list[str] = []
         self._plan_nudged = False
+        self._draft_before_nudge = ""
         self._run_failed = False
         # How many rounds this agent gets is NOT a fixed number. The loop already ends the
         # instant the agent stops asking for tools, so the WORK sets the real budget: a
@@ -1387,6 +1456,10 @@ class EmployeeAgent:
                     # hatch is intact and in the message below: run it, or run something
                     # else and say why this one turned out unnecessary.
                     self._force_next_tool = True
+                    # What it wrote before being stopped is often the whole deliverable.
+                    # Nobody but the model ever sees it, so the next reply cannot point
+                    # back at it - and when it does anyway, `_settle_after_nudge` keeps it.
+                    self._draft_before_nudge = text
                     log.info(f"Agent[{self.node.get('role')}] stopping with plan "
                              f"shortfall: {missing} - requiring a tool on the next call")
                     messages.append(_msg_to_dict(msg))
@@ -1395,7 +1468,9 @@ class EmployeeAgent:
                         "Run what the job still needs now. If one of them turned out to be "
                         "unnecessary, drop it and say so plainly in your answer - just do "
                         "not leave the job short of what you said it needed without "
-                        "telling the reader."})
+                        "telling the reader. The reader never sees what you wrote before "
+                        "this message: your next answer is the one delivered, so it must "
+                        "hold the complete work and never point to 'above'."})
                     continue
                 self._remember_workflow(task)
                 # The deterministic hand-back (2+ specialists, published reports) must win
@@ -1406,6 +1481,8 @@ class EmployeeAgent:
                 # meant this branch was effectively dead code.
                 det = self._deterministic_report_handback(delegations)
                 final = det if det is not None else (text or self._final_synthesis(messages, delegations))
+                if det is None and self._draft_before_nudge:
+                    final = self._settle_after_nudge(task, self._draft_before_nudge, final)
                 return self._result(final, actions, delegations)
 
             messages.append(_msg_to_dict(msg))
