@@ -138,7 +138,13 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
     prompt = (
         "You are reading a company's homepage for a short preview. Use ONLY what the page says. "
         "Never invent customers, numbers, results, prices or awards. If the page does not say "
-        "something, leave that field empty.\n\n"
+        "something, leave that field empty.\n"
+        "A page often SHOWS OTHER BUSINESSES: a sample customer, a demo of the product working on "
+        "someone else's company, a case study, a mock screen, example drafts. Those describe the "
+        "example, not this company. What this company sells, who it is for, and the post you write "
+        "come from the company's own words about itself - its title, description, main headings and "
+        "the copy that says what IT does - never from an example's subject. A software company "
+        "whose page shows a sample invoicing customer does not sell invoicing.\n\n"
         f"Website: {host}\nTitle: {page.get('title') or ''}\n"
         f"Description: {page.get('description') or ''}\n"
         f"Headings: {' | '.join(page.get('headings') or [])[:800]}\nPage text:\n{text}\n\n"
@@ -152,7 +158,9 @@ def _read_business(page: dict, host: str, failing: list[str], focus: str = "",
             "and give its number; never give the number of a photo of something the post does "
             "not mention.\n\n") if photos else "")
         + "Return JSON:\n"
-        '{"name": "the company name as the page writes it",\n'
+        '{"examples_on_page": ["each other business, sample customer or demo subject the page '
+        'shows as an example, a few words each; [] if none"],\n'
+        ' "name": "the company name as the page writes it",\n'
         ' "sells": "one plain sentence, under 20 words: what they sell and what it does",\n'
         ' "audience": "who it is for, under 10 words, empty if the page does not say",\n'
         ' "plan": {"<slug>": "what this person starts on this week"},\n'
