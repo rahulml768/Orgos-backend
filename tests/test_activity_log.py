@@ -155,7 +155,10 @@ def test_an_entry_names_the_person_and_knows_where_it_leads():
         ("Cora", "content lead", "Marketing", "/work/t9")
     assert activity_log.link_for("step", "s", {"session_id": "chat1"}) == "/chat/chat1"
     assert activity_log.link_for("task", "t1", {}) == "/work/t1"
-    assert activity_log.link_for("document", "d", {}) == "/documents"
+    # Straight into the file when we know which one; the list when we do not.
+    assert activity_log.link_for("document", "d", {}) == "/documents?doc=d"
+    assert activity_log.link_for("document", None, {}) == "/documents"
+    assert activity_log.link_for("playbook", None, {}) == "/playbook"
     assert activity_log.link_for("nothing", None, {}) is None
 
 

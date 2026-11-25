@@ -32,10 +32,37 @@ def _slide_count(output: dict | None) -> int:
     return n
 
 
+_MD_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_MD_RULE = re.compile(r"^\s*[-=*_|:\s]{3,}\s*$")
+
+
+def _plain_line(line: str) -> str:
+    """One markdown line as the words a person reads."""
+    line = re.sub(r"^\s{0,3}(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)", "", line)
+    line = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", line)          # links and images
+    line = re.sub(r"(\*\*|__|\*|_|`)(?=\S)(.+?)(?<=\S)\1", r"\2", line)   # emphasis, code
+    return " ".join(line.replace("**", "").split())
+
+
 def _preview_text(output: dict | None, description: str | None) -> str:
-    text = (output or {}).get("deliverable") or description or ""
-    text = re.sub(r"\s+", " ", text).strip()
-    return (text[:160] + "…") if len(text) > 160 else text
+    """The first readable lines of the deliverable for the Work list.
+
+    It was the raw first 160 characters, so a table-led deliverable showed as
+    '**Automation Flow** | Step | Trigger | ... |------|' - markup, not words. Table rows,
+    rules and empty lines are skipped; emphasis, headings, bullets and links are unwrapped.
+    """
+    raw = (output or {}).get("deliverable") or description or ""
+    words: list[str] = []
+    for line in raw.splitlines():
+        if _MD_TABLE_ROW.match(line) or _MD_RULE.match(line):
+            continue
+        plain = _plain_line(line)
+        if plain:
+            words.append(plain)
+        if sum(len(w) for w in words) >= 160:
+            break
+    text = " ".join(words)
+    return (text[:160].rstrip() + "…") if len(text) > 160 else text
 
 
 class WorkspaceService:

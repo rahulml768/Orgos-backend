@@ -90,9 +90,14 @@ def link_for(entity_type: str | None, entity_id: str | None, meta: dict) -> str 
         if meta.get("session_id"):
             return f"/chat/{meta['session_id']}"
         return "/work"
+    if entity_type == "document" and entity_id:
+        # Straight into the file, not the list it sits in - the Documents page opens ?doc= in
+        # its viewer.
+        return f"/documents?doc={entity_id}"
     return {
         "approval": "/approvals", "document": "/documents", "folder": "/documents",
-        "playbook": "/documents", "invitation": "/team", "department": "/departments",
+        # The playbook has its own page now; the Documents page no longer shows it.
+        "playbook": "/playbook", "invitation": "/team", "department": "/departments",
         "company": "/dashboard",
     }.get(entity_type or "")
 
