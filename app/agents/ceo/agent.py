@@ -6246,15 +6246,19 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         the SSE event loop responsive.
         """
         events: list[dict] = []
-        try:
-            claim = await asyncio.to_thread(self._unchecked_platform_claim, reply, actions)
-        except Exception as e:
-            log.debug(f"unchecked-claim stream check skipped: {e}")
+        # The two checks read the same reply and nothing of each other, so they run side by
+        # side: "done" (and with it the reply's cards) waits on the slower one, not on both.
+        # Measured with the primary model down: each fell through to a slower provider in
+        # turn, and a draft's Confirm card arrived 18 seconds after its text.
+        claim, did_claim = await asyncio.gather(
+            asyncio.to_thread(self._unchecked_platform_claim, reply, actions),
+            asyncio.to_thread(self._claimed_a_change, reply, actions),
+            return_exceptions=True)
+        if isinstance(claim, BaseException):
+            log.debug(f"unchecked-claim stream check skipped: {claim}")
             claim = ""
-        try:
-            did_claim = await asyncio.to_thread(self._claimed_a_change, reply, actions)
-        except Exception as e:
-            log.debug(f"change-claim stream check skipped: {e}")
+        if isinstance(did_claim, BaseException):
+            log.debug(f"change-claim stream check skipped: {did_claim}")
             did_claim = ""
         if did_claim and not claim:
             log.info(f"CeoAgent stream: reply reports work that never ran - "

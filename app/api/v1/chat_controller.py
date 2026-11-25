@@ -289,12 +289,33 @@ async def execute_action(
     # A confirmation belongs to the thread that proposed it, so it is open to whoever may
     # use that thread - and with no thread, only to someone who may act as the company.
     _guard_thread(rbac, company_id, body.session_id)
+    # Claimed in the thread before anything is sent, and the outcome written back to it -
+    # see services/integrations/chat_action_ledger.py.
+    import asyncio
+    from app.services.integrations.chat_action_ledger import ChatActionLedger
+    ledger, claim = None, None
+    if body.session_id:
+        try:
+            ledger = ChatActionLedger()
+            claim = await asyncio.to_thread(
+                ledger.begin, body.session_id, body.provider, body.action_name, body.props)
+        except Exception as e:      # the ledger is a record; failing to read it must not block a send
+            log.warning(f"chat action claim unavailable: {e}")
+            ledger, claim = None, None
+    if claim and claim.state == "sent":
+        return success(data={"success": True, "already_sent": True, "message": claim.note})
+    if claim and claim.state == "sending":
+        return success(data={"success": False, "in_flight": True,
+                             "error": "This is already being sent - give it a moment."})
     result = await container.integration_action.execute(
         company_id=company_id,
         provider=body.provider,
         action_name=body.action_name,
         props=body.props,
     )
+    if ledger and claim:
+        await asyncio.to_thread(ledger.finish, claim, body.session_id, body.provider,
+                                body.action_name, body.props, result)
 
     # A human just said yes to these exact words. That is the only evidence that can
     # earn "don't ask me again" - so it is recorded HERE, at the confirmation, and only
