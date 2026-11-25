@@ -100,6 +100,58 @@ class AnalyticsReportsService:
 
     # ── Google Analytics (GA4) ────────────────────────────────────────────────
 
+    async def _ga4_property(self, c, token: str, account_id: str, eu: str,
+                            site_hint: str | None) -> tuple[str | None, str | None, dict | None]:
+        """(property, display name, None) - or (None, None, the failure to return). With a
+        site hint, only a property whose web stream is that site counts. Shared by the single
+        report and the dashboard overview, which must agree on which property is 'ours'."""
+        provider = "google_analytics"
+        st, body = await self._proxy(
+            c, token, account_id, eu, "GET",
+            "https://analyticsadmin.googleapis.com/v1beta/accountSummaries")
+        if st == 403:
+            return None, None, self._scope_failure(provider, body)
+        prop, prop_name = self._first_property(body)
+        seen: list[str] = []   # stream sites we found, so a mismatch can be named
+        host = ""
+        if site_hint:
+            from urllib.parse import urlparse
+            host = (urlparse(site_hint if '://' in site_hint else 'https://' + site_hint).hostname or '').lower().removeprefix('www.')
+            prop, prop_name = None, None
+            candidates = [p for a in body.get('accountSummaries') or [] for p in a.get('propertySummaries') or []]
+            for candidate in candidates[:10]:
+                pid = candidate.get('property')
+                if not pid:
+                    continue
+                status, streams = await self._proxy(c, token, account_id, eu, 'GET',
+                    f'https://analyticsadmin.googleapis.com/v1beta/{pid}/dataStreams')
+                if status >= 400:
+                    continue
+                domains = [(urlparse(s.get('webStreamData', {}).get('defaultUri') or '').hostname or '').lower().removeprefix('www.')
+                           for s in streams.get('dataStreams') or []]
+                seen += [d for d in domains if d and d not in seen]
+                if host and host in domains:
+                    prop, prop_name = pid, candidate.get('displayName')
+                    break
+        if not prop:
+            if site_hint and seen:
+                # Name both sides. "No stream matched" sent the founder looking for a broken
+                # connection; the actual fix was renaming one URL in GA4 after a domain move.
+                error = (f"Google Analytics is connected, but its web stream is set up for "
+                         f"{', '.join(seen[:3])} and your website is {host}. In GA4 open Admin > "
+                         f"Data streams and change the stream URL to {host}.")
+            elif site_hint:
+                error = "No readable GA4 web stream matched the company website; no GA4 metrics were used."
+            else:
+                error = ("The connected Google account has no GA4 property, so there's "
+                         "nothing to report on yet. Connect a Google account that owns a "
+                         "GA4 property, or create one at analytics.google.com and add this "
+                         "site to it.")
+            return None, None, {"connected": True, "provider": provider, "resolved": True,
+                                "failure": "no_property", "error": error,
+                                **({"stream_sites": seen[:3]} if seen else {})}
+        return prop, prop_name, None
+
     async def ga4_report(
         self, company_id: str, *, days: int = 28,
         metrics: list[str] | None = None, dimensions: list[str] | None = None,
@@ -125,38 +177,9 @@ class AnalyticsReportsService:
                         "failure": "error", "error": "Couldn't reach the analytics service."}
 
             # 1. Resolve a property id from the account's own GA4 properties.
-            st, body = await self._proxy(
-                c, token, account_id, eu, "GET",
-                "https://analyticsadmin.googleapis.com/v1beta/accountSummaries")
-            if st == 403:
-                return self._scope_failure(provider, body)
-            prop, prop_name = self._first_property(body)
-            if site_hint:
-                from urllib.parse import urlparse
-                host = (urlparse(site_hint if '://' in site_hint else 'https://' + site_hint).hostname or '').lower().removeprefix('www.')
-                prop, prop_name = None, None
-                candidates = [p for a in body.get('accountSummaries') or [] for p in a.get('propertySummaries') or []]
-                for candidate in candidates[:10]:
-                    pid = candidate.get('property')
-                    if not pid:
-                        continue
-                    status, streams = await self._proxy(c, token, account_id, eu, 'GET',
-                        f'https://analyticsadmin.googleapis.com/v1beta/{pid}/dataStreams')
-                    if status >= 400:
-                        continue
-                    domains = [(urlparse(s.get('webStreamData', {}).get('defaultUri') or '').hostname or '').lower().removeprefix('www.')
-                               for s in streams.get('dataStreams') or []]
-                    if host and host in domains:
-                        prop, prop_name = pid, candidate.get('displayName')
-                        break
-            if not prop:
-                return {"connected": True, "provider": provider, "resolved": True,
-                        "failure": "no_property",
-                        "error": ("No readable GA4 web stream matched the company website; no GA4 metrics were used."
-                                  if site_hint else "The connected Google account has no GA4 property, so there's "
-                                  "nothing to report on yet. Connect a Google account that owns a "
-                                  "GA4 property, or create one at analytics.google.com and add this "
-                                  "site to it.")}
+            prop, prop_name, failure = await self._ga4_property(c, token, account_id, eu, site_hint)
+            if failure:
+                return failure
 
             # 2. Run the report directly against the GA4 Data API.
             pid = prop.split("/")[-1]
