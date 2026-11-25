@@ -523,7 +523,9 @@ _HANDLER_TOOLS = [
           ["entity"]),
     _tool("search_documents",
           "Search the company's own documents (uploaded pricing sheets, decks, policies, playbooks) by meaning and by words, and get the passages that answer the question, each with the document, version and section it came from.",
-          {"query": {"type": "string"}, "limit": {"type": "integer"}},
+          {"query": {"type": "string"},
+           "as_of": {"type": "string", "description": "documents only - YYYY-MM-DD to read the documents as they were on that date (an earlier version), not as they are now"},
+           "limit": {"type": "integer"}},
           ["query"]),
 ]
 
@@ -722,6 +724,9 @@ _FAMILY_TOOLS = [
            "query": {"type": "string"},
            "window_days": {"type": "integer",
                            "description": "timeline only - count recurrence within this many days"},
+           "as_of": {"type": "string",
+                     "description": "documents only - YYYY-MM-DD to read what the documents said "
+                                    "on that date (an earlier version), not what they say now"},
            "limit": {"type": "integer"}},
           ["kind", "query"]),
     _tool("resolve",

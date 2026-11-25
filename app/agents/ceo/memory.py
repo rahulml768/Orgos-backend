@@ -216,9 +216,11 @@ class MemoryMixin:
             limit = max(1, min(int(args.get("limit") or 6), 12))
         except (TypeError, ValueError):
             limit = 6
-        hits = search(self.company_id, query, k=limit)
+        as_of = (args.get("as_of") or "").strip() or None
+        hits = search(self.company_id, query, k=limit, as_of=as_of)
         return (
             {
+                "as_of": as_of,
                 "count": len(hits),
                 "passages": [{"text": h["content"], "source": h["citation"]} for h in hits],
                 "instruction": (

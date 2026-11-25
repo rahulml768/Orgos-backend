@@ -33,6 +33,8 @@ log = get_logger(__name__)
 ALLOWED_SUFFIXES = (".pdf", ".docx", ".pptx", ".txt", ".md", ".csv")
 MAX_BYTES = 10 * 1024 * 1024
 MAX_TEXT_CHARS = 40000
+#: What the knowledge base keeps of one document - every page of anything under MAX_BYTES.
+KB_TEXT_CHARS = 5_000_000
 
 MEMORY_TYPE = "company_document"
 
@@ -46,15 +48,18 @@ def safe_filename(name: str) -> str:
     return base[:80] or "document"
 
 
-def extract_text(filename: str, data: bytes) -> str:
-    """Plain text from an uploaded document. '' when nothing readable is in it."""
+def extract_text(filename: str, data: bytes, *, limit: int = MAX_TEXT_CHARS) -> str:
+    """Plain text from an uploaded document. '' when nothing readable is in it.
+
+    `limit` is MAX_TEXT_CHARS for the fact sheet, whose text goes to a model; the knowledge
+    base passes KB_TEXT_CHARS, because searching a long document is the whole point of it."""
     suffix = Path(filename).suffix.lower()
     text = ""
     try:
         if suffix in (".pdf", ".docx", ".txt", ".md"):
             # The résumé reader already handles these four, encrypted PDFs included.
             from app.services.hiring.candidate_document_service import extract_resume_text
-            text = extract_resume_text(filename, data, limit=MAX_TEXT_CHARS)
+            text = extract_resume_text(filename, data, limit=limit, max_pages=None)
         elif suffix == ".pptx":
             from pptx import Presentation
             deck = Presentation(io.BytesIO(data))
@@ -78,7 +83,7 @@ def extract_text(filename: str, data: bytes) -> str:
         log.warning(f"document text extract failed ({filename}): {e}")
         return ""
     text = re.sub(r"[ \t]+\n", "\n", text or "")
-    return re.sub(r"\n{3,}", "\n\n", text).strip()[:MAX_TEXT_CHARS]
+    return re.sub(r"\n{3,}", "\n\n", text).strip()[:limit]
 
 
 def document_header(filename: str) -> str:
@@ -101,7 +106,8 @@ def ingest(company_id: str, filename: str, data: bytes) -> dict:
     if len(data) > MAX_BYTES:
         raise ValueError("That file is over 10 MB - export a smaller version and try again.")
 
-    text = extract_text(name, data)
+    full_text = extract_text(name, data, limit=KB_TEXT_CHARS)
+    text = full_text[:MAX_TEXT_CHARS]
     if not text:
         raise ValueError(
             "We could not find any text in that file. If it is a scan or a picture of a "
@@ -122,7 +128,7 @@ def ingest(company_id: str, filename: str, data: bytes) -> dict:
         raise ValueError("Something went wrong saving what we read. Try again in a moment.")
 
     _remember_text(company_id, name, text)
-    _index_in_knowledge_base(company_id, name, text)
+    _index_in_knowledge_base(company_id, name, full_text)
     _close_site_question(company_id, name)
     log.info(f"document[{company_id[:8]}]: {name} -> {len(lines)} facts ({len(text)} chars)")
     return {"filename": name, "facts": lines, "chars": len(text)}

@@ -78,7 +78,26 @@ def complete_upload(file_id: str = Path(...), auth: dict = Depends(get_current_u
         store.delete(row["s3_key"])
         return error("That file is too large.", code="FILE_REFUSED", status_code=400)
     ready = _repo().mark_ready(company_id, file_id, found["size_bytes"], found["content_type"] or row["content_type"])
+    if row["area"] == "documents":
+        _index_for_search(company_id, row, found["size_bytes"], auth.get("user_id"))
     return success(data=_out(ready or row))
+
+
+def _index_for_search(company_id: str, row: dict, size_bytes: int, user_id: str | None) -> None:
+    """A document dropped on the Documents page becomes something Alex and the team can
+    search, in the background so the upload is not held up by reading and embedding it."""
+    import threading
+
+    def run():
+        try:
+            from app.services.knowledge_base.ingest import index_stored_file
+            index_stored_file(company_id, row["id"], row["filename"], row["s3_key"],
+                              size_bytes=size_bytes, created_by=user_id)
+        except Exception as e:  # noqa: BLE001 - the file is stored; only search is missing
+            from app.core.logger import get_logger
+            get_logger(__name__).warning(f"documents: {row['filename']} not indexed for search: {e}")
+
+    threading.Thread(target=run, name=f"kb-file-{row['id'][:8]}", daemon=True).start()
 
 
 @router.get("")
@@ -118,4 +137,12 @@ def delete_file(file_id: str = Path(...), auth: dict = Depends(get_current_user_
     if store.enabled():
         store.delete(row["s3_key"])
     _repo().remove(company_id, file_id)
+    if row["area"] == "documents":
+        # Deleted means deleted: the text indexed for search goes with the file.
+        try:
+            from app.services.knowledge_base.ingest import forget_stored_file
+            forget_stored_file(company_id, file_id)
+        except Exception as e:  # noqa: BLE001
+            from app.core.logger import get_logger
+            get_logger(__name__).warning(f"documents: search index not cleared for {file_id}: {e}")
     return success(data={"id": file_id}, message="File deleted")

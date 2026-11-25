@@ -23,15 +23,24 @@ DEFAULT_K = 8
 
 
 def search(company_id: str, query: str, *, k: int = DEFAULT_K,
-           document_ids: list[str] | None = None, store: KnowledgeStore | None = None) -> list[dict]:
+           document_ids: list[str] | None = None, as_of: str | None = None,
+           store: KnowledgeStore | None = None) -> list[dict]:
+    """`as_of` (YYYY-MM-DD or ISO time) reads the documents as they were then - the version
+    of each that was current at that moment - instead of as they are now."""
     store = store or PostgresKnowledgeStore()
     query = (query or "").strip()
     if not query:
         return []
     vec = embed_text(query)   # None while the provider rests: words alone still find things
     try:
-        candidates = store.hybrid_search(company_id, vec, query, EMBED_SPACE,
-                                         limit=CANDIDATES, document_ids=document_ids)
+        if as_of:
+            moment = as_of if "T" in as_of else f"{as_of}T23:59:59+00:00"
+            versions = store.versions_as_of(company_id, moment, document_ids)
+            candidates = store.search_versions(company_id, [v["id"] for v in versions], vec, query,
+                                               EMBED_SPACE, limit=CANDIDATES)
+        else:
+            candidates = store.hybrid_search(company_id, vec, query, EMBED_SPACE,
+                                             limit=CANDIDATES, document_ids=document_ids)
     except Exception as e:  # noqa: BLE001
         log.warning(f"kb search failed [{company_id[:8]}]: {e}")
         return []

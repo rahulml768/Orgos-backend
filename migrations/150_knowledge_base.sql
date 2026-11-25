@@ -135,6 +135,9 @@ begin
   -- pgvector >= 0.8: keep scanning the HNSW graph until enough rows pass the filters,
   -- so a small company is not starved by a large one. A no-op setting on older versions.
   perform set_config('hnsw.iterative_scan', 'relaxed_order', true);
+  -- The graph search returns at most ef_search rows (default 40); we ask for up to
+  -- p_dense_k (50), so the default silently capped every dense result list.
+  perform set_config('hnsw.ef_search', greatest(100, p_dense_k * 2)::text, true);
 
   return query
   with dense as (

@@ -137,7 +137,8 @@ def validate_resume_bytes(filename: str, data: bytes) -> str | None:
     return None
 
 
-def extract_resume_text(filename: str, data: bytes, *, limit: int = 20000) -> str:
+def extract_resume_text(filename: str, data: bytes, *, limit: int = 20000,
+                        max_pages: int | None = 40) -> str:
     """Best-effort plain text from a résumé, for auto-screening.
 
     Screening used to score only the profile JSON (email + that a file was attached),
@@ -158,7 +159,10 @@ def extract_resume_text(filename: str, data: bytes, *, limit: int = 20000) -> st
                     return ""
             parts: list[str] = []
             chars = 0
-            for i, page in enumerate(reader.pages[:40]):
+            # 40 pages is plenty for a résumé; company documents pass max_pages=None and are
+            # bounded by `limit` instead - a 120-page handbook is read to the end.
+            pages = reader.pages if max_pages is None else reader.pages[:max_pages]
+            for i, page in enumerate(pages):
                 try:
                     t = (page.extract_text() or "").strip()
                 except Exception:

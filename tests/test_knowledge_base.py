@@ -56,6 +56,11 @@ class FakeStore:
     def __init__(self):
         self.docs, self.versions, self.chunks = [], [], []
         self.ids = itertools.count(1)
+        self.clock = itertools.count(1)
+
+    def now(self):
+        """Strictly increasing ISO times, so 'before' and 'after' are unambiguous."""
+        return f"2026-11-{10 + next(self.clock):02d}T12:00:00+00:00"
 
     def _id(self):
         return f"id{next(self.ids)}"
@@ -75,7 +80,8 @@ class FakeStore:
 
     def create_version(self, document_id, company_id, version, content_hash, char_count, created_by):
         v = {"id": self._id(), "document_id": document_id, "company_id": company_id, "version": version,
-             "content_hash": content_hash, "status": "processing", "chunk_count": 0}
+             "content_hash": content_hash, "status": "processing", "chunk_count": 0,
+             "created_at": self.now(), "superseded_at": None}
         self.versions.append(v)
         return v
 
@@ -93,11 +99,53 @@ class FakeStore:
         for c in self.chunks:
             if c["document_id"] == v["document_id"]:
                 c["is_current"] = c["version_id"] == version_id
+        for other in self.versions:
+            if other["document_id"] == v["document_id"] and other is not v and not other["superseded_at"]:
+                other["superseded_at"] = self.now()
         v.update(status="ready", chunk_count=chunk_count)
         next(d for d in self.docs if d["id"] == v["document_id"])["current_version"] = v["version"]
 
     def fail(self, version_id, error):
         next(v for v in self.versions if v["id"] == version_id).update(status="failed", error=error)
+        self.chunks = [c for c in self.chunks if c["version_id"] != version_id]
+
+    def prune_versions(self, document_id, keep):
+        latest = self.latest_version(document_id)
+        if not latest or latest["version"] <= keep:
+            return 0
+        gone = {v["id"] for v in self.versions
+                if v["document_id"] == document_id and v["version"] <= latest["version"] - keep}
+        self.versions = [v for v in self.versions if v["id"] not in gone]
+        self.chunks = [c for c in self.chunks if c["version_id"] not in gone]   # cascade
+        return len(gone)
+
+    def delete_document(self, company_id, source_key):
+        d = self.find_document(company_id, source_key)
+        if not d:
+            return False
+        self.docs.remove(d)
+        self.versions = [v for v in self.versions if v["document_id"] != d["id"]]
+        self.chunks = [c for c in self.chunks if c["document_id"] != d["id"]]
+        return True
+
+    def versions_as_of(self, company_id, as_of_iso, document_ids=None):
+        best = {}
+        for v in self.versions:
+            if (v["company_id"] == company_id and v["status"] != "failed" and v["created_at"] <= as_of_iso
+                    and (not v["superseded_at"] or v["superseded_at"] > as_of_iso)
+                    and (not document_ids or v["document_id"] in document_ids)):
+                if v["document_id"] not in best or v["version"] > best[v["document_id"]]["version"]:
+                    best[v["document_id"]] = v
+        return list(best.values())
+
+    def search_versions(self, company_id, version_ids, embedding, query, embed_space, *, limit):
+        words = set(query.lower().split())
+        hits = [c for c in self.chunks if c["company_id"] == company_id and c["version_id"] in version_ids
+                and words & set(c["content"].lower().replace(",", " ").replace(".", " ").split())]
+        return [{"chunk_id": c["id"], "document_id": c["document_id"], "version": c["version"],
+                 "ordinal": c["ordinal"], "section": c["section"], "content": c["content"],
+                 "dense_rank": None, "sparse_rank": i + 1, "score": 1.0 / (61 + i)}
+                for i, c in enumerate(hits)][:limit]
 
     def unembedded(self, limit):
         return [c for c in self.chunks if c["embedding"] is None][:limit]
@@ -255,3 +303,59 @@ def test_alex_recall_documents_reaches_the_document_search():
     assert "documents" in recall["function"]["parameters"]["properties"]["kind"]["enum"]
     # Offered through recall only, not as a second, competing menu entry.
     assert "search_documents" not in names
+
+
+
+# ── Deletion, retention, history ───────────────────────────────────────────────
+
+def test_deleting_a_document_removes_every_version_of_its_text(embeds):
+    s = FakeStore()
+    ingest.ingest_text(C, "upload:pricing.pdf", "pricing.pdf", DOC, store=s)
+    ingest.ingest_text(C, "upload:pricing.pdf", "pricing.pdf", DOC.replace("14 days", "30 days"), store=s)
+    assert s.delete_document(C, "upload:pricing.pdf")
+    assert s.chunks == [] and s.versions == [] and s.docs == []
+
+
+def test_only_the_newest_versions_keep_their_text(embeds, monkeypatch):
+    monkeypatch.setattr(ingest, "KEEP_VERSIONS", 2)
+    s = FakeStore()
+    for days in (10, 20, 30, 40):
+        ingest.ingest_text(C, "upload:p.pdf", "p.pdf", DOC.replace("14 days", f"{days} days"), store=s)
+    assert sorted(v["version"] for v in s.versions) == [3, 4]
+    assert {c["version"] for c in s.chunks} == {3, 4}
+
+
+def test_a_failed_version_leaves_no_text_behind(embeds, monkeypatch):
+    s = FakeStore()
+    ingest.ingest_text(C, "upload:p.pdf", "p.pdf", DOC, store=s)
+    real_activate = s.activate
+    monkeypatch.setattr(s, "activate", lambda *a: (_ for _ in ()).throw(RuntimeError("db down")))
+    with pytest.raises(RuntimeError):
+        ingest.ingest_text(C, "upload:p.pdf", "p.pdf", DOC + "\nMore.", store=s)
+    failed = s.latest_version(s.docs[0]["id"])
+    assert failed["status"] == "failed"
+    assert not [c for c in s.chunks if c["version_id"] == failed["id"]]
+
+
+def test_as_of_reads_the_document_as_it_was_then(embeds, monkeypatch):
+    monkeypatch.setattr(retrieval, "embed_text", lambda q: None)
+    s = FakeStore()
+    ingest.ingest_text(C, "upload:p.pdf", "p.pdf", DOC, store=s)                       # v1: 14 days
+    between = s.now()
+    ingest.ingest_text(C, "upload:p.pdf", "p.pdf", DOC.replace("14 days", "30 days"), store=s)  # v2
+    now_hits = retrieval.search(C, "refunds days", store=s, k=1)
+    then_hits = retrieval.search(C, "refunds days", store=s, k=1, as_of=between)
+    assert "30 days" in now_hits[0]["content"] and "(v2)" in now_hits[0]["citation"]
+    assert "14 days" in then_hits[0]["content"] and "(v1)" in then_hits[0]["citation"]
+
+
+def test_a_documents_page_upload_is_indexed_and_unreadable_files_are_skipped(monkeypatch):
+    from app.services.object_storage import object_store
+    calls = []
+    monkeypatch.setattr(object_store, "get_bytes", lambda key: b"# Policy\n\nRefunds within 14 days.")
+    monkeypatch.setattr(ingest, "ingest_text", lambda *a, **k: calls.append((a, k)) or {"status": "created"})
+    assert ingest.index_stored_file(C, "f1", "policy.md", "k/policy.md", size_bytes=40)["status"] == "created"
+    assert calls[0][0][1] == "file:f1"
+    assert ingest.index_stored_file(C, "f2", "photo.png", "k/photo.png") is None
+    assert ingest.index_stored_file(C, "f3", "huge.pdf", "k/huge.pdf", size_bytes=10**9) is None
+    assert len(calls) == 1
