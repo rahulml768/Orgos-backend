@@ -95,6 +95,113 @@ def _role_name(slug: str | None) -> str:
     return " ".join(w.upper() if w.lower() in _ACRONYMS else w.capitalize() for w in words)
 
 
+#: How recently an employee must have run a tool to be shown as working. A step's tool calls
+#: come seconds apart, and an LLM turn between two of them is well under a minute; five
+#: minutes of silence means the run has ended (or died), whatever any status column says.
+LIVE_WINDOW = timedelta(minutes=5)
+#: How far back the brief a running employee was handed is looked for - one long request.
+_BRIEF_WINDOW = timedelta(hours=3)
+
+
+def _team_of(company_id: str, depts: set[str] | None) -> dict[str, str]:
+    """Employee name (casefolded) -> team name, for the teams this viewer can see."""
+    try:
+        teams = {d["id"]: d.get("name") for d in (supabase.table("departments").select("id, name")
+                 .eq("company_id", company_id).execute().data or [])
+                 if depts is None or str(d["id"]) in depts}
+        if not teams:
+            return {}
+        people = (supabase.table("department_employees").select("name, department_id")
+                  .in_("department_id", list(teams)).eq("is_active", True).execute().data or [])
+        return {str(p["name"]).strip().casefold(): teams[p["department_id"]]
+                for p in people if p.get("name") and p.get("department_id") in teams}
+    except Exception as e:
+        log.warning(f"week: team roster not read: {e}")
+        return {}
+
+
+def live_now(company_id: str, depts: set[str] | None, *, now: datetime | None = None) -> list[dict]:
+    """Who is working this minute, and on what - from the tools they are running.
+
+    A task's status cannot say this. Alex's delegations write their Work item only once the
+    specialist has finished, as "in_progress" meaning "handed back, not closed yet" (the Work
+    page reads it that way); a plan step's item is written after its run too. So "in_progress"
+    had everyone who ever handed something back shown as "Working on: ..." for days. A tool
+    call in `agent_runs` within the last few minutes is the one signal that someone is
+    actually running."""
+    now = now or datetime.now(timezone.utc)
+    team_of = _team_of(company_id, depts)
+    if not team_of:
+        return []
+    try:
+        recent = (supabase.table("agent_runs").select("created_at, run_id, agent_role, agent_name, tool")
+                  .eq("company_id", company_id).gte("created_at", (now - LIVE_WINDOW).isoformat())
+                  .order("created_at", desc=True).limit(300).execute().data or [])
+    except Exception as e:
+        log.warning(f"week: live activity not read: {e}")
+        return []
+    latest: dict[str, dict] = {}
+    for r in recent:                      # newest first: the first row per person is their latest
+        key = str(r.get("agent_name") or "").strip().casefold()
+        if key in team_of and key not in latest:
+            latest[key] = r
+    if not latest:
+        return []
+    briefs = _briefs(company_id, {r.get("run_id") for r in latest.values() if r.get("run_id")}, now)
+    from app.agents.base import _tool_activity_label
+    out = []
+    for key, r in latest.items():
+        brief = briefs.get((r.get("run_id"), str(r.get("agent_role") or "")))
+        out.append({"who": r.get("agent_name"), "team": team_of[key], "since": r.get("created_at"),
+                    "title": brief or "", "doing": _tool_activity_label(str(r.get("tool") or ""), {})})
+    return out
+
+
+def _briefs(company_id: str, run_ids: set[str], now: datetime) -> dict[tuple, str]:
+    """(run_id, role) -> the brief that role was handed in that run, from the delegation row."""
+    if not run_ids:
+        return {}
+    try:
+        rows = (supabase.table("agent_runs").select("created_at, run_id, target_role, detail")
+                .eq("company_id", company_id).in_("run_id", list(run_ids))
+                .gte("created_at", (now - _BRIEF_WINDOW).isoformat())
+                .order("created_at", desc=True).limit(200).execute().data or [])
+    except Exception as e:
+        log.warning(f"week: briefs not read: {e}")
+        return {}
+    out: dict[tuple, str] = {}
+    for r in rows:
+        if r.get("target_role") and r.get("detail"):
+            out.setdefault((r.get("run_id"), str(r["target_role"])), str(r["detail"]).strip())
+    return out
+
+
+def worked_this_week(company_id: str, since: str, depts: set[str] | None) -> list[dict]:
+    """What each person handed back since Monday: how many pieces, and the latest one.
+
+    Counted from the Work items, each written once a piece of work came back - so the count
+    is pieces delivered, whether or not the founder has closed them yet."""
+    try:
+        rows = (supabase.table("tasks").select("title, assigned_to, department_id, created_at, departments(name)")
+                .eq("company_id", company_id).gte("created_at", since)
+                .order("created_at", desc=True).limit(500).execute().data or [])
+    except Exception as e:
+        log.warning(f"week: work handed back not read: {e}")
+        return []
+    people: dict[tuple, dict] = {}
+    for t in rows:
+        if depts is not None and str(t.get("department_id") or "") not in depts:
+            continue
+        who = str(t.get("assigned_to") or "").strip()
+        if not who:
+            continue
+        team = (t.get("departments") or {}).get("name")
+        p = people.setdefault((who.casefold(), team), {"who": who, "team": team, "count": 0,
+                                                       "last": t.get("title") or "", "at": t.get("created_at")})
+        p["count"] += 1
+    return list(people.values())
+
+
 class WeekService:
 
     def get_week(self, company_id: str, *, rbac: dict | None = None) -> dict:
@@ -135,9 +242,8 @@ class WeekService:
             "waiting": len(waiting),
             "done": done[:8],
             "results": {**counts, **_traffic(company_id, start, depts is None)},
-            "working": [{"title": t["title"], "who": _role_name(t.get("assigned_to")),
-                         "team": (t.get("departments") or {}).get("name"), "since": t.get("updated_at")}
-                        for t in working[:6]],
+            "working": live_now(company_id, depts),
+            "worked": worked_this_week(company_id, since, depts),
         }
 
     @staticmethod

@@ -482,3 +482,20 @@ def test_the_teams_files_become_links_to_the_app_file_page():
     assert "Ad copy (v2) (HTML)" in lines[1]
     assert "(XLSX)" in lines[2]
     assert file_links_markdown([]) == ""
+
+
+def test_a_step_sent_back_keeps_its_work_item_so_it_can_be_settled(monkeypatch):
+    """Measured: Noa's step was sent back, ended blocked, and its Work item stayed
+    in_progress - the merged result had dropped work_task_id, so nothing settled it."""
+    first = {**CLAIM, "team": {**CLAIM["team"], "work_task_id": "task-1"}}
+    for verdicts, second in (
+        ([{"delivered": "only_a_claim", "missing": ["the copy"]},
+          {"delivered": "the_work", "missing": []}], REAL),                       # done
+        ([{"delivered": "part", "missing": ["email copy"]},
+          {"delivered": "part", "missing": ["email copy"]}], CLAIM),              # still missing
+        ([{"delivered": "only_a_claim", "missing": ["the copy"]}],
+         {"status": "blocked", "summary": "Gmail is not connected", "team": {}}),  # blocked
+    ):
+        runner, _ = _runner(monkeypatch, verdicts, second=second)
+        out = runner._made_good({"id": "co"}, S, [S], first, NOW)
+        assert out["team"]["work_task_id"] == "task-1", out["status"]

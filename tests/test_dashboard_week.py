@@ -27,6 +27,8 @@ def _setup(monkeypatch, tables, memory, goal=None):
         return goal or {}
 
     monkeypatch.setattr(ws.WeekService, "_rows", staticmethod(rows))
+    monkeypatch.setattr(ws, "live_now", lambda company_id, depts: [])
+    monkeypatch.setattr(ws, "worked_this_week", lambda company_id, since, depts: [])
     monkeypatch.setattr(ws.WeekService, "_company", staticmethod(lambda cid: {"name": "Acme"}))
     monkeypatch.setattr("app.repositories.memory_repository.MemoryRepository", lambda: memory)
     monkeypatch.setattr("app.services.departments.marketing_setup.ask_json", ask)
@@ -60,7 +62,8 @@ def test_the_week_is_counted_from_rows_and_traffic_is_not_connected_rather_than_
     assert week["results"] == {"tasks_done": 2, "approved": 1, "leads_new": 3, "traffic": None}
     assert week["waiting"] == 1
     assert [d["title"] for d in week["done"]] == ["LinkedIn post", "Email 20 plumbers", "Blog post on invoicing"]
-    assert week["working"][0]["who"] == "SEO Specialist"
+    # An in_progress task is work handed back and not yet closed - nobody is running it.
+    assert week["working"] == [] and week["worked"] == []
     targets = {t["metric"]: t for t in week["goal"]["targets"]}
     assert targets["tasks_done"]["current"] == 2 and targets["tasks_done"]["pct"] == 50
     assert targets["leads_new"]["pct"] == 50

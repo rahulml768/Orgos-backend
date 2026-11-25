@@ -620,7 +620,11 @@ class InitiativeRunner:
             second = again.get("team") or {}
             team = {"makers": list(dict.fromkeys((team.get("makers") or []) + (second.get("makers") or []))),
                     "sections": "\n\n".join(x for x in (team.get("sections"), second.get("sections")) if x),
-                    "files": (team.get("files") or []) + (second.get("files") or [])}
+                    "files": (team.get("files") or []) + (second.get("files") or []),
+                    # The step's Work item, which `_tell` settles. Dropped here, every step
+                    # that was sent back left its owner "Working on: ..." for good - Noa's
+                    # blocked tracking-plan step was still in_progress two days later.
+                    "work_task_id": second.get("work_task_id") or team.get("work_task_id")}
             if again.get("status") == "blocked":
                 # Trying the missing work can uncover a real external dependency. Keep
                 # everything both runs produced and say what actually stopped this one.
