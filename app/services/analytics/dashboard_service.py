@@ -7,10 +7,21 @@ log = get_logger(__name__)
 class DashboardService:
 
     def get_dashboard(self, company_id: str, *, rbac: dict | None = None, user_id: str | None = None) -> dict:
-        departments = self._get_departments(company_id)
-        pending_approvals = self._get_pending_approvals(company_id)
-        recent_tasks = self._get_recent_tasks(company_id)
-        ai_employees = self._count_ai_employees(company_id)
+        # Independent reads, sent together rather than one after another - the dashboard's
+        # first panel waited on all of them in a row.
+        from concurrent.futures import ThreadPoolExecutor
+        full = not rbac or rbac.get("is_full_access")
+        scoped = None if full else list(rbac.get("department_ids") or [])
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            f_departments = pool.submit(self._get_departments, company_id)
+            f_approvals = pool.submit(self._get_pending_approvals, company_id)
+            f_tasks = pool.submit(self._get_recent_tasks, company_id)
+            f_employees = pool.submit(self._count_ai_employees, company_id)
+            f_in_progress = pool.submit(self._count_tasks_in_progress, company_id, department_ids=scoped)
+        departments = f_departments.result()
+        pending_approvals = f_approvals.result()
+        recent_tasks = f_tasks.result()
+        ai_employees = f_employees.result()
 
         if rbac and not rbac.get("is_full_access"):
             allowed = set(rbac.get("department_ids") or [])
@@ -32,10 +43,7 @@ class DashboardService:
             "active_departments": len(active_departments),
             "ai_employees": ai_employees,
             "pending_approvals": len(pending_approvals),
-            "tasks_in_progress": self._count_tasks_in_progress(
-                company_id,
-                department_ids=None if (not rbac or rbac.get("is_full_access")) else list(rbac.get("department_ids") or []),
-            ),
+            "tasks_in_progress": f_in_progress.result(),
         }
 
         log.info(f"Dashboard loaded for company {company_id}: {len(departments)} depts, {ai_employees} employees")

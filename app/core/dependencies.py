@@ -19,12 +19,19 @@ _PROFILE_TTL = 60   # seconds
 _SESSION_TTL  = 30  # seconds
 _profile_cache: dict[str, tuple[float, dict]] = {}
 _session_cache: dict[str, tuple[float, dict]] = {}
+# The role/permission context, keyed (company_id, user_id). Three queries on every request -
+# membership, permissions, department authority - and the dashboard opens ~10 requests at
+# once, so one page load re-read the same three rows ten times. Same TTL as the session.
+_RBAC_TTL = 30  # seconds
+_rbac_cache: dict[tuple[str, str], tuple[float, dict]] = {}
 
 
 def _bust_session_cache(user_id: str) -> None:
     """Call after any write that changes the session (onboarding, workspace switch)."""
     _session_cache.pop(user_id, None)
     _profile_cache.pop(user_id, None)
+    for key in [k for k in _rbac_cache if k[1] == user_id]:
+        _rbac_cache.pop(key, None)
 
 
 async def get_current_user(
@@ -148,10 +155,19 @@ async def get_optional_user(
 
 
 def get_rbac_context(auth: dict = Depends(get_current_user_with_session)) -> dict:
+    import copy
     company_id = auth["session"]["active_company_id"]
     user_id = auth["user_id"]
-    ctx = RbacService().get_access_context(company_id, user_id)
-    return RbacService().enrich_context(ctx, user_id)
+    key = (str(company_id), str(user_id))
+    hit = _rbac_cache.get(key)
+    if hit and (_time.time() - hit[0]) < _RBAC_TTL:
+        return copy.deepcopy(hit[1])        # a handler that edits its copy cannot edit the cache
+    ctx = RbacService().enrich_context(RbacService().get_access_context(company_id, user_id), user_id)
+    # Only a real membership is kept. "No role" is what a person sees in the seconds before
+    # their invite or onboarding lands - cached, it would lock them out for the TTL.
+    if ctx.get("role"):
+        _rbac_cache[key] = (_time.time(), copy.deepcopy(ctx))
+    return ctx
 
 
 def require_permission(ctx: dict, slug: str) -> None:

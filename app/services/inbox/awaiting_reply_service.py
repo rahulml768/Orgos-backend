@@ -141,44 +141,39 @@ class AwaitingReplyService:
             return []
 
         try:
-            from app.repositories.graph_repository import GraphRepository
-            graph = GraphRepository()
-        except Exception as e:
-            log.debug(f"awaiting-reply: graph unavailable: {e}")
-            return rows
-
-        try:
             from app.repositories.commitment_repository import CommitmentRepository
             open_all = CommitmentRepository().get_open(company_id, limit=200) or []
         except Exception as e:
             log.debug(f"awaiting-reply: commitments unavailable: {e}")
             open_all = []
 
+        # ONE READ FOR EVERYONE, not five per person. This ran person_by_email, get_by_id,
+        # edges out, edges in and the linked names for each row - sixty round trips for a
+        # dozen people - and the dashboard waited on all of them for one status line.
+        # The cards are the ones `waiting` already loaded; the links come in two queries.
+        cards = {r["address"]: self._card(company_id, r["address"]) for r in rows}
+        links = self._links(company_id, [c["id"] for c in cards.values() if c])
         for r in rows:
             r["works_on"] = []
             r["open_promises"] = [
                 str(c.get("description") or "")[:120] for c in open_all
                 if str(c.get("thread_id") or "") == r["thread_id"]][:4]
-            card = graph.person_by_email(company_id, r["address"])
+            card = cards.get(r["address"])
             if not card:
                 continue
             r["emails"] = [str(e) for e in ((card.get("attributes") or {}).get("emails") or [])]
-            try:
-                ctx = graph.neighbors(company_id, card["id"], depth=1)
-                ents, seen = ctx["entities"], set()
-                for e in ctx["edges"]:
-                    dst = ents.get(e["dst_id"], {}).get("name")
-                    # One line per thing they are connected to: four spellings of "wrote to
-                    # Rachel" is one fact, and a card that spends its space on that has no
-                    # room left for the project they are actually working on.
-                    if dst and dst not in seen:
-                        seen.add(dst)
-                        r["works_on"].append(
-                            {"relation": e["relation"].replace("_", " "), "what": dst})
-                    if len(r["works_on"]) >= 6:
-                        break
-            except Exception as e:
-                log.debug(f"awaiting-reply: context for {r['address']} skipped: {e}")
+            seen: set = set()
+            for e in links["edges"].get(card["id"], []):
+                dst = links["names"].get(e["dst_id"])
+                # One line per thing they are connected to: four spellings of "wrote to
+                # Rachel" is one fact, and a card that spends its space on that has no
+                # room left for the project they are actually working on.
+                if dst and dst not in seen:
+                    seen.add(dst)
+                    r["works_on"].append(
+                        {"relation": e["relation"].replace("_", " "), "what": dst})
+                if len(r["works_on"]) >= 6:
+                    break
         return rows
 
     def _contacts(self, company_id: str) -> dict[str, str]:
@@ -187,18 +182,63 @@ class AwaitingReplyService:
         Built from the graph rather than from the mailbox: a person card is only opened for
         a message a human wrote, so this inherits that filter for free.
         """
+        return {addr: (card.get("name") or "").strip()
+                for addr, card in self._cards(company_id).items()}
+
+    def _cards(self, company_id: str) -> dict[str, dict]:
+        """address -> person card, read once per instance (waiting and its context share it)."""
+        cached = getattr(self, "_cards_by_address", None)
+        if cached is not None and cached[0] == company_id:
+            return cached[1]
         try:
-            rows = (self._db.table("graph_entities").select("name,attributes")
+            rows = (self._db.table("graph_entities").select("id,name,attributes")
                     .eq("company_id", company_id).eq("type", "person")
                     .limit(300).execute().data or [])
         except Exception as e:
             log.warning(f"awaiting-reply: could not read contacts: {e}")
             return {}
-        out: dict[str, str] = {}
+        out: dict[str, dict] = {}
         for r in rows:
-            name = (r.get("name") or "").strip()
             for a in ((r.get("attributes") or {}).get("emails") or []):
                 addr = str(a).strip().lower()
                 if addr:
-                    out[addr] = name
+                    out[addr] = r
+        self._cards_by_address = (company_id, out)
         return out
+
+    def _card(self, company_id: str, address: str) -> dict | None:
+        return self._cards(company_id).get((address or "").strip().lower())
+
+    def _links(self, company_id: str, card_ids: list[str]) -> dict:
+        """Every card's links in both directions, and the names at their ends, in three reads.
+
+        {"edges": {card_id: [edge, ...]}, "names": {entity_id: name}} - the same edges the
+        one-card-at-a-time `neighbors(depth=1)` returned, outgoing first, up to 40 each way.
+        """
+        ids = sorted({i for i in card_ids if i})
+        if not ids:
+            return {"edges": {}, "names": {}}
+        cap = 40 * len(ids)
+        try:
+            out = (self._db.table("graph_edges").select("src_id, relation, dst_id")
+                   .eq("company_id", company_id).in_("src_id", ids).limit(cap).execute().data or [])
+            inc = (self._db.table("graph_edges").select("src_id, relation, dst_id")
+                   .eq("company_id", company_id).in_("dst_id", ids).limit(cap).execute().data or [])
+        except Exception as e:
+            log.debug(f"awaiting-reply: links unavailable: {e}")
+            return {"edges": {}, "names": {}}
+        edges: dict[str, list] = {}
+        for e in out:
+            edges.setdefault(e["src_id"], []).append(e)
+        for e in inc:
+            edges.setdefault(e["dst_id"], []).append(e)
+        ends = sorted({e["dst_id"] for e in out + inc} | set(ids))
+        names: dict[str, str] = {}
+        try:
+            for i in range(0, len(ends), 150):
+                for r in (self._db.table("graph_entities").select("id,name")
+                          .in_("id", ends[i:i + 150]).execute().data or []):
+                    names[r["id"]] = r.get("name") or ""
+        except Exception as e:
+            log.debug(f"awaiting-reply: linked names unavailable: {e}")
+        return {"edges": {k: v[:80] for k, v in edges.items()}, "names": names}

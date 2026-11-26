@@ -212,20 +212,33 @@ class WeekService:
         def visible(rows: list[dict]) -> list[dict]:
             return rows if depts is None else [r for r in rows if str(r.get("department_id") or "") in depts]
 
-        done_tasks = visible(self._rows(
-            "tasks", "id, title, assigned_to, department_id, updated_at, departments(name)",
-            company_id, status="done", since_col="updated_at", since=since, limit=100))
-        working = visible(self._rows(
-            "tasks", "id, title, assigned_to, department_id, updated_at, departments(name)",
-            company_id, status="in_progress", order="updated_at", limit=30))
-        approved = visible(self._rows(
-            "approvals", "id, title, type, department_id, reviewed_at, departments(name)",
-            company_id, status="approved", since_col="reviewed_at", since=since, limit=100))
-        waiting = visible(self._rows("approvals", "id, department_id", company_id, status="pending", limit=200))
-        # Leads belong to the company, not a department - only someone who sees everything
-        # is shown the count.
-        leads_new = len(self._rows("leads", "id", company_id, since_col="created_at", since=since,
-                                   limit=1000)) if depts is None else None
+        # Every read below is independent of the others, so they go out together: one page
+        # load used to wait on nine round trips in a row (plus Analytics when its cache was
+        # cold), and the week card was the last thing on the dashboard to appear.
+        from concurrent.futures import ThreadPoolExecutor
+        task_cols = "id, title, assigned_to, department_id, updated_at, departments(name)"
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            f_done = pool.submit(self._rows, "tasks", task_cols, company_id, status="done",
+                                 since_col="updated_at", since=since, limit=100)
+            f_working = pool.submit(self._rows, "tasks", task_cols, company_id,
+                                    status="in_progress", order="updated_at", limit=30)
+            f_approved = pool.submit(
+                self._rows, "approvals", "id, title, type, department_id, reviewed_at, departments(name)",
+                company_id, status="approved", since_col="reviewed_at", since=since, limit=100)
+            f_waiting = pool.submit(self._rows, "approvals", "id, department_id", company_id,
+                                    status="pending", limit=200)
+            # Leads belong to the company, not a department - only someone who sees
+            # everything is shown the count.
+            f_leads = (pool.submit(self._rows, "leads", "id", company_id, since_col="created_at",
+                                   since=since, limit=1000) if depts is None else None)
+            f_traffic = pool.submit(_traffic, company_id, start, depts is None)
+            f_live = pool.submit(live_now, company_id, depts)
+            f_worked = pool.submit(worked_this_week, company_id, since, depts)
+        done_tasks = visible(f_done.result())
+        working = visible(f_working.result())
+        approved = visible(f_approved.result())
+        waiting = visible(f_waiting.result())
+        leads_new = len(f_leads.result()) if f_leads is not None else None
 
         counts = {"tasks_done": len(done_tasks), "approved": len(approved), "leads_new": leads_new}
         done = sorted(
@@ -241,9 +254,9 @@ class WeekService:
             "goal": self._goal(company_id, start, counts, [t["title"] for t in working], full=depts is None),
             "waiting": len(waiting),
             "done": done[:8],
-            "results": {**counts, **_traffic(company_id, start, depts is None)},
-            "working": live_now(company_id, depts),
-            "worked": worked_this_week(company_id, since, depts),
+            "results": {**counts, **f_traffic.result()},
+            "working": f_live.result(),
+            "worked": f_worked.result(),
         }
 
     @staticmethod

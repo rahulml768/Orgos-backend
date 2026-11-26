@@ -25,6 +25,7 @@ import httpx
 
 from app.core.config import ZEROG_BASE_URL, ZEROG_LLM_API_KEY, ZEROG_LLM_MODEL
 from app.core.logger import get_logger
+from app.core.provider_rest import note_refusal, refuse_if_resting
 # The router returns the standard OpenAI response shape, so reuse the same lightweight
 # response shims the Gemini client already defines.
 from app.core.gemini_client import _Completion, _StreamChunk
@@ -83,11 +84,13 @@ class _CompletionsSync:
         tool_choice=None,
         **_,
     ) -> _Completion:
+        refuse_if_resting("zerog")
         payload = _build(model, messages or [], temperature, max_tokens, tools,
                          tool_choice)
         with httpx.Client(timeout=_TIMEOUT) as c:
             res = c.post(_ZEROG_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
+            note_refusal("zerog", res.status_code, res.text)
             log.error(f"0G error {res.status_code}: {res.text[:300]}")
             res.raise_for_status()
         data = res.json()
@@ -134,11 +137,13 @@ class _CompletionsAsync:
         if stream:
             return self._stream(model, messages or [], temperature, max_tokens, tools,
                                 tool_choice)
+        refuse_if_resting("zerog")
         payload = _build(model, messages or [], temperature, max_tokens, tools,
                          tool_choice)
         async with httpx.AsyncClient(timeout=_TIMEOUT) as c:
             res = await c.post(_ZEROG_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
+            note_refusal("zerog", res.status_code, res.text)
             log.error(f"0G error {res.status_code}: {res.text[:300]}")
             res.raise_for_status()
         log.info(f"0G async call OK (model={payload['model']})")
@@ -147,6 +152,7 @@ class _CompletionsAsync:
     def _stream(self, model, messages, temperature, max_tokens, tools, tool_choice):
         """Async generator yielding _StreamChunk objects (matches Groq's stream)."""
         async def _gen():
+            refuse_if_resting("zerog")
             payload = _build(model, messages, temperature, max_tokens, tools,
                              tool_choice)
             payload["stream"] = True
@@ -155,6 +161,7 @@ class _CompletionsAsync:
                                          json=payload) as resp:
                     if resp.status_code >= 400:
                         body = await resp.aread()
+                        note_refusal("zerog", resp.status_code, body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body))
                         log.error(f"0G stream error {resp.status_code}: {body[:300]}")
                         resp.raise_for_status()
                     async for line in resp.aiter_lines():

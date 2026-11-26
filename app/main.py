@@ -187,7 +187,6 @@ async def _heartbeat_loop():
     scheduling_replies = _service("scheduling replies",
                                   "app.services.scheduling.scheduling_reply_service",
                                   "SchedulingReplyService")
-    chase = _service("chase-ups", "app.services.outreach.chase_service", "ChaseService")
     declines = _service("declined invites", "app.services.scheduling.declined_invite_service",
                         "DeclinedInviteService")
     travel = _service("travel bookings", "app.services.travel_ingest_service",
@@ -513,13 +512,15 @@ async def _heartbeat_loop():
             if drafted.get("drafted") or drafted.get("failed"):
                 log.info(f"Inbound reply sweep: {drafted}")
 
-            # ── Chase-ups: telling people they have not been forgotten ───────
-            # The service walks companies itself, the way meeting prep does - the
-            # permission it needs is per mailbox, so there is no useful workspace-wide
-            # version of this. Off everywhere until a founder names that mailbox.
-            ch = await _step("chase-ups", chase, "run_for_all_companies") or {}
-            if ch.get("drafted"):
-                log.info(f"Chase-ups: {ch}")
+            # ── Chase-ups: NOT SCHEDULED ──────────────────────────────────────
+            # It drafted one fixed sentence - "your message hasn't been forgotten, I'm
+            # coming back to you shortly" - for everyone on the waiting list. The founder
+            # saw a queue of them, the same words to every thread, addressed to project-tool
+            # relay addresses (a platform message is answered on the platform, never by
+            # email to its relay). A sentence that answers nothing is exactly what the
+            # inbound drafter already refuses to raise; the waiting list still shows who is
+            # waiting, and a real reply is Alex's to draft. A card already raised still
+            # sends if approved - that goes through ApprovalService, not this sweep.
 
             # ── Declined invitations: the clearest signal the calendar has ────
             # Same ending as "I'm out Thursday" - a slot that is not happening and a

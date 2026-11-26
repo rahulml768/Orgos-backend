@@ -100,7 +100,7 @@ def test_the_review_reads_no_surfaced_mail_about_another_business(monkeypatch):
 def test_work_classified_before_the_question_existed_is_asked_once_more():
     src = open("app/services/inbox/mail_work_gate.py", encoding="utf-8").read()
     assert '.lt("mail_classified_at", self.RELEVANCE_FROM)' in src
-    assert gate.MailClassifier.RELEVANCE_FROM <= "2026-11-26T04:20:00+00:00"   # never after the release
+    assert gate.MailClassifier.RELEVANCE_FROM <= "2026-11-26T18:00:00+00:00"   # never after the release
 
 
 # ── what an unattended digest must not say ───────────────────────────────────────
@@ -143,3 +143,67 @@ def test_chat_caveats_never_reach_an_unattended_digest(unattended, shown):
     for line in ("Say \"check it\"", "say \"verify this\"", "Tell me what goes there"):
         assert (line in said) is shown
     assert any(e.get("type") == "action" for e in events)          # still recorded either way
+
+
+# ── who wrote it, and whose it is: asked on their own ────────────────────────
+# Measured: 58 of 60 threads on a waiting list were "platform_message" - a project tool's
+# "X commented", another firm's nightly campaign report, a "spreadsheet shared with you",
+# this product's own morning briefing - and each was then sent a holding reply.
+
+def test_mail_the_model_places_in_another_business_is_other_business(monkeypatch, our_co):
+    _model(monkeypatch, {"author": "person", "business": "another_business",
+                         "category": "platform_message", "why": "a client comment on another firm's project"}, [])
+    category, _ = gate.classify(NOTICE, company_id="co")
+    assert category == gate.OTHER_BUSINESS and category not in gate.PERSON
+
+
+def test_a_generated_notice_is_never_a_person_waiting(monkeypatch, our_co):
+    for claimed in ("platform_message", "person_waiting"):
+        _model(monkeypatch, {"author": "system", "business": "this_company",
+                             "category": claimed, "why": "a tool's activity notice naming a person"}, [])
+        category, _ = gate.classify(NOTICE, company_id="co")
+        assert category == "notification" and category not in gate.WORK | gate.PERSON
+
+
+def test_a_person_writing_about_this_company_is_still_a_person(monkeypatch, our_co):
+    _model(monkeypatch, {"author": "person", "business": "this_company",
+                         "category": "person_waiting", "why": "a customer asks about pricing"}, [])
+    assert gate.classify(NOTICE, company_id="co")[0] == "person_waiting"
+    _model(monkeypatch, {"author": "person", "business": "unclear",
+                         "category": "platform_message", "why": "a candidate wrote via a job site"}, [])
+    assert gate.classify(NOTICE, company_id="co")[0] == "platform_message"
+
+
+def test_the_model_is_asked_both_questions(monkeypatch, our_co):
+    calls = []
+    _model(monkeypatch, {"category": "other", "why": "-"}, calls)
+    gate.classify(NOTICE, company_id="co")
+    system = calls[0][0]["content"]
+    assert '"author": "person" | "system"' in system
+    assert '"business": "this_company" | "another_business" | "unclear"' in system
+
+
+def test_the_model_sees_which_mailbox_the_mail_lives_in(monkeypatch, our_co):
+    """A client of the founder's other firm, writing to that client's own group address, read
+    as this company's customer until the model was shown the mailbox it arrived in."""
+    calls = []
+    _model(monkeypatch, {"author": "person", "business": "another_business",
+                         "category": "person_waiting", "why": "-"}, calls)
+    gate.classify({**NOTICE, "mailbox": "founder@otherfirm.example", "to": "team@client.example"},
+                  company_id="co")
+    user = json.loads(calls[0][1]["content"])
+    assert user["owner_mailbox"] == "founder@otherfirm.example"
+    assert user["delivered_to"] == "team@client.example"
+    assert "owner_mailbox" in calls[0][0]["content"]
+
+
+def test_a_synced_row_passes_the_mailbox_it_was_read_from(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(gate, "classify", lambda source, company_id=None: (seen.update(source), ("notification", "-"))[1])
+    db = DB()
+    db.tables["inbound_emails"] = [{"id": "e1", "company_id": "co", "source": "inbox", "raw": {},
+                                    "forwarded_by": "founder@otherfirm.example",
+                                    "original_to": "team@client.example", "identity_status": "n/a"}]
+    monkeypatch.setattr("app.db.client.supabase", db)
+    gate.MailClassifier().classify_row(db.tables["inbound_emails"][0])
+    assert seen["mailbox"] == "founder@otherfirm.example" and seen["to"] == "team@client.example"

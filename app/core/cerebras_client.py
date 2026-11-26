@@ -18,6 +18,7 @@ import os
 
 from app.core.config import CEREBRAS_API_KEY
 from app.core.logger import get_logger
+from app.core.provider_rest import note_refusal, refuse_if_resting
 # Cerebras returns the standard OpenAI response shape, so reuse the same
 # lightweight response shims the Gemini client already defines.
 from app.core.gemini_client import _Completion, _StreamChunk
@@ -90,11 +91,13 @@ class _CompletionsSync:
         reasoning_effort=None,
         **_,
     ) -> _Completion:
+        refuse_if_resting("cerebras")
         payload = _build(model, messages or [], temperature, max_tokens, tools,
                          tool_choice, reasoning_effort)
         with httpx.Client(timeout=90) as c:
             res = c.post(_CEREBRAS_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
+            note_refusal("cerebras", res.status_code, res.text)
             log.error(f"Cerebras error {res.status_code} model={model}: {res.text[:300]}")
             res.raise_for_status()
         data = res.json()
@@ -137,11 +140,13 @@ class _CompletionsAsync:
         if stream:
             return self._stream(model, messages or [], temperature, max_tokens, tools,
                                 tool_choice, reasoning_effort)
+        refuse_if_resting("cerebras")
         payload = _build(model, messages or [], temperature, max_tokens, tools,
                          tool_choice, reasoning_effort)
         async with httpx.AsyncClient(timeout=90) as c:
             res = await c.post(_CEREBRAS_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
+            note_refusal("cerebras", res.status_code, res.text)
             log.error(f"Cerebras error {res.status_code} model={model}: {res.text[:300]}")
             res.raise_for_status()
         log.info(f"Cerebras async call OK (model={model})")
@@ -151,6 +156,7 @@ class _CompletionsAsync:
                 reasoning_effort=None):
         """Async generator yielding _StreamChunk objects (matches Groq's stream)."""
         async def _gen():
+            refuse_if_resting("cerebras")
             payload = _build(model, messages, temperature, max_tokens, tools,
                              tool_choice, reasoning_effort)
             payload["stream"] = True
@@ -158,6 +164,7 @@ class _CompletionsAsync:
                 async with client.stream("POST", _CEREBRAS_URL, headers=_headers(), json=payload) as resp:
                     if resp.status_code >= 400:
                         body = await resp.aread()
+                        note_refusal("cerebras", resp.status_code, body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body))
                         log.error(f"Cerebras stream error {resp.status_code} model={model}: {body[:300]}")
                         resp.raise_for_status()
                     async for line in resp.aiter_lines():
