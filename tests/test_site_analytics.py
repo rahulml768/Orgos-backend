@@ -124,3 +124,32 @@ def test_results_are_cached_per_company_and_window():
     assert len(r.calls) == n            # second read served from cache
     _overview(r, days=28)
     assert len(r.calls) > n             # a different window is its own read
+
+
+def test_an_aged_result_is_served_at_once_and_refreshed_behind_it(monkeypatch):
+    """The tab sat blank through every round of Google calls once the cache lapsed."""
+    r = FakeReports()
+    first = _overview(r)
+    n = len(r.calls)
+    key = ("c1", 7)
+    sas._cache[key] = (sas._cache[key][0] - sas.CACHE_SECONDS - 5, first)     # lapsed, not stale
+
+    async def read_twice():
+        svc = sas.SiteAnalyticsService(r)
+        served = await svc.overview("c1", 7)                  # no wait on Google
+        calls_when_served = len(r.calls)
+        await asyncio.gather(*list(sas._tasks))               # let the refresh behind it finish
+        return served, calls_when_served
+
+    served, calls_when_served = asyncio.run(read_twice())
+    assert served is first and calls_when_served == n         # answered from the old copy
+    assert len(r.calls) > n                                   # ...and a fresh read went out
+    assert sas._cache[key][1] is not first and key not in sas._refreshing
+
+
+def test_a_result_older_than_the_stale_window_is_read_fresh():
+    r = FakeReports()
+    first = _overview(r)
+    sas._cache[("c1", 7)] = (sas._cache[("c1", 7)][0] - sas.STALE_SECONDS - 5, first)
+    n = len(r.calls)
+    assert _overview(r) is not first and len(r.calls) > n

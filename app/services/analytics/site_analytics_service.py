@@ -22,7 +22,14 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 CACHE_SECONDS = 180
+#: Older than CACHE_SECONDS but younger than this, the last result is served AT ONCE and a
+#: fresh one is fetched behind it. The tab used to sit blank for the whole round of Google
+#: calls every time the cache had lapsed; the page re-reads every minute, so it catches up
+#: on its next read.
+STALE_SECONDS = 6 * 3600
 _cache: dict[tuple[str, int], tuple[float, dict]] = {}
+_refreshing: set[tuple[str, int]] = set()
+_tasks: set = set()                  # keeps background refreshes referenced until they finish
 
 
 def _num(v) -> float:
@@ -71,8 +78,28 @@ class SiteAnalyticsService:
         days = 28 if days > 7 else 7
         key = (company_id, days)
         hit = _cache.get(key)
-        if hit and not fresh and time.time() - hit[0] < CACHE_SECONDS:
-            return hit[1]
+        if hit and not fresh:
+            age = time.time() - hit[0]
+            if age < CACHE_SECONDS:
+                return hit[1]
+            if age < STALE_SECONDS:
+                if key not in _refreshing:
+                    _refreshing.add(key)
+                    task = asyncio.create_task(self._refresh(key, company_id, days))
+                    _tasks.add(task)
+                    task.add_done_callback(_tasks.discard)
+                return hit[1]
+        return await self._read(key, company_id, days)
+
+    async def _refresh(self, key: tuple[str, int], company_id: str, days: int) -> None:
+        try:
+            await self._read(key, company_id, days)
+        except Exception as e:  # noqa: BLE001 - the stale copy stays until the next try
+            log.warning(f"site analytics background refresh failed: {type(e).__name__}: {e}")
+        finally:
+            _refreshing.discard(key)
+
+    async def _read(self, key: tuple[str, int], company_id: str, days: int) -> dict:
         site = self._website(company_id)
         ga4, gsc = await asyncio.gather(self._ga4(company_id, days, site),
                                         self._gsc(company_id, days, site))
