@@ -78,6 +78,12 @@ class AwaitingReplyService:
         for tid, msg in newest.items():
             if tid in answered:
                 continue
+            # THE OWNER SPOKE LAST. The sent folder is synced now (source "sent"), so a reply
+            # written in the Gmail app is visible - and when it is the newest message in the
+            # thread, nobody is waiting on us. Measured: a client thread the founder answered
+            # from Gmail on the 25th stayed on this list, and on the dashboard, as "waiting".
+            if (msg.get("source") or "") == "sent":
+                continue
             # The verdict recorded for THIS message, not for its sender. Required to be
             # explicitly true: null means the ingest has not read it yet, and treating
             # unknown as correspondence is how an unread backlog arrives as false alarms.

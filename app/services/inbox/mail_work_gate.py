@@ -209,9 +209,80 @@ def about_this_company(company_id: str, rows: list[dict]) -> list[dict]:
     return [r for r in rows or [] if str(r.get("thread_id") or "") not in other]
 
 
+#: What a connected mailbox carries, in the founder's words - kept on that connection's config.
+#: "other_business": the mailbox is another firm's (the founder also works there). Unset: ask
+#: the model per message, as before.
+MAILBOX_SCOPE_KEY = "mail_scope"
+_SCOPE_TTL_S = 300
+_SCOPES: dict[str, tuple[float, dict[str, str]]] = {}
+_IDENTITY: dict[str, tuple[str, str]] = {}
+
+
+def mailbox_scope(company_id: str | None, mailbox: str | None) -> str:
+    """The scope the founder set for this mailbox, or "" when they have not said.
+
+    WHOSE MAILBOX IT IS IS A FACT ONLY THE FOUNDER HAS. Asked per message, the model read a
+    project tool's "New post: Google Ads Account Setup" - another firm's client project, in that
+    firm's mailbox - as this company's own team at work, and when asked outright whose mailbox
+    nucleoanalytics.com was it answered "this company". Code cannot infer it either: a product's
+    website and its email domain often differ, and this very company was renamed from another
+    name. So the founder says it once, per mailbox, and that is what is used.
+    """
+    addr = (mailbox or "").strip().lower()
+    if not (company_id and addr):
+        return ""
+    import time
+    hit = _SCOPES.get(company_id)
+    if not hit or time.monotonic() - hit[0] > _SCOPE_TTL_S:
+        scopes: dict[str, str] = {}
+        try:
+            from app.db.client import supabase
+            for r in (supabase.table("integrations").select("config")
+                      .eq("company_id", company_id).eq("provider", "gmail").execute().data or []):
+                cfg = r.get("config") or {}
+                scope = str(cfg.get(MAILBOX_SCOPE_KEY) or "").strip().lower()
+                if scope:
+                    for a in [cfg.get("primary_address"), *(cfg.get("addresses") or [])]:
+                        if a:
+                            scopes[str(a).strip().lower()] = scope
+        except Exception as e:
+            log.debug(f"mail work gate: mailbox scopes unavailable: {e}")
+            return ""                    # not cached: an outage must not read as "unset" for long
+        hit = _SCOPES[company_id] = (time.monotonic(), scopes)
+    return hit[1].get(addr, "")
+
+
+def names_this_company(company_id: str | None, source: dict) -> bool:
+    """Does the email itself name this company - by its name or its website's domain?"""
+    if not company_id:
+        return False
+    if company_id not in _IDENTITY:
+        name, domain = "", ""
+        try:
+            from urllib.parse import urlparse
+            from app.repositories.agent_repository import AgentRepository
+            co = AgentRepository().get_company(company_id) or {}
+            name = str(co.get("name") or "").strip().lower()
+            site = str(co.get("website") or "").strip().lower()
+            domain = (urlparse(site if "//" in site else f"//{site}").hostname or "").removeprefix("www.")
+        except Exception as e:
+            log.debug(f"mail work gate: company identity unavailable: {e}")
+            return True                  # unknown: never move mail out on a guess
+        _IDENTITY[company_id] = (name, domain)
+    name, domain = _IDENTITY[company_id]
+    text = " ".join(str(source.get(k) or "") for k in ("title", "content", "sender", "reply_to")).lower()
+    return bool((len(name) >= 3 and name in text) or (domain and domain in text))
+
+
 def classify(source: dict, *, company_id: str | None = None) -> tuple[str, str]:
     """(category, why) for one received message. Raises when the model cannot be asked,
     so the caller retries later instead of recording a verdict nobody reached."""
+    # A mailbox the founder said is another firm's: its mail is that firm's unless it names
+    # this company - decided without asking the model at all.
+    if (mailbox_scope(company_id, source.get("mailbox")) == OTHER_BUSINESS
+            and not names_this_company(company_id, source)):
+        return OTHER_BUSINESS, (f"in {source.get('mailbox')}, which the founder said is another "
+                                f"business's mailbox, and it does not name this company")
     evidence = {
         "this_company": this_company(company_id),
         "from": source.get("sender"),
@@ -297,7 +368,7 @@ class MailClassifier:
     #: it: a re-check lands before this moment again and would be asked every tick.
     #: Moved when author/business became their own answers (see `classify`): every recent
     #: verdict of work was reached without them and is asked once more.
-    RELEVANCE_FROM = "2026-11-26T18:00:00+00:00"
+    RELEVANCE_FROM = "2026-11-26T18:20:00+00:00"
     RECHECK_DAYS = 14
 
     def sweep(self) -> dict:

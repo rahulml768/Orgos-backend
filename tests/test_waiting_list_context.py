@@ -71,3 +71,16 @@ def test_the_context_is_a_few_reads_not_five_per_person(db):
     graph_reads = [t for t in db.reads if t in ("graph_entities", "graph_edges")]
     # contacts once, links out + in, the names at their ends - whatever the number of people.
     assert len(graph_reads) == 4, graph_reads
+
+
+def test_a_thread_the_owner_answered_from_gmail_is_not_waiting(db):
+    """Measured: a client thread the founder answered in the Gmail app (synced as source 'sent')
+    stayed on the waiting list, because only replies sent through us counted as answers."""
+    later = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    # First, as the real query returns it (newest first); the fake does not sort.
+    db.tables["inbound_emails"].insert(0, {**_mail(9, "founder@ourco.example", "Founder"),
+                                        "thread_id": "t1", "source": "sent", "received_at": later,
+                                        "mail_category": "person_waiting"})
+    svc = AwaitingReplyService()
+    svc._db = db
+    assert [r["who"] for r in svc.waiting("co")] == ["Asha Rao"]

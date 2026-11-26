@@ -100,7 +100,7 @@ def test_the_review_reads_no_surfaced_mail_about_another_business(monkeypatch):
 def test_work_classified_before_the_question_existed_is_asked_once_more():
     src = open("app/services/inbox/mail_work_gate.py", encoding="utf-8").read()
     assert '.lt("mail_classified_at", self.RELEVANCE_FROM)' in src
-    assert gate.MailClassifier.RELEVANCE_FROM <= "2026-11-26T18:00:00+00:00"   # never after the release
+    assert gate.MailClassifier.RELEVANCE_FROM <= "2026-11-26T18:20:00+00:00"   # never after the release
 
 
 # ── what an unattended digest must not say ───────────────────────────────────────
@@ -207,3 +207,46 @@ def test_a_synced_row_passes_the_mailbox_it_was_read_from(monkeypatch):
     monkeypatch.setattr("app.db.client.supabase", db)
     gate.MailClassifier().classify_row(db.tables["inbound_emails"][0])
     assert seen["mailbox"] == "founder@otherfirm.example" and seen["to"] == "team@client.example"
+
+
+# ── a mailbox the founder said is another firm's ──────────────────────────────
+# Measured: asked per message, the model read another firm's client-project post ("New post:
+# Google Ads Account Setup") as this company's team at work, and called that firm's mailbox
+# "this company's". The founder states it once per mailbox; that is what is used.
+
+@pytest.fixture
+def scoped(monkeypatch, our_co):
+    db = DB()
+    db.tables["integrations"] = [{"company_id": "co", "provider": "gmail", "config": {
+        "primary_address": "founder@otherfirm.example", "addresses": ["founder@otherfirm.example"],
+        "mail_scope": "other_business"}}]
+    monkeypatch.setattr("app.db.client.supabase", db)
+    monkeypatch.setattr(gate, "_SCOPES", {})
+    monkeypatch.setattr(gate, "_IDENTITY", {})
+    return db
+
+
+def test_mail_in_another_firm_s_mailbox_is_theirs_without_asking_the_model(monkeypatch, scoped):
+    calls = []
+    _model(monkeypatch, {"author": "person", "business": "this_company", "category": "platform_message", "why": "-"}, calls)
+    post = {**NOTICE, "mailbox": "founder@otherfirm.example", "title": "New post: Google Ads Account Setup",
+            "content": "Vivek posted: I linked Analytics to the new Ads account, please approve."}
+    category, why = gate.classify(post, company_id="co")
+    assert category == gate.OTHER_BUSINESS and "another business" in why
+    assert calls == []                                   # no model call spent on it
+
+
+def test_mail_there_that_names_this_company_is_still_read(monkeypatch, scoped):
+    calls = []
+    _model(monkeypatch, {"author": "person", "business": "this_company", "category": "person_waiting", "why": "-"}, calls)
+    for mention in ("Is Our Co taking new clinics?", "Saw ourco.example - can we talk?"):
+        post = {**NOTICE, "mailbox": "founder@otherfirm.example", "title": "Hello", "content": mention}
+        assert gate.classify(post, company_id="co")[0] == "person_waiting"
+    assert len(calls) == 2
+
+
+def test_a_mailbox_with_no_scope_is_asked_as_before(monkeypatch, scoped):
+    calls = []
+    _model(monkeypatch, {"author": "person", "business": "this_company", "category": "person_waiting", "why": "-"}, calls)
+    post = {**NOTICE, "mailbox": "founder@ourco.example", "content": "Can you send the invoice?"}
+    assert gate.classify(post, company_id="co")[0] == "person_waiting" and len(calls) == 1
