@@ -392,9 +392,53 @@ class BriefingService:
                     if data["has_content"] else None)
         if llm_text:
             llm_text = self._without_copied_times(llm_text, structured) or None
+        if llm_text:
+            llm_text = self._top_needs(llm_text)
         body = llm_text or self._template_briefing(data)
         evidence = (data.get('team') or {}).get('marketing_evidence')
         return body + ('\n\n' + evidence if evidence else '')
+
+    #: The most the morning asks of the founder at once. A list of six is a list nobody
+    #: starts; three, most important first, is a morning. The rest wait in the app.
+    TOP_NEEDS = 3
+    _NEEDS_HEADING = re.compile(r"^\s*[•\-]?\s*\*\*?\s*needs you\s*\*\*?\s*(?:[-–—:]\s*.*)?$", re.I)
+    _ANY_HEADING = re.compile(r"^\s*[•\-]?\s*\*\*?[^*\n]{2,60}?\*\*?\s*(?:[-–—:]\s*.*)?$")
+    _ITEM = re.compile(r"^\s{0,1}[-•]\s+\S")
+
+    @classmethod
+    def _top_needs(cls, text: str) -> str:
+        """Keep the first three items under *Needs you* and say how many more are waiting.
+
+        The count goes on the heading, not as a fourth line: a heading's trailing text is not
+        an item, so the subject ("3 things need you") and the body agree. Lines under an item
+        that are not items themselves belong to it and stay with it.
+        """
+        lines = (text or "").splitlines()
+        start = next((i for i, ln in enumerate(lines) if cls._NEEDS_HEADING.match(ln)), None)
+        if start is None:
+            return text
+        end = next((j for j in range(start + 1, len(lines))
+                    if cls._ANY_HEADING.match(lines[j]) and not cls._ITEM.match(lines[j])), len(lines))
+        items: list[list[str]] = []
+        tail: list[str] = []                       # blank lines closing the section
+        for ln in lines[start + 1:end]:
+            # The digest parser's rule, so the body and the subject count alike: a line
+            # indented three spaces belongs to the item above; anything else is an item.
+            if cls._ITEM.match(ln) or (ln.strip() and not re.match(r"^\s{3,}", ln)):
+                items.append([ln])
+            elif not ln.strip():
+                tail.append(ln)
+            elif items:
+                items[-1].extend(tail + [ln])
+                tail = []
+        if len(items) <= cls.TOP_NEEDS:
+            return text
+        more = len(items) - cls.TOP_NEEDS
+        # Short on purpose: past 60 characters the digest parser reads a heading as a sentence,
+        # and the section - with its count in the subject line - disappears.
+        heading = f"*Needs you* - the top three; {more} more in Agentra"
+        kept = [ln for item in items[:cls.TOP_NEEDS] for ln in item]
+        return "\n".join(lines[:start] + [heading] + kept + (tail or [""]) + lines[end:]).rstrip()
 
     #: What the other morning passes send to every channel but the inbox; this email carries them.
     CARRIED_KINDS = ("proactive", "weekly")
@@ -663,7 +707,8 @@ class BriefingService:
         "  *Today* - the schedule, if there is one. Times as given, who each meeting is "
         "with. Nothing else belongs here.\n"
         "  *Needs you* - things only THEY can do: a decision, an approval, a fact nobody "
-        "else has. Never your own work.\n"
+        "else has. Never your own work. The most important first, and at most three: "
+        "the rest wait in the app, and only the top three are shown.\n"
         "  *What the teams did* - what the teams' own records say happened since yesterday: "
         "emails sent (and any that bounced), companies found, mission steps handed back, what "
         "stopped them. Facts from the records only, the few that matter most.\n"
