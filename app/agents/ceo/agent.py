@@ -6272,8 +6272,11 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "described has not happened yet. Say \"go ahead\" and I will do it "
                 "properly.)_"
             )
-            reply += correction
-            events.append({"type": "token", "content": correction})
+            # Said to a person in the chat, never into an unattended digest: "say go ahead"
+            # reached a founder's morning email, addressed to nobody in the room.
+            if not getattr(self, "_tools_override", None):
+                reply += correction
+                events.append({"type": "token", "content": correction})
         if claim:
             log.info(f"CeoAgent stream: reply states an unchecked platform fact - {claim[:80]}")
             anomaly_action = {"type": "anomaly_detected",
@@ -6285,22 +6288,25 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "open your account to check. Say \"check it\" and I'll read the real "
                 "state before you act on this.)_"
             )
-            reply += caveat
-            events.append({"type": "token", "content": caveat})
+            # A chat caveat - see the correction above. The anomaly is still recorded.
+            if not getattr(self, "_tools_override", None):
+                reply += caveat
+                events.append({"type": "token", "content": caveat})
 
         flags = self._detect_anomalies(reply, actions)
         if flags:
             anomaly_action = {"type": "anomaly_detected", "flags": flags}
             actions.append(anomaly_action)
             events.append({"type": "action", "action": anomaly_action})
-            if "ungrounded_figures" in flags:
+            in_chat = not getattr(self, "_tools_override", None)
+            if "ungrounded_figures" in flags and in_chat:
                 caveat = (
                     "\n\n_(Note: figures above aren't from a verified source - "
                     "say \"verify this\" and I'll check live data before you act on them.)_"
                 )
                 reply += caveat
                 events.append({"type": "token", "content": caveat})
-            if "placeholder_leak" in flags:
+            if "placeholder_leak" in flags and in_chat:
                 # SAID, NOT JUST RECORDED. This flag was raised on a reply carrying
                 # "Learn more [link]" and nothing came of it - the founder read finished-
                 # looking copy with a hole in it. The neighbouring flag has appended a

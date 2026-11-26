@@ -73,10 +73,11 @@ class CommitmentRepository(BaseRepository):
                 query = query.eq("thread_id", thread_id)
             if since:
                 query = query.gte("created_at", since)
-            return query.order("created_at", desc=True).limit(limit).execute().data or []
+            rows = query.order("created_at", desc=True).limit(limit).execute().data or []
         except Exception as e:
             log.warning(f"Commitment open_from_email failed: {e}")
             return []
+        return _this_company_only(company_id, rows)
 
     def get_open(self, company_id: str, limit: int = 15) -> list:
         try:
@@ -94,10 +95,11 @@ class CommitmentRepository(BaseRepository):
                 .limit(limit)
                 .execute()
             )
-            return result.data or []
+            rows = result.data or []
         except Exception as e:
             log.warning(f"Commitment get_open failed: {e}")
             return []
+        return _this_company_only(company_id, rows)
 
     def get_by_status(self, company_id: str, status: str, limit: int = 30,
                       *, since: str | None = None, due_before: str | None = None) -> list:
@@ -162,3 +164,18 @@ class CommitmentRepository(BaseRepository):
         except Exception as e:
             log.warning(f"Commitment count_open failed: {e}")
             return 0
+
+
+def _this_company_only(company_id: str, rows: list) -> list:
+    """Promises read out of another business's mail stay out of this workspace.
+
+    One founder's mailbox carries more than one firm; a promise a client of the other firm
+    made ("correct the missing categories for three parts") reached this company's review
+    as an open item of its own. Decided by the thread the promise came from.
+    """
+    try:
+        from app.services.inbox.mail_work_gate import about_this_company
+        return about_this_company(company_id, rows)
+    except Exception as e:
+        log.debug(f"commitment relevance unavailable: {e}")
+        return rows

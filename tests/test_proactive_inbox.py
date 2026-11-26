@@ -45,6 +45,10 @@ class FakeTable:
         self.filters[f"lte:{col}"] = val
         return self
 
+    def or_(self, conditions):
+        self.filters["or"] = conditions
+        return self
+
     def order(self, *_a, **_k):
         return self
 

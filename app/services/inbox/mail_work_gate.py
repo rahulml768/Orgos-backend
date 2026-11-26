@@ -65,6 +65,11 @@ _SYSTEM = (
     "confirmations, 'complete your profile', 'your profile was viewed' - nothing to do.\n"
     "  receipt          - receipts, order and shipping updates, statements.\n"
     "  social           - reactions, follows and other social notifications.\n"
+    "  other_business   - clearly about a DIFFERENT business than this_company: another "
+    "company, product or client project the owner also works on, named in the email - its "
+    "CRM or tool notifications, its clients, its suppliers, its team. Only when the email "
+    "says so; mail that could belong to this_company (its customers, partners, suppliers, "
+    "investors, candidates, platforms, services) is decided by the categories above.\n"
     "  other            - anything else.\n"
     "sender_history is what this mailbox knows: a sender whose messages are mostly "
     "near_identical is a template, however personal it reads; a sender the owner has "
@@ -129,10 +134,66 @@ def sender_history(company_id: str | None, sender: str | None, body: str,
             "owner_has_written_to": written}
 
 
+#: A message about another business the owner runs. Kept, never deleted - only kept out of
+#: THIS workspace's review, waiting list, promises and prepared work.
+OTHER_BUSINESS = "other_business"
+
+_COMPANY_LINES: dict[str, str] = {}
+
+
+def this_company(company_id: str | None) -> str:
+    """Who this workspace is, in a few lines, so "is this mail ours?" can be answered.
+
+    One founder's mailbox carries more than one business. Connected to this workspace, it
+    brought another firm's CRM notices ("150 calls left", "a rep added a note on a lead") and
+    that firm's client threads into this company's morning review as its own to-dos.
+    """
+    if not company_id:
+        return ""
+    if company_id in _COMPANY_LINES:
+        return _COMPANY_LINES[company_id]
+    line = ""
+    try:
+        from app.repositories.agent_repository import AgentRepository
+        co = AgentRepository().get_company(company_id) or {}
+        parts = [str(co.get(k) or "").strip() for k in ("name", "website", "industry", "description")]
+        site = " ".join(str(co.get("knowledge") or "").split())[:400]
+        line = " | ".join(p for p in parts + [site] if p)
+    except Exception as e:
+        log.debug(f"mail work gate: company unavailable for {str(company_id)[:8]}: {e}")
+    if line:
+        _COMPANY_LINES[company_id] = line
+    return line
+
+
+def other_business_threads(company_id: str, thread_ids) -> set[str]:
+    """Which of these threads carry mail about another business, so what was read out of them
+    (a promise, a deadline) stays out of this workspace too."""
+    ids = sorted({str(t) for t in (thread_ids or []) if t})
+    if not (company_id and ids):
+        return set()
+    try:
+        from app.db.client import supabase
+        rows = (supabase.table("inbound_emails").select("thread_id")
+                .eq("company_id", company_id).eq("mail_category", OTHER_BUSINESS)
+                .in_("thread_id", ids).execute().data or [])
+    except Exception as e:
+        log.debug(f"mail work gate: thread relevance unavailable: {e}")
+        return set()
+    return {str(r["thread_id"]) for r in rows if r.get("thread_id")}
+
+
+def about_this_company(company_id: str, rows: list[dict]) -> list[dict]:
+    """The rows whose thread is not another business's. Rows without a thread pass."""
+    other = other_business_threads(company_id, [r.get("thread_id") for r in rows or []])
+    return [r for r in rows or [] if str(r.get("thread_id") or "") not in other]
+
+
 def classify(source: dict, *, company_id: str | None = None) -> tuple[str, str]:
     """(category, why) for one received message. Raises when the model cannot be asked,
     so the caller retries later instead of recording a verdict nobody reached."""
     evidence = {
+        "this_company": this_company(company_id),
         "from": source.get("sender"),
         "reply_to": source.get("reply_to"),
         "subject": source.get("title"),
@@ -193,6 +254,11 @@ class MailClassifier:
 
     PER_TICK = 15
     LOOKBACK_DAYS = 90
+    #: When "is this mail about this company?" became part of the question, and how far back
+    #: work classified before then is asked again. Never later than the release that added
+    #: it: a re-check lands before this moment again and would be asked every tick.
+    RELEVANCE_FROM = "2026-11-26T04:20:00+00:00"
+    RECHECK_DAYS = 14
 
     def sweep(self) -> dict:
         from datetime import datetime, timedelta, timezone
@@ -210,6 +276,18 @@ class MailClassifier:
             # Almost always migration 123 not applied: nothing to classify into.
             log.debug(f"mail classifier: nothing to read ({e})")
             return {"classified": 0, "failed": 0}
+        # ONCE MORE, FOR WHAT ARRIVED BEFORE THE QUESTION EXISTED. Mail classified as work
+        # before other_business was a category may be another firm's; recent work is asked
+        # again, once - a row classified after RELEVANCE_FROM is not picked up a second time.
+        recent = (datetime.now(timezone.utc) - timedelta(days=self.RECHECK_DAYS)).isoformat()
+        try:
+            for row in (supabase.table("inbound_emails").select("*")
+                        .eq("source", "inbox").lt("mail_classified_at", self.RELEVANCE_FROM)
+                        .in_("mail_category", sorted(WORK | PERSON)).gte("received_at", recent)
+                        .order("received_at", desc=True).limit(200).execute().data or []):
+                rows.setdefault(row["id"], row)
+        except Exception as e:
+            log.debug(f"mail classifier: no earlier work to recheck ({e})")
         per_company: dict[str, int] = {}
         counts = {"classified": 0, "failed": 0, "not_people": 0}
         for row in sorted(rows.values(), key=lambda r: str(r.get("received_at") or ""),

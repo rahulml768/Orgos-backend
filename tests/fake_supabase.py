@@ -47,6 +47,27 @@ class Query:
         self.filters.append(lambda r: _field(r, key) is None)
         return self
 
+    def lt(self, key, value):
+        self.filters.append(lambda r: _field(r, key) is not None and str(_field(r, key)) < value)
+        return self
+
+    def or_(self, conditions: str):
+        """PostgREST's `or`: "col.is.null,col.neq.x" - any one of them holds. Only the
+        operators the code uses (is.null, eq, neq) are understood; anything else fails loudly."""
+        tests = []
+        for cond in conditions.split(","):
+            key, op, value = cond.split(".", 2)
+            if op == "is" and value == "null":
+                tests.append(lambda r, k=key: _field(r, k) is None)
+            elif op == "eq":
+                tests.append(lambda r, k=key, v=value: _field(r, k) == v)
+            elif op == "neq":
+                tests.append(lambda r, k=key, v=value: _field(r, k) is not None and _field(r, k) != v)
+            else:
+                raise AssertionError(f"fake_supabase.or_ does not know {op!r}")
+        self.filters.append(lambda r: any(t(r) for t in tests))
+        return self
+
     def update(self, values):
         self.values = values
         return self

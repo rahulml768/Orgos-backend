@@ -471,6 +471,14 @@ _REVIEW_PROMPT = (
     "but what you'd do about it next. Build it ONLY from real items in the signals and your "
     "tool results - never sketch a roadmap by inventing milestones, metrics or products the "
     "data doesn't show. If nothing real is queued, omit this rather than manufacture a plan.\n"
+    "  ONLY MOVES YOUR TEAM CAN MAKE. Your specialists write, research, design, plan, reach "
+    "out and publish through accounts the founder connected. Unless a connected tool lets "
+    "them, they cannot change anything inside the founder's own systems - analytics settings, "
+    "tracking events, website code or speed, a CMS - so never promise to import, enable, "
+    "install or fix something there as your own next move. Name what the team hands over "
+    "(the plan, the copy, the exact changes) and who has to apply it. A move you cannot make "
+    "is a promise the founder will watch you break.\n"
+    "  No sign-off, no 'Prepared by' line and no time stamp: the message carries its own.\n"
     "  Where THE RUN-UP is present, follow its rungs - today, then tomorrow, then the rest "
     "of the week, then what that sets up. A founder needs to see the order things have to "
     "happen in, and the order is the whole content of a plan: naming only today produces a "
@@ -1131,14 +1139,22 @@ class ProactiveService:
             out_lines.extend(f"- {receipt}" for receipt in receipts)
 
         if failures:
-            out_lines.append("*What I assumed*")
-            out_lines.append(
-                "- Some tools failed this morning: "
-                + "; ".join(failures[:3])
-                + ". Treat any matching claim above as unfinished."
-            )
-        body = "\n".join(out_lines).strip()
+            # LOGGED, NOT MAILED. This went to the founder as a second *What I assumed*:
+            # "write_deliverable failed: fabrication gate blocked unsourced claims" - our
+            # error, in our words, under a heading the digest already had. What a failed
+            # tool did not produce is already absent from *What I did*, which only lists
+            # receipts.
+            log.warning(f"proactive digest: tools failed this pass - {'; '.join(failures[:3])}")
+        body = self._without_sign_off("\n".join(out_lines).strip())
         return body or digest
+
+    #: "Prepared by Alex, Chief of Staff - 26 Nov 2026, 04:04 AM": a server clock printed in
+    #: the founder's inbox as four in the morning, under a message that is already from Alex.
+    _SIGN_OFF = re.compile(r"^\s*[_*]*\s*prepared by\b.*$", re.I | re.M)
+
+    @classmethod
+    def _without_sign_off(cls, text: str) -> str:
+        return re.sub(r"\n{3,}", "\n\n", cls._SIGN_OFF.sub("", text or "")).strip()
 
     @staticmethod
     def _execution_actions(actions: list) -> list[dict]:
@@ -1901,6 +1917,10 @@ class ProactiveService:
                     .eq("company_id", company_id)
                     .eq("source", "inbox").eq("attention", "surface")
                     .is_("shown_at", "null")
+                    # Not another business's mail: one founder's inbox brought another
+                    # firm's CRM notices into this company's review as its own to-dos.
+                    # Unclassified rows (NULL) still pass - neq alone would drop them too.
+                    .or_("mail_category.is.null,mail_category.neq.other_business")
                     .order("attention_at").limit(self.INBOX_IN_DIGEST + 1)
                     .execute().data or [])
         except Exception as e:
