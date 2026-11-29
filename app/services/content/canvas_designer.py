@@ -120,10 +120,11 @@ Return JSON only: {{"texts_seen": ["each text exactly as rendered"],
  "bad_extra_text": ["any OTHER text that is garbled, nonsense, misspelled, cut off, or
    states a number, a name or a result - and any company name, logo or web address that is
    not {company}'s own, placeholders like yourcompany.com included. Also list ANY bracketed
-   or template placeholder ([Name], {{first_name}}, ___) and ANY web address that is not
-   exactly {website} - another subdomain, a path, a page or a form included. Short correct
-   interface labels are fine - do not list those.
-   Ignore {company}'s name beside its logo."],
+   or template placeholder ([Name], {{first_name}}, ___), ANY web address that is not
+   exactly {website} - another subdomain, a path, a page or a form included - and ANY
+   sentence that is not one of the intended strings: copy written to fill a mock post,
+   message or page speaks for {company} in words nobody approved. Short correct interface
+   labels are fine - do not list those. Ignore {company}'s name beside its logo."],
  "logo_ok": true|false, "logo_top_right": true|false,
  "colours_match": true|false (are the background and colours from this palette: {palette}?),
  "finish": "ready" when it could go out as it is; "small_flaw" when a designer would tidy a

@@ -48,6 +48,17 @@ def test_a_frame_that_looks_broken_still_fails(monkeypatch, tmp_path):
     assert out["pass"] is False and "text runs over the button" in out["issues"]
 
 
+def test_filler_copy_in_a_mock_post_is_named_like_any_other_unapproved_words():
+    # Live: a passed canvas carried a made-up post ("We're expanding our market reach!...") in
+    # its mock-up - words spoken for the company that nobody approved.
+    check = cd._CHECK.format(texts="- a", company="Our Co", website="ourco.example", palette="#fff")
+    assert "ANY\n   sentence that is not one of the intended strings" in check
+    assert "speaks for Our Co in words nobody approved" in check
+    # Still one valid field: the rule sits inside bad_extra_text, ahead of the next key.
+    assert check.count('"bad_extra_text"') == 1
+    assert check.index("nobody approved") < check.index('"logo_ok"')
+
+
 def test_the_reader_is_asked_for_the_finish_as_a_named_choice():
     check = cd._CHECK.format(texts="- a", company="Our Co", website="ourco.example", palette="#fff")
     assert '"finish": "ready"' in check and '"small_flaw"' in check and '"unfinished"' in check
