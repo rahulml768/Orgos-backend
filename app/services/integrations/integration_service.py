@@ -35,6 +35,16 @@ _PIPEDREAM_ONLY = {"google_analytics", "google_search_console"}
 PIPEDREAM_API = "https://api.pipedream.com/v1"
 
 
+def _plain_description(text: str) -> str:
+    """A catalogue description as a person reads it: no "[See the documentation](url)" tail,
+    no markdown emphasis or code ticks - they rendered as raw ** and ` in the actions list."""
+    import re
+    t = re.sub(r"\[See the [^\]]*\]\([^)]*\)", "", text or "", flags=re.I)   # doc pointers
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)          # other links: keep their words
+    t = re.sub(r"\*\*([^*]+)\*\*", r"\1", t).replace("`", "")
+    return re.sub(r"\s+", " ", t).strip()
+
+
 def _forget_prompt_snapshot(company_id: str) -> None:
     """Drop Alex's cached prompt, because what is connected just changed.
 
@@ -173,6 +183,28 @@ class IntegrationService:
         }
 
     async def list_provider_actions(self, provider: str) -> list[dict]:
+        """The actions a founder can allow or block for a connector - only ones that run.
+
+        The list is Pipedream's public catalogue, but connections run through the backend the
+        deployment uses. On Composio an action with no mapping fails when an agent calls it,
+        so listing it with an Allow switch promised work that could not happen. Providers we
+        sign in to ourselves (X, Google Ads/Calendar/Analytics/Search Console) run through
+        our own clients and keep their list.
+        """
+        actions = await self._catalogue_actions(provider)
+        from app.integrations import registry
+        from app.integrations.actions import resolve
+        from app.utils.provider_utils import normalize_provider
+        own = {"twitter", "x", "google_ads", "google_calendar", "google_analytics",
+               "google_search_console"}
+        if normalize_provider(provider) not in own and registry.default_backend() == "composio":
+            runnable = [a for a in actions if resolve(a["id"], "composio")]
+            if len(runnable) < len(actions):
+                log.info(f"actions {provider}: {len(runnable)} of {len(actions)} run on composio")
+            actions = runnable
+        return [{**a, "description": _plain_description(a.get("description") or "")} for a in actions]
+
+    async def _catalogue_actions(self, provider: str) -> list[dict]:
         entry = catalog_entry_for(provider)
         app_slug = (entry or {}).get("pipedream_app") or provider
         fallback = (
