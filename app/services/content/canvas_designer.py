@@ -89,7 +89,11 @@ REFERENCES: the first image is {company}'s own website - match its visual langua
 its background, colours, type style, corner radii, shadows, spacing and the way it presents
 its product and people.{section_note} Take the LOOK from the references, never their
 words: copying a sentence off the site into the graphic is a mistake. The last image is {company}'s logo - reproduce it
-faithfully and small, with the name beside it.
+faithfully and small, with the name beside it, in the TOP-RIGHT corner of the frame.
+
+COLOURS - measured from {company}'s site and logo: {palette}. The light ones are the site's
+ground - the background is the first of them (a soft wash between them is fine); the dark one
+is its type; the vivid ones are its accents. No colour outside this set.{website_rule}
 
 LAYOUT: {layout}
 
@@ -115,9 +119,14 @@ Return JSON only: {{"texts_seen": ["each text exactly as rendered"],
  "misspelled_or_garbled": ["any intended string that is wrong, cut off or garbled"],
  "bad_extra_text": ["any OTHER text that is garbled, nonsense, misspelled, cut off, or
    states a number, a name or a result - and any company name, logo or web address that is
-   not {company}'s own, placeholders like yourcompany.com included. Short correct interface
-   labels are fine - do not list those. Ignore {company}'s name beside its logo."],
- "logo_ok": true|false, "polished": true|false,
+   not {company}'s own, placeholders like yourcompany.com included. Also list ANY bracketed
+   or template placeholder ([Name], {{first_name}}, ___) and ANY web address that is not
+   {website} or one of its own subdomains, or that has anything after the domain (a path,
+   a page, a form). Short correct interface labels are fine - do not list those.
+   Ignore {company}'s name beside its logo."],
+ "logo_ok": true|false, "logo_top_right": true|false,
+ "colours_match": true|false (are the background and colours from this palette: {palette}?),
+ "polished": true|false,
  "issues": ["short, concrete"]}}"""
 
 
@@ -238,7 +247,94 @@ def site_section_labels(agent) -> list[str]:
             if ln.strip()][:12]
 
 
-def _check(agent, path: str, texts: list[str], headline: str = "") -> dict:
+def _ranked_colours(image_bytes: bytes) -> list[tuple[int, int, int]]:
+    """Every colour an image uses, most pixels first. Transparent pixels are not a colour."""
+    from io import BytesIO
+    from PIL import Image
+    try:
+        im = Image.open(BytesIO(image_bytes)).convert("RGBA")
+        im.thumbnail((360, 360))
+        ground = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        alpha = im.getchannel("A")
+        opaque = Image.composite(im, ground, alpha.point(lambda a: 255 if a > 200 else 0))
+        q = opaque.convert("RGB").quantize(colors=48, method=Image.Quantize.MEDIANCUT)
+        seen = q.convert("RGB")
+        keep_mask = alpha.point(lambda a: 1 if a > 200 else 0)
+
+        def pixels(img):   # Pillow 12 renamed getdata; the server and this laptop differ
+            return (getattr(img, "get_flattened_data", None) or img.getdata)()
+        mask = list(pixels(keep_mask))
+        counts: dict[tuple, int] = {}
+        for px, keep in zip(pixels(seen), mask):
+            if keep:
+                counts[px] = counts.get(px, 0) + 1
+    except Exception as e:
+        log.debug(f"colours unavailable: {e}")
+        return []
+    return [rgb for rgb, _n in sorted(counts.items(), key=lambda kv: -kv[1])]
+
+
+def _palette(site_bytes: bytes, logo_bytes: bytes | None = None, *,
+             grounds: int = 3, accents: int = 3) -> list[str]:
+    """The brand's colours as hex - measured, not described. In the order a brand is built:
+    its ground (the background first), its type, its accents.
+
+    Told in words to "match the site's colours", the image model drew a teal ground for a
+    cream-and-lavender brand; a palette in numbers is something it follows and the check can
+    hold it to.
+
+    Two sources, because each holds part of the brand. The site's own pixels give the ground
+    and the type - but a calm site is almost all ground (the Agentra hero is under 0.2%
+    saturated pixels), so its accent never makes the top colours. The logo is where the
+    accent lives. Each role gets its own slots: ranked only by use, four light shades of the
+    ground filled the list and the type colour fell off it. Near-identical shades are folded
+    so every slot differs."""
+    import colorsys
+
+    def hsv(rgb):
+        return colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+
+    def distinct(rgb, chosen, gap):
+        return all(sum(abs(a - b) for a, b in zip(rgb, o)) > gap for o in chosen)
+
+    def vivid(rgb):
+        _h, s, v = hsv(rgb)
+        return s > 0.35 and v > 0.3
+
+    site = _ranked_colours(site_bytes) if site_bytes else []
+    logo = _ranked_colours(logo_bytes) if logo_bytes else []
+    out: list[tuple] = []
+    for rgb in site:                                    # ground: the light colours, most used
+        if len(out) >= grounds:
+            break
+        if hsv(rgb)[2] > 0.8 and not vivid(rgb) and distinct(rgb, out, 16):
+            out.append(rgb)
+    if not out and site:                                # a dark site: its ground is dark
+        out.append(site[0])
+    type_ink = next((c for c in site if hsv(c)[2] < 0.35 and distinct(c, out, 48)), None)
+    if type_ink:                                        # type: the most used dark colour
+        out.append(type_ink)
+    added = 0
+    for rgb in [c for c in logo if vivid(c)] + [c for c in site if vivid(c)]:
+        if added >= accents:
+            break
+        if distinct(rgb, out, 48):                      # accents: logo first, then the site
+            out.append(rgb)
+            added += 1
+    return ["#%02x%02x%02x" % c for c in out]
+
+
+def _site_address(agent) -> str:
+    """The company's own web address as people type it (no scheme, no trailing slash)."""
+    try:
+        site = (agent._company_website() or "").strip()
+    except Exception:
+        site = ""
+    return re.sub(r"^https?://", "", site).strip("/").removeprefix("www.")
+
+
+def _check(agent, path: str, texts: list[str], headline: str = "", *,
+           palette: list[str] | None = None, website: str = "") -> dict:
     """Read the words back off the image.
 
     What fails: the headline missing or wrong, ANY text garbled or misspelled, text that
@@ -253,7 +349,9 @@ def _check(agent, path: str, texts: list[str], headline: str = "") -> dict:
     except Exception:
         pass
     question = _CHECK.format(texts="\n".join(f"- {t}" for t in texts),
-                             company=company or "the company")
+                             company=company or "the company",
+                             website=website or "the company's own address",
+                             palette=", ".join(palette or []) or "the site's own colours")
     blob = None
     # Read twice before giving up: an unread image is unverified, and unverified words do
     # not ship - but one failed vision call is not evidence the words are wrong.
@@ -282,6 +380,11 @@ def _check(agent, path: str, texts: list[str], headline: str = "") -> dict:
     issues += [f"garbled or claim-making text: {', '.join(extra)[:160]}"] if extra else []
     if blob.get("logo_ok") is False:
         issues.append("logo not reproduced faithfully")
+    if blob.get("logo_top_right") is False:
+        issues.append("logo not in the top-right corner")
+    if palette and blob.get("colours_match") is False:
+        issues.append(f"colours are not the brand's - background {palette[0]}, and only "
+                      f"{', '.join(palette)} anywhere else")
     if blob.get("polished") is False:
         issues += [str(i) for i in (blob.get("issues") or [])][:2] or ["not polished"]
     return {"pass": not issues, "issues": "; ".join(issues),
@@ -327,11 +430,20 @@ def design(agent, *, headline: str, content: str, platform: str,
     company = company or "the company"
 
     svc = agent._assets
+    palette = _palette(refs[0], refs[-1]) if refs else []
+    website = _site_address(agent)
+    # The company's address is the only one that may appear: a post that mentioned a form
+    # "in our bio" came back with a made-up agentra.live/epost-form printed in the frame.
+    website_rule = (f"\nThe only web addresses that may appear are {website} and its own subdomains, "
+                    "with nothing after the domain - never a page path, link or form address "
+                    "nobody gave you." if website else "")
     issues = ""
     best: tuple | None = None       # (severity, asset_id, out, qa) - the better of the two
     for attempt in range(2):
         prompt = _DRAW.format(platform=plat, company=company, layout=layout,
                               section_note=section_note,
+                              palette=", ".join(palette) or "the site's own colours",
+                              website_rule=website_rule,
                               texts="\n".join(f'- "{t}"' for t in texts))
         if issues:
             prompt += (f"\n\nA FIRST VERSION FAILED REVIEW: {issues}. Fix exactly that; keep "
@@ -348,7 +460,8 @@ def design(agent, *, headline: str, content: str, platform: str,
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
         _fit_canvas(str(out), plat)
-        qa = _check(agent, str(out), texts, str(brief.get("headline") or ""))
+        qa = _check(agent, str(out), texts, str(brief.get("headline") or ""),
+                    palette=palette, website=website)
         log.info(f"canvas attempt {attempt + 1}: pass={qa.get('pass')} {qa.get('issues')} "
                  f"{qa.get('notes') or ''}")
         # KEEP THE BETTER ONE, NOT THE LATER ONE. A retry is not an improvement by being

@@ -379,6 +379,39 @@ def test_the_judge_picks_an_opening_and_sends_a_low_scorer_back_with_one_fix(mon
     assert calls == [True, "judge", True]
 
 
+def test_the_judge_and_its_fix_are_held_to_what_the_founder_asked_this_post_to_say(monkeypatch):
+    # A post asked to announce one specific thing came back as the general pitch: the judge scored
+    # craft only, and its fix traded the founder's point away. The ask is now scored first, and the
+    # judge is told what it was even when no job file carries the request.
+    from app.services.content import prose_model
+    monkeypatch.setattr(prose_model, "COPY_PROVIDERS", ["gemini:strong"])
+    monkeypatch.setenv("SOCIAL_JUDGE", "1")
+    w = Writer()
+    w._task = "One post saying our handle moved over from the old project to Our Co."
+    told = {}
+
+    def model(instruction, evidence="", **kw):
+        if "head of content" in instruction:
+            told["judge"] = instruction
+            return {"posts": [{"index": 0, "best_opening": 0, "on_ask": 0, "score": 5.0,
+                               "fix": "Say that the handle moved."}]}
+        if "scored under the bar" in instruction:
+            told["fix"] = instruction
+            return {"posts": [{"index": 0, "copy": "Our handle moved over to Our Co."}]}
+        return {}
+    w._llm_json_ctx = model
+    w._sharpen_set([{"platform": "Twitter", "copy": "Our Co builds subtasks from a brief."}],
+                   "handle", "Our Co builds subtasks from a brief.")
+    assert SocialCopyMixin._RUBRIC.startswith("on_ask")
+    assert "average of the six" in told["judge"] and '"on_ask"' in told["judge"]
+    for step in ("judge", "fix"):
+        assert "WHAT THE FOUNDER ASKED FOR: One post saying our handle moved" in told[step]
+    assert "never trade that point for the general company pitch" in told["fix"]
+    # With a job file, llm_json already puts the request in front of the call - not said twice.
+    w._job = object()
+    assert w._founder_ask_block() == ""
+
+
 def test_a_critic_told_to_leave_claims_alone_does_not_rewrite_them_out():
     from app.agents.marketing.copy_critique import CopyCritiqueMixin
 

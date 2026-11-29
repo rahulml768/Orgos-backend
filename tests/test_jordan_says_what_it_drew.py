@@ -86,9 +86,11 @@ def test_the_canvas_brief_draw_and_check_keep_other_brands_and_invented_badges_o
     import app.services.content.canvas_designer as cd
     assert "The layout adds no words of its own" in cd._BRIEF
     assert 'never a placeholder like "yourcompany.com"' in cd._BRIEF
-    draw = cd._DRAW.format(platform="linkedin", company="Our Co", layout="x", section_note="", texts="- a")
+    draw = cd._DRAW.format(platform="linkedin", company="Our Co", layout="x", section_note="",
+                           texts="- a", palette="#ffffff", website_rule="")
     assert "Any page or browser shown is Our Co's own" in draw
-    check = cd._CHECK.format(texts="- a", company="Our Co")
+    check = cd._CHECK.format(texts="- a", company="Our Co", website="ourco.example",
+                             palette="#ffffff")
     assert "not Our Co's own, placeholders like yourcompany.com included" in check
 
 

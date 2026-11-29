@@ -1074,10 +1074,27 @@ class SocialCopyMixin:
 
     #: Out of ten: a post under this goes back once more, with the one change that would raise it most.
     _PREMIUM_SCORE = 8.5
-    #: The judge's five questions - the ones a head of content asks of a post before it goes out.
-    _RUBRIC = ("hook (would this reader stop scrolling for the first line), clarity (one point, said "
-               "plainly), differentiation (could a rival publish it unchanged? then low), credibility "
-               "(only what the facts support, nothing hyped), cta (one clear next step)")
+    #: The judge's six questions - the ones a head of content asks of a post before it goes out.
+    # ON THE ASK comes first. Measured: asked for one post announcing that an X account had moved
+    # from a blockchain project to this company, the first draft said so; the judge, scoring only
+    # craft, had it rewritten into the general product pitch, and the founder's point was gone.
+    _RUBRIC = ("on_ask (does it say what the founder asked THIS post to say, per the job's own request? "
+               "a post that drops or replaces that point with the general company pitch scores 0 here, "
+               "however well it reads), hook (would this reader stop scrolling for the first line), "
+               "clarity (one point, said plainly), differentiation (could a rival publish it unchanged? "
+               "then low), credibility (only what the facts support, nothing hyped), cta (one clear next "
+               "step)")
+
+    def _founder_ask_block(self) -> str:
+        """The request on_ask is scored against, when no job file already carries it.
+
+        llm_json puts the job's request in front of every tool call - but only when a job
+        exists. Reached without one, the judge would score "does it say what the founder
+        asked" having never been told what that was."""
+        if getattr(self, "_job", None) is not None:
+            return ""
+        task = str(getattr(self, "_task", "") or "").strip()
+        return f"WHAT THE FOUNDER ASKED FOR: {task[:1200]}\n" if task else ""
 
     @staticmethod
     def _opening(copy: str) -> str:
@@ -1131,12 +1148,15 @@ class SocialCopyMixin:
         try:
             verdict = self._llm_json_ctx(
                 "You are the head of content reading social posts before the founder sees them. Score each "
-                f"post 0-10 on {self._RUBRIC}; 'score' is the average of the five. Pick the best of its "
-                "'openings' (0 is the post's own first line). When the score is under "
+                f"post 0-10 on {self._RUBRIC}; 'score' is the average of the six. Pick the best of its "
+                "'openings' (0 is the post's own first line) - an opening that loses the founder's point is "
+                "never the best. When the score is under "
                 f"{self._PREMIUM_SCORE}, write 'fix': the one concrete change that would raise it most, using "
-                "only the facts given.\n"
-                'Return JSON: {"posts": [{"index": int, "best_opening": int, "hook": number, "clarity": number, '
-                '"differentiation": number, "credibility": number, "cta": number, "score": number, "fix": str}]}'
+                "only the facts given; when on_ask is low, the fix is to say the founder's point.\n"
+                + self._founder_ask_block() +
+                'Return JSON: {"posts": [{"index": int, "best_opening": int, "on_ask": number, "hook": number, '
+                '"clarity": number, "differentiation": number, "credibility": number, "cta": number, '
+                '"score": number, "fix": str}]}'
                 + self._posts_block(_json.dumps([{"index": i, "platform": p.get("platform"), "copy": p.get("copy"),
                                        "openings": [self._opening(p["copy"])] + options.get(i, [])}
                                       for i, p in live], ensure_ascii=False)),
@@ -1167,8 +1187,10 @@ class SocialCopyMixin:
         try:
             data = self._llm_json_ctx(
                 "Each post below scored under the bar for going to the founder. Make the change in its 'fix' "
-                "and nothing else: keep its opening line, platform, length band and every fact it states. "
-                "Add no fact, number, name, price, offer or link.\n"
+                "and nothing else: keep its opening line, platform, length band, every fact it states and "
+                "the point the founder asked it to make - never trade that point for the general company "
+                "pitch. Add no fact, number, name, price, offer or link.\n"
+                + self._founder_ask_block() +
                 'Return JSON: {"posts": [{"index": int, "copy": str}]}'
                 + self._posts_block(_json.dumps([{"index": i, "platform": posts[i].get("platform"), "copy": posts[i].get("copy"),
                                        "fix": fix} for i, fix in to_fix.items()], ensure_ascii=False)),
@@ -1418,7 +1440,9 @@ class SocialCopyMixin:
             data = self._llm_json_ctx(
                 "These posts are too long to publish: each is over its platform's limit counted WITH its hashtags. "
                 "Rewrite each to land under its 'write_under' characters with its hashtags, keeping the same point "
-                "and the same voice. Do not drop the hashtags to make room - cut a sentence.\n"
+                "and the same voice - the point the founder asked the post to make is the last thing cut, and "
+                "the general company pitch the first. Do not drop the hashtags to make room - cut a sentence.\n"
+                + self._founder_ask_block() +
                 'Return JSON: {"posts": [{"index": int, "copy": str, "hashtags": str}]}'
                 + self._posts_block(_json.dumps(items, ensure_ascii=False)),
                 recall_query=f"social posts {topic}", max_tokens=2800, critique_copy=False)
