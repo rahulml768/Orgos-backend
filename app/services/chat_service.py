@@ -299,6 +299,35 @@ def _attach_job_file(meta: dict, agent) -> dict:
     return meta
 
 
+def _with_employees(rows: list[dict]) -> None:
+    """Name, role, team and portrait on every employee thread in a session list - one read.
+
+    The list carried only `employee_id`, so a chat with Reese opened from a reload, a link or
+    the history panel had nothing to say who it was with: "Chat with Team member", a "T" for a
+    face, "Message team member…". The name existed only in the response that created the
+    session, and the first list refresh replaced it.
+    """
+    ids = sorted({str(r["employee_id"]) for r in rows if r.get("employee_id")})
+    if not ids:
+        return
+    try:
+        from app.data.agent_avatars import avatar_slug
+        from app.db.client import supabase
+        people = {str(e["id"]): e for e in (
+            supabase.table("department_employees").select("id, name, role, departments(name)")
+            .in_("id", ids).execute().data or [])}
+    except Exception as e:
+        log.warning(f"chat sessions: employee details unavailable: {e}")
+        return
+    for row in rows:
+        emp = people.get(str(row.get("employee_id") or ""))
+        if emp:
+            row["employee_name"] = emp.get("name")
+            row["employee_role"] = emp.get("role")
+            row["department_name"] = (emp.get("departments") or {}).get("name")
+            row["employee_avatar"] = avatar_slug(emp.get("role"), emp.get("name"))
+
+
 def _build_assistant_metadata(
     actions: list,
     integrations,
@@ -495,6 +524,7 @@ class ChatService:
         waiting = self._sessions.awaiting_reply([r.get("id") for r in rows])
         for row in rows:
             row["awaiting_you"] = str(row.get("id")) in waiting
+        _with_employees(rows)
         return {"sessions": rows, "total": total, "has_more": offset + len(rows) < total}
 
     def create_session(self, company_id: str) -> dict:

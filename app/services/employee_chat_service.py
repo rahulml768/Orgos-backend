@@ -124,6 +124,14 @@ _HINGLISH_WORDS = frozenset({
 _status_cache: dict[tuple[str, str], tuple[float, dict]] = {}
 
 
+def _handed_back(task: dict) -> bool:
+    """The Work page's rule (WorkBoard.workLane): a task still in_progress that already carries
+    its deliverable was handed back and is waiting on the founder - it is not open work."""
+    out = task.get("output") if isinstance(task.get("output"), dict) else {}
+    return ((task.get("status") or "") == "in_progress"
+            and bool(str(out.get("deliverable") or "").strip() or out.get("files")))
+
+
 class EmployeeChatService:
 
     def __init__(self) -> None:
@@ -176,10 +184,12 @@ class EmployeeChatService:
 
     def _session_payload(self, row: dict, emp: dict) -> dict:
         dept = emp.get("department") or {}
+        from app.data.agent_avatars import avatar_slug
         return {
             **row,
             "employee_name": emp.get("name"),
             "employee_role": emp.get("role"),
+            "employee_avatar": avatar_slug(emp.get("role"), emp.get("name")),
             "department_name": dept.get("name"),
             "session_kind": row.get("session_kind") or "employee",
         }
@@ -765,14 +775,22 @@ class EmployeeChatService:
                 for step in (wf.get("steps") or [])[:2]:
                     parts.append(f"  · {step}")
 
-        open_tasks = [
+        unfinished = [
             t for t in (status.get("tasks") or [])
             if (t.get("status") or "").lower() not in ("done", "completed", "cancelled")
         ]
+        # Work handed back is not open work: it is waiting on the founder, and calling it
+        # "open" had Reese listing a keyword map she finished days ago as still on her plate.
+        open_tasks = [t for t in unfinished if not t.get("handed_back")]
+        handed_back = [t for t in unfinished if t.get("handed_back")]
         if open_tasks:
             parts.append("\nOpen tasks:")
             for t in open_tasks[:5]:
                 parts.append(f"- {t.get('title')} [{t.get('status')}]")
+        if handed_back:
+            parts.append("\nHanded back - waiting for your review:")
+            for t in handed_back[:5]:
+                parts.append(f"- {t.get('title')}")
 
         actions = status.get("recent_actions") or []
         if actions:
@@ -781,13 +799,20 @@ class EmployeeChatService:
                 summary = a.get("summary") or a.get("action_type") or "activity"
                 parts.append(f"- {summary}")
 
-        mems = status.get("recent_memory") or []
-        if mems:
+        # What they LEARNED, not the record of each task they were given: those echo the
+        # task's own instructions ("Execute ONLY the assigned mission step…") back at the
+        # founder, under a heading that promised memories.
+        import re as _re
+        mems = [m for m in (status.get("recent_memory") or [])
+                if (m.get("memory_type") or "") != "agent_work"]
+        lines = []
+        for m in mems:
+            content = _re.sub(r"^[a-z_ ]+ learning:\s*", "", (m.get("content") or "").strip())
+            if content:
+                lines.append(f"- {content[:180]}")
+        if lines:
             parts.append("\nWhat I remember:")
-            for m in mems[:4]:
-                content = (m.get("content") or "").strip()
-                if content:
-                    parts.append(f"- {content[:180]}")
+            parts.extend(lines[:4])
 
         if not wfs and not open_tasks and not actions and avail == "idle":
             parts.append(
@@ -851,7 +876,9 @@ class EmployeeChatService:
         active_workflows = self._active_workflows(company_id, role, name)
         recent_audit = self._recent_audit(company_id, role, name, limit=12)
         tasks = self._related_tasks(company_id, name, role)
-        memories = self._memory.get_agent_memory(company_id, employee_id, limit=5)
+        # More than are shown: the reply keeps only learnings, and a run of work records
+        # (each one an echo of the task it was given) would otherwise crowd them all out.
+        memories = self._memory.get_agent_memory(company_id, employee_id, limit=12)
         is_director = "director" in role or emp.get("node_type") == "director"
         this_week = self._mission_steps(company_id, name, dept.get("name") or "", is_director)
         recent_activity = self._recent_activity(company_id, name)
@@ -859,7 +886,8 @@ class EmployeeChatService:
         summary = "idle"
         if active_workflows:
             summary = "active"
-        elif (any(t.get("status") in ("pending", "in_progress") for t in tasks)
+        elif (any(t.get("status") in ("pending", "in_progress") and not t.get("handed_back")
+                  for t in tasks)
               or any(s.get("status") in ("pending", "in_progress") for s in this_week)):
             summary = "has_tasks"
         elif any(s.get("status") == "done" for s in this_week) or recent_activity:
@@ -880,7 +908,8 @@ class EmployeeChatService:
             "recent_activity": recent_activity,
             "recent_actions": recent_audit,
             "recent_memory": [
-                {"content": (m.get("content") or "")[:200], "at": m.get("created_at")}
+                {"content": (m.get("content") or "")[:200], "at": m.get("created_at"),
+                 "memory_type": m.get("memory_type")}
                 for m in memories
             ],
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -996,19 +1025,13 @@ class EmployeeChatService:
         for t in rows:
             assignee = (t.get("assigned_to") or "").lower()
             title = (t.get("title") or "").lower()
-            if name_l and (name_l in assignee or name_l in title):
+            if (name_l and (name_l in assignee or name_l in title)) or (role_l and role_l in title):
                 out.append({
                     "id": t.get("id"),
                     "title": t.get("title"),
                     "status": t.get("status"),
                     "due_date": t.get("due_date"),
-                })
-            elif role_l and role_l in title:
-                out.append({
-                    "id": t.get("id"),
-                    "title": t.get("title"),
-                    "status": t.get("status"),
-                    "due_date": t.get("due_date"),
+                    "handed_back": _handed_back(t),
                 })
         return out[:10]
 
@@ -1055,7 +1078,7 @@ class EmployeeChatService:
         return (
             f"I'm {emp.get('name')} ({emp.get('role')}). Current status: {avail}. "
             f"Active workflows: {len(status.get('active_workflows') or [])}. "
-            f"Open tasks: {len([t for t in (status.get('tasks') or []) if t.get('status') != 'done'])}."
+            f"Open tasks: {len([t for t in (status.get('tasks') or []) if t.get('status') != 'done' and not t.get('handed_back')])}."
         )
 
     # ── Team standup (Phase 3) ────────────────────────────────────────────────
