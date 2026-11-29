@@ -61,10 +61,10 @@ def test_no_image_means_no_palette_not_a_crash():
 def test_the_draw_prompt_carries_the_numbers_the_top_right_logo_and_the_one_address():
     draw = cd._DRAW.format(platform="linkedin", company="Our Co", layout="x", section_note="",
                            texts="- a", palette="#faf5f0, #9969e3",
-                           website_rule="\nThe only web addresses that may appear are ourco.example")
+                           website_rule="\nAny web address shown reads exactly ourco.example")
     assert "#faf5f0, #9969e3" in draw
     assert "TOP-RIGHT" in draw
-    assert "The only web addresses that may appear are ourco.example" in draw
+    assert "Any web address shown reads exactly ourco.example" in draw
 
 
 def test_the_site_address_is_written_the_way_people_type_it():
@@ -99,9 +99,8 @@ def test_a_wrong_corner_or_off_brand_colours_fail_the_check(monkeypatch, tmp_pat
     assert "top-right" in out["issues"]
     assert "background #faf5f0" in out["issues"] and "#9969e3" in out["issues"]
     assert "#faf5f0, #9969e3" in asked[0], "the reader is shown the palette it judges against"
-    # The company's own app subdomain is on its own site; a path after the domain is invented.
-    assert "not\n   ourco.example or one of its own subdomains" in asked[0]
-    assert "anything after the domain" in asked[0]
+    # Exactly the company's address: "its own subdomains" let a made-up dashboard.<domain> through.
+    assert "not\n   exactly ourco.example - another subdomain, a path" in asked[0]
 
 
 def test_an_invented_address_or_placeholder_is_named_by_the_reader(monkeypatch, tmp_path):

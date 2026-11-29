@@ -121,13 +121,32 @@ Return JSON only: {{"texts_seen": ["each text exactly as rendered"],
    states a number, a name or a result - and any company name, logo or web address that is
    not {company}'s own, placeholders like yourcompany.com included. Also list ANY bracketed
    or template placeholder ([Name], {{first_name}}, ___) and ANY web address that is not
-   {website} or one of its own subdomains, or that has anything after the domain (a path,
-   a page, a form). Short correct interface labels are fine - do not list those.
+   exactly {website} - another subdomain, a path, a page or a form included. Short correct
+   interface labels are fine - do not list those.
    Ignore {company}'s name beside its logo."],
  "logo_ok": true|false, "logo_top_right": true|false,
  "colours_match": true|false (are the background and colours from this palette: {palette}?),
- "polished": true|false,
- "issues": ["short, concrete"]}}"""
+ "finish": "ready" when it could go out as it is; "small_flaw" when a designer would tidy a
+   detail but nothing in it is false, broken or off-brand; "unfinished" when a viewer would
+   see it as broken or amateur,
+ "issues": ["for small_flaw or unfinished: each thing a designer would change, short and
+   concrete"]}}"""
+
+#: A RETRY CORRECTS THE PICTURE IT HAS, IT DOES NOT DRAW ANOTHER. Told "fix exactly that; keep
+#: everything else" without being shown the first version, the model drew a new frame each time
+#: with new faults of its own - measured on two live runs, every retry traded one fault for a
+#: different one and neither picture shipped.
+_FIX = """The FIRST image is a {platform} post graphic for {company} that is almost ready.
+Return the same graphic - same layout, headline, colours, logo and composition - with only
+these corrected:
+{problems}
+
+Where something that should not be there is a word, number, name, logo or address, put a
+wordless element of the same shape in its place (a placeholder bar, an icon, an avatar) - never
+new words. Words that must read exactly as written:
+{texts}
+Colours stay within {palette}. {company}'s logo stays small in the top-right corner. The other
+images are {company}'s site and logo, for reference only.{website_rule}"""
 
 
 def _fit_canvas(path: str, platform: str) -> None:
@@ -135,9 +154,12 @@ def _fit_canvas(path: str, platform: str) -> None:
 
     The model draws 16:9 and LinkedIn is 1.91:1, and the usual centre-crop took the top and
     bottom 3.5% - which is where a designed frame puts its logo and its button: one came
-    back with the Approve button sliced in half. A designed canvas sits on a flat ground,
-    so the missing width is added as more of that ground instead. Only a frame whose edges
-    are not flat (a photograph to the border) is cropped, as before.
+    back with the Approve button sliced in half. A designed canvas sits on its ground, so
+    the missing width is added as more of that ground instead: each edge carried outward,
+    so a soft wash continues as the same wash. The test is whether anything is drawn AT the
+    edge, not whether the edge is one colour - a brand's gradient ground is not flat, and
+    read as "not flat" it was cropped and the top-right logo lost its top. Only a frame with
+    content running into its edges (a photograph to the border) is cropped, as before.
     """
     from PIL import Image
     from app.agents.marketing.creative_designer import _PLATFORM_DIMS
@@ -153,16 +175,36 @@ def _fit_canvas(path: str, platform: str) -> None:
     if abs(w / h - want) < 0.01:
         im.resize((tw, th), Image.LANCZOS).save(path, "PNG")
         return
-    edge = [im.getpixel((x, y)) for x in (0, w - 1) for y in range(0, h, max(1, h // 40))]
-    spread = max(max(c[i] for c in edge) - min(c[i] for c in edge) for i in range(3))
-    if spread <= 24:
-        ground = tuple(sorted(c[i] for c in edge)[len(edge) // 2] for i in range(3))
-        if w / h < want:
-            canvas = Image.new("RGB", (round(h * want), h), ground)
-            canvas.paste(im, ((canvas.width - w) // 2, 0))
+    widen = w / h < want
+
+    def bare(line: list) -> bool:
+        """Nothing drawn along this edge: neighbouring pixels a few apart barely differ."""
+        step = 6
+        return all(sum(abs(a - b) for a, b in zip(p, q)) <= 18
+                   for p, q in zip(line, line[step:]))
+    if widen:
+        edges = [[im.getpixel((x, y)) for y in range(0, h, 2)] for x in (0, w - 1)]
+    else:
+        edges = [[im.getpixel((x, y)) for x in range(0, w, 2)] for y in (0, h - 1)]
+    if all(bare(e) for e in edges):
+        if widen:
+            canvas = Image.new("RGB", (round(h * want), h))
+            left = (canvas.width - w) // 2
+            right = canvas.width - w - left
+            canvas.paste(im, (left, 0))
+            if left:
+                canvas.paste(im.crop((0, 0, 1, h)).resize((left, h)), (0, 0))
+            if right:
+                canvas.paste(im.crop((w - 1, 0, w, h)).resize((right, h)), (left + w, 0))
         else:
-            canvas = Image.new("RGB", (w, round(w / want)), ground)
-            canvas.paste(im, (0, (canvas.height - h) // 2))
+            canvas = Image.new("RGB", (w, round(w / want)))
+            top = (canvas.height - h) // 2
+            bottom = canvas.height - h - top
+            canvas.paste(im, (0, top))
+            if top:
+                canvas.paste(im.crop((0, 0, w, 1)).resize((w, top)), (0, 0))
+            if bottom:
+                canvas.paste(im.crop((0, h - 1, w, h)).resize((w, bottom)), (0, top + h))
         canvas.resize((tw, th), Image.LANCZOS).save(path, "PNG")
         return
     if w / h > want:
@@ -338,9 +380,13 @@ def _check(agent, path: str, texts: list[str], headline: str = "", *,
     """Read the words back off the image.
 
     What fails: the headline missing or wrong, ANY text garbled or misspelled, text that
-    makes a claim, a wrong logo, an unpolished frame. What does not: a supporting line the
-    model left out - measured, the best canvas of a run dropped its sub-line and was
-    retried into one with a garbled label, a worse picture chosen by a stricter rule."""
+    makes a claim, a wrong logo or corner, colours off the brand, a frame that looks broken.
+    What does not: a supporting line the model left out - measured, the best canvas of a run
+    dropped its sub-line and was retried into one with a garbled label, a worse picture
+    chosen by a stricter rule - and a detail a designer would tidy where nothing is false or
+    broken. Weighed the same as a false number, a stray second logo in a product mock-up
+    kept a good picture off its post. Those are `flaws`: corrected when a retry is left,
+    never a reason to reject the picture."""
     from app.core.vision import describe_image
     b64 = base64.b64encode(Path(path).read_bytes()).decode()
     company = ""
@@ -385,10 +431,18 @@ def _check(agent, path: str, texts: list[str], headline: str = "", *,
     if palette and blob.get("colours_match") is False:
         issues.append(f"colours are not the brand's - background {palette[0]}, and only "
                       f"{', '.join(palette)} anywhere else")
-    if blob.get("polished") is False:
-        issues += [str(i) for i in (blob.get("issues") or [])][:2] or ["not polished"]
-    return {"pass": not issues, "issues": "; ".join(issues),
-            "notes": (f"left out: {', '.join(notes)}" if notes else ""), "severity": len(issues)}
+    said = [str(i) for i in (blob.get("issues") or []) if str(i).strip()][:3]
+    finish = str(blob.get("finish") or "").strip().lower()
+    if not finish and blob.get("polished") is False:    # a reader answering the older question
+        finish = "unfinished"
+    flaws: list[str] = []
+    if finish == "unfinished":
+        issues += said or ["looks unfinished"]
+    elif finish == "small_flaw":
+        flaws = said
+    return {"pass": not issues, "issues": "; ".join(issues), "flaws": "; ".join(flaws),
+            "notes": "; ".join(([f"left out: {', '.join(notes)}"] if notes else []) + flaws),
+            "severity": len(issues)}
 
 
 def design(agent, *, headline: str, content: str, platform: str,
@@ -432,24 +486,35 @@ def design(agent, *, headline: str, content: str, platform: str,
     svc = agent._assets
     palette = _palette(refs[0], refs[-1]) if refs else []
     website = _site_address(agent)
-    # The company's address is the only one that may appear: a post that mentioned a form
-    # "in our bio" came back with a made-up agentra.live/epost-form printed in the frame.
-    website_rule = (f"\nThe only web addresses that may appear are {website} and its own subdomains, "
-                    "with nothing after the domain - never a page path, link or form address "
-                    "nobody gave you." if website else "")
-    issues = ""
-    best: tuple | None = None       # (severity, asset_id, out, qa) - the better of the two
+    # The company's address is the only one that may appear, exactly: a post that mentioned a
+    # form "in our bio" came back with a made-up agentra.live/epost-form in the frame, and
+    # with "its own subdomains" allowed, the next drew a dashboard.agentra.live that does not
+    # exist. Which subdomains are real is not something the model or the reader can know.
+    website_rule = (f"\nAny web address shown - a browser bar included - reads exactly {website}: "
+                    "no other address, subdomain, page path, link or form address."
+                    if website else "")
+    palette_text = ", ".join(palette) or "the site's own colours"
+    texts_text = "\n".join(f'- "{t}"' for t in texts)
+    best: tuple | None = None       # (rank, asset_id, out, qa) - the better of the two
     for attempt in range(2):
-        prompt = _DRAW.format(platform=plat, company=company, layout=layout,
-                              section_note=section_note,
-                              palette=", ".join(palette) or "the site's own colours",
-                              website_rule=website_rule,
-                              texts="\n".join(f'- "{t}"' for t in texts))
-        if issues:
-            prompt += (f"\n\nA FIRST VERSION FAILED REVIEW: {issues}. Fix exactly that; keep "
-                       "everything else.")
+        # The second pass corrects the best picture so far when the reader could say what is
+        # wrong with it; only an image nobody could read is drawn again from the brief.
+        base = best if best is not None and best[3].get("pass") is not None else None
+        if base is None:
+            prompt = _DRAW.format(platform=plat, company=company, layout=layout,
+                                  section_note=section_note, palette=palette_text,
+                                  website_rule=website_rule, texts=texts_text)
+            references = refs
+        else:
+            prev = base[3]
+            problems = [p for p in (str(prev.get("issues") or "").split("; ")
+                                    + str(prev.get("flaws") or "").split("; ")) if p.strip()]
+            prompt = _FIX.format(platform=plat, company=company, texts=texts_text,
+                                 problems="\n".join(f"- {p}" for p in problems),
+                                 palette=palette_text, website_rule=website_rule)
+            references = [Path(base[2]).read_bytes()] + refs
         data = svc._call_gemini_image(
-            prompt, _aspect_for(plat), reference_bytes=refs, image_size="2K",
+            prompt, _aspect_for(plat), reference_bytes=references, image_size="2K",
             models=_FIRST_MODELS if attempt == 0 else _ESCALATE_MODELS)
         if not data:
             return {"success": False,
@@ -465,13 +530,14 @@ def design(agent, *, headline: str, content: str, platform: str,
         log.info(f"canvas attempt {attempt + 1}: pass={qa.get('pass')} {qa.get('issues')} "
                  f"{qa.get('notes') or ''}")
         # KEEP THE BETTER ONE, NOT THE LATER ONE. A retry is not an improvement by being
-        # second; it is compared, and the first stays when the second is no better.
-        sev = 99 if qa.get("pass") is None else int(qa.get("severity") or 0)
-        if best is None or sev < best[0]:
-            best = (sev, asset_id, out, qa)
-        if qa.get("pass") is True:
+        # second; it is compared - what blocks it first, then what a designer would tidy -
+        # and the first stays when the second is no better.
+        flaws = [f for f in str(qa.get("flaws") or "").split("; ") if f.strip()]
+        rank = (99, 99) if qa.get("pass") is None else (int(qa.get("severity") or 0), len(flaws))
+        if best is None or rank < best[0]:
+            best = (rank, asset_id, out, qa)
+        if qa.get("pass") is True and not flaws:
             break
-        issues = qa.get("issues") or ""
     _, asset_id, out, qa = best
 
     svc._save_to_db(
