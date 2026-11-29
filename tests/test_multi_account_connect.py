@@ -42,8 +42,20 @@ class _Repo:
 
     def upsert(self, data):
         key = (data["provider"], data.get("account_ref") or "")
-        self.rows[key] = {**self.rows.get(key, {}), **data}
+        merged = {"is_primary": True, **self.rows.get(key, {}), **data}     # the column default
+        # The real partial unique index: one primary per (company, provider).
+        if merged.get("is_primary") and any(
+                k != key and k[0] == data["provider"] and r.get("is_primary")
+                for k, r in self.rows.items()):
+            raise RuntimeError('duplicate key value violates unique constraint '
+                               '"integrations_one_primary_per_provider"')
+        self.rows[key] = merged
         return self.rows[key]
+
+    def clear_primary(self, company_id, provider):
+        for (row_provider, _), row in self.rows.items():
+            if row_provider == provider:
+                row["is_primary"] = False
 
     def delete_account(self, company_id, provider, account_ref):
         return self.rows.pop((provider, account_ref or ""), None)
@@ -301,3 +313,47 @@ def test_the_send_as_list_is_written_to_the_account_it_was_read_from(monkeypatch
     assert written["account_ref"] == "rahul@nucleoanalytics.com"
     assert written["patch"]["addresses"] == ["rahul@nucleoanalytics.com"]
     assert written["patch"]["primary_address"] == "rahul@nucleoanalytics.com"
+
+
+
+# ── disconnect one mailbox, connect another ──────────────────────────────────────
+# Measured: the founder disconnected one mailbox to connect a different one. The new
+# connection was still INITIALIZING, so it could not be identified; the dead row still held
+# the one primary slot; the save failed on "integrations_one_primary_per_provider".
+
+OLD_DISCONNECTED = {"provider": "gmail", "account_ref": "founder@otherfirm.example",
+                    "connection_id": None, "is_primary": True, "status": "disconnected",
+                    "config": {"addresses": ["founder@otherfirm.example"]}}
+
+
+def test_a_new_gmail_after_a_disconnect_saves_and_becomes_the_default():
+    s = _service([OLD_DISCONNECTED], identity="founder@ourco.example")
+    s.save_integration("co-1", None, "gmail", "ca_NEW", backend="composio")
+    new = s._repo.get_account("co-1", "gmail", "founder@ourco.example")
+    old = s._repo.get_account("co-1", "gmail", "founder@otherfirm.example")
+    assert new["status"] == "connected" and new["is_primary"] is True
+    assert old["is_primary"] is False and old["config"]["addresses"] == ["founder@otherfirm.example"]
+
+
+def test_an_unidentifiable_gmail_after_a_disconnect_is_its_own_row(monkeypatch):
+    """Still INITIALIZING, so the profile call fails - it is filed under its connection id,
+    never on the disconnected mailbox's row (whose addresses it cannot send as)."""
+    import app.integrations.registry as registry_mod
+
+    class _Initializing:
+        async def execute(self, *a, **k):
+            return {"success": False, "error": "Connected account is not in an ACTIVE state"}
+
+    monkeypatch.setattr(registry_mod, "get", lambda name: _Initializing())
+    s = IntegrationService.__new__(IntegrationService)
+    s._repo = _Repo([OLD_DISCONNECTED])
+    assert s._account_ref_for("co-1", "gmail", "ca_NEW", "composio") == "ca_NEW"
+    s.save_integration("co-1", None, "gmail", "ca_NEW", backend="composio")      # no collision
+    assert s._repo.get_account("co-1", "gmail", "ca_NEW")["is_primary"] is True
+
+
+def test_a_live_default_is_still_never_taken_silently():
+    s = _service([GMAIL_A], identity="founder@ourco.example")
+    s.save_integration("co-1", None, "gmail", "ca_NEW", backend="composio")
+    assert s._repo.get_account("co-1", "gmail", "rahul@gmail.com")["is_primary"] is True
+    assert s._repo.get_account("co-1", "gmail", "founder@ourco.example")["is_primary"] is False

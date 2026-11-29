@@ -78,6 +78,11 @@ class IntegrationRepository(BaseRepository):
                 return row
         return None
 
+    def clear_primary(self, company_id: str, provider: str) -> None:
+        """No account is the default - the step before a new one takes it (one-primary index)."""
+        (self._db.table(self._table).update({"is_primary": False})
+         .eq("company_id", company_id).eq("provider", provider).execute())
+
     def set_primary(self, company_id: str, provider: str, account_ref: str) -> bool:
         """Move the default. Cleared first, because the partial unique index permits
         exactly one primary and would reject the second write otherwise."""

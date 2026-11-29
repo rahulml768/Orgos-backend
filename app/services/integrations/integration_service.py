@@ -277,8 +277,22 @@ class IntegrationService:
             # is the default only when it is the first. Moving the default is a decision,
             # and making it silently would re-point every existing caller at a mailbox
             # nobody chose.
-            record["is_primary"] = (bool(existing.get("is_primary")) if existing
-                                    else not self._repo.get_accounts(company_id, canonical))
+            #
+            # A new account takes the default only when no LIVE account holds it. A default
+            # left on a disconnected mailbox protects nothing and breaks every caller that
+            # reads "the" Gmail - measured: the founder disconnected one mailbox to connect
+            # another, and the new one could never be saved, because the dead row still held
+            # the single primary slot. That row is demoted first: the partial unique index
+            # would reject the new primary otherwise.
+            if existing:
+                record["is_primary"] = bool(existing.get("is_primary"))
+            else:
+                others = self._repo.get_accounts(company_id, canonical)
+                live_default = any(o.get("is_primary") and o.get("status") == "connected"
+                                   for o in others)
+                record["is_primary"] = not live_default
+                if record["is_primary"] and others:
+                    self._repo.clear_primary(company_id, canonical)
         saved = self._repo.upsert(record)
         _forget_prompt_snapshot(company_id)
         return saved
@@ -321,13 +335,14 @@ class IntegrationService:
         if address:
             return address
 
-        # Could not ask. Falling back to "" would overwrite whatever is already there, so
-        # only do that when there is nothing to overwrite; otherwise key on the connection
-        # itself, which is at worst an extra row and at best not a silently broken one.
-        existing = self._repo.get_by_company_and_provider(company_id, provider)
-        if existing and existing.get("connection_id") not in (None, "", account_id):
+        # Could not ask (a connection still INITIALIZING answers 422). Falling back to "" is
+        # only safe when there is no account at all; with ANY on file - live or disconnected -
+        # key on the connection itself, which is at worst an extra row and at best not a
+        # silently broken one. Measured: a disconnected row (connection_id cleared) let ""
+        # through, and the reconnect collided with it on the one-primary index.
+        if self._repo.get_accounts(company_id, provider):
             log.warning(f"{provider}: could not identify the new account - keeping it "
-                        f"separate from the one already connected")
+                        f"separate from the accounts already on file")
             return account_id
         return ""
 
