@@ -184,3 +184,23 @@ def test_automatic_image_prioritises_instagram_and_uses_its_exact_copy():
     ])
     assert briefs[0]["platform"] == "instagram"
     assert briefs[0]["post_copy"] == "Save this visual checklist"
+
+
+def test_jordan_gets_his_own_card_under_quinn_while_he_designs(monkeypatch):
+    """The founder asked where Jordan was: the designer runs inside Quinn's call, and an
+    activity line alone gave him no card - cards are built from node events."""
+    agent = quinn()
+    agent._orch_node_id = "quinn-node"
+    events = []
+    agent._emit_orch = lambda **e: events.append(e)
+    posts = [{"platform": "linkedin", "copy": "Launch today"}]
+    agent._posts_this_turn = posts
+    agent._preview_this_turn = [dict(posts[0])]
+    designer_result(monkeypatch, {"success": True, "asset_id": "bad", "qa_pass": False, "qa_issues": "x"})
+    agent._request_image({"headline": "Launch today", "platform": "linkedin"})
+
+    start = next(e for e in events if e.get("event") == "node_start")
+    assert start["agent"] == "Jordan" and start["role"] == "creative designer"
+    assert start["parent_id"] == "quinn-node" and "Quinn" in start["task"]
+    done = next(e for e in events if e.get("event") == "node_done")
+    assert done["id"] == start["id"] and done["duration_ms"] >= 0     # closed even when QA fails

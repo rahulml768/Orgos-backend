@@ -77,10 +77,27 @@ class DesignerRequestMixin:
         designer = agent_for(self.company_id, row)
         # SEEN, NOT JUST DONE. The designer runs inside this call rather than as its own
         # delegation, so the team panel showed the writer "generating image" and never the
-        # designer doing it - the founder asked where Jordan was. Announced by name.
+        # designer doing it - the founder asked where Jordan was. An activity line alone was
+        # not enough: the team cards and the orchestration list are built from node events,
+        # so Jordan still had no card. The same start/done pair a hand-off emits, under the
+        # writer who asked.
+        import time as _time
+        import uuid as _uuid
+        design_node = str(_uuid.uuid4())
+        design_started = _time.time()
+        designer_name = row.get("name") or "Designer"
         try:
+            agents = getattr(self, "_agents", None)
+            dept = (agents.get_department(row.get("department_id")) if agents else None) or {}
+            self._emit_orch(event="node_start", id=design_node,
+                            parent_id=getattr(self, "_orch_node_id", None),
+                            agent=designer_name, role="creative designer",
+                            department=dept.get("name"),
+                            task=f"Image for {self.node.get('name') or 'the writer'}'s "
+                                 f"{args.get('platform') or 'social'} post"[:160],
+                            status="active")
             self._emit_orch(event="activity",
-                            message=f"{row.get('name') or 'Designer'} (creative designer): "
+                            message=f"{designer_name} (creative designer): "
                                     f"designing the image for "
                                     f"{self.node.get('name') or 'the writer'}'s post")
         except Exception:
@@ -120,6 +137,11 @@ class DesignerRequestMixin:
         except Exception as exc:
             log.warning(f"request_image: designer failed: {exc}")
             result = {"error": "The designer could not finish the image"}
+        try:
+            self._emit_orch(event="node_done", id=design_node,
+                            duration_ms=int((_time.time() - design_started) * 1000))
+        except Exception:
+            pass
         if not isinstance(result, dict) or not result.get("success") or result.get("qa_pass") is not True:
             failure = result if isinstance(result, dict) else {}
             why = str(failure.get("error") or failure.get("why")
