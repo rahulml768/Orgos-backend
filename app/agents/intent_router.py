@@ -676,6 +676,8 @@ class RouteDecision:
     # product next week": one run filed the deadline and asked three questions, the next
     # sent it to the campaign manager, who built a Meta ads campaign and asked for a budget.
     dated_outcome: bool = False
+    # ask_meaning: the words the request hinges on that the router could not place.
+    unplaced: list[str] | None = None
 
     @property
     def force_first_tool(self) -> bool:
@@ -685,7 +687,7 @@ class RouteDecision:
     @property
     def asks_the_owner(self) -> bool:
         """Alex answers this one itself - no team is woken up to ask a question."""
-        return self.action in ("ask_media", "ask_owner", "ask_hire_track")
+        return self.action in ("ask_media", "ask_owner", "ask_hire_track", "ask_meaning")
 
     def forced_tool_name(self) -> str | None:
         """The ONE tool this decision means, when there is exactly one.
@@ -811,6 +813,23 @@ class RouteDecision:
                 "want an image, video, carousel, or text-only. Reply with ONE short friendly "
                 "question offering these four options. Do NOT delegate yet, do NOT write the post "
                 "yourself, and do NOT reference past drafts."
+            )
+        if self.action == "ask_meaning":
+            readings = " / ".join(f'"{o}"' for o in (self.options or []) if o)
+            if readings:
+                what = (f"can be read in more than one way, and the readings lead to "
+                        f"different work: {readings}. Offer exactly these readings so they "
+                        "can pick one")
+            else:
+                words = ", ".join(f'"{u}"' for u in (self.unplaced or []) if u)
+                what = (f"depends on words you cannot place in this company or the "
+                        f"conversation: {words}. Ask what they mean by it - if a likely "
+                        "reading occurs to you (a typo of a common phrase, say), offer it "
+                        "so a yes is enough")
+            return (
+                f"[SYSTEM - ASK WHAT] The user's message {what}. Reply with ONE short "
+                "friendly question, in the user's own language. Do NOT delegate, do NOT do "
+                "the work, do NOT call any tool and do NOT guess which they meant."
             )
         if self.action == "ask_owner":
             opts = " or ".join(o for o in (self.options or []) if o)
@@ -1889,12 +1908,31 @@ class IntentRouter:
             "deliverable with a deadline (one specialist owns that - delegate it), for a date "
             "with no outcome attached (a meeting, a trip, a day off), and for a question about "
             "a date.\n\n"
+            "meant - write this FIRST, and decide everything else from it: the message as the "
+            "founder meant it, in plain English. Founders type fast, mix languages and make "
+            "typos - words run together, split apart or lose letters. Read every odd word "
+            "against the words around it and the conversation, the way a colleague would, "
+            "and never take a mistyped word literally when the context says otherwise. A "
+            "term that names nothing in this company's world (no product, page, form, tool or "
+            "team of theirs by that name) is far more likely a typo than a new thing.\n"
+            "unplaced - the words the request DEPENDS on that you cannot place: not a product, "
+            "page, form, tool, team, person or thing of this company, and not anything said "
+            "in the conversation. Each exactly as written; [] when everything is placed. "
+            "Ordinary words are placed, and so is a name the founder is plainly giving to "
+            "something new. List only what the work would hinge on.\n"
+            "meaning - \"clear\" when one reading of `meant` leads to the work. "
+            "\"two_readings\" only when two readings would lead to DIFFERENT work and nothing "
+            "in the message or conversation settles which - then put both in `readings`, "
+            "each a short plain phrase in the user's own language. A missing detail (a date, "
+            "a budget, a link) is not two readings: whoever does the work asks for details.\n\n"
             "Return ONLY JSON: "
-            '{"action": "...", "department": "..."|null, "role": "..."|null, '
+            '{"meant": "...", "action": "...", "department": "..."|null, "role": "..."|null, '
             '"task": "..."|null, "user_named_team": true|false, "wants_visual": true|false, '
             '"needs_capture": true|false, "needs_tools": true|false, '
             '"dated_outcome": true|false, '
             '"ask_report_window": true|false, '
+            '"unplaced": ["...", ...], '
+            '"meaning": "clear"|"two_readings", "readings": ["...", "..."]|null, '
             '"options": ["team/role", ...]|null, "departments": ["team", ...]|null, '
             '"approval_decision": "approved"|"rejected"|null, "reason": "short"}'
         )
@@ -2908,6 +2946,28 @@ class IntentRouter:
         needs_capture = _json_bool(data.get("needs_capture"))
         needs_tools = _json_bool(data.get("needs_tools"))
         options = [str(o).strip() for o in (data.get("options") or []) if str(o).strip()][:3]
+
+        # TWO READINGS, DIFFERENT WORK: ask which, before anyone is briefed. Measured: "one
+        # post for transition" typed as "on epost form trsnaiition" was briefed to the
+        # social media manager as an "e-post form" profile change; the input gate saw it was
+        # unclear and its question was dropped; the specialist filled the gaps with an
+        # invented handle and URL. One line asked first costs a reply; a wrong brief costs
+        # the whole turn and leaves made-up values on screen.
+        readings = [str(r).strip() for r in (data.get("readings") or [])
+                    if isinstance(r, str) and str(r).strip()][:3]
+        if str(data.get("meaning") or "").strip().lower() == "two_readings" and len(readings) >= 2:
+            return RouteDecision(action="ask_meaning", options=readings, source="llm",
+                                 reason=reason or "two readings that lead to different work")
+        # A WORD THE WORK HINGES ON THAT NAMES NOTHING HERE. Asked to restate the garbled
+        # message, the model kept "epost form" and called the meaning clear - it cannot always
+        # rebuild a typo. Asked to LIST what it cannot place, it can. Only work is held for
+        # this: a chat turn with an odd word is answered, not interrogated.
+        unplaced = [str(u).strip() for u in (data.get("unplaced") or [])
+                    if isinstance(u, str) and str(u).strip()][:3]
+        if unplaced and action in ("delegate", "coordinate", "propose_workflow", "provision_agent"):
+            return RouteDecision(action="ask_meaning", options=readings or None,
+                                 unplaced=unplaced, source="llm",
+                                 reason=reason or f"cannot place: {', '.join(unplaced)}")
 
         if action == "review_approval":
             decision = str(data.get("approval_decision") or "").strip().lower()

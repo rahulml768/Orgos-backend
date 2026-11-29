@@ -1663,7 +1663,19 @@ class EmployeeAgent:
             "channel - that is what the founder ordered, and it is theirs to change, not "
             "yours. When one part fails, deliver every other part exactly as asked and say "
             "plainly which part is missing and why. Never quietly return a smaller or "
-            "different set as though it were what they wanted."
+            "different set as though it were what they wanted.\n"
+            # Measured 2026-11-29: asked for one transition post on X, the social media
+            # manager returned a profile-settings table with an invented handle and a
+            # non-existent agentra.live URL, each marked "(example)", as the values to set.
+            "A VALUE YOU DO NOT HAVE IS NEVER INVENTED - NOT EVEN AS AN EXAMPLE. A handle, "
+            "URL, address, name, price, date or setting that the company has not given you "
+            "and no tool returned is written as 'Needs your input: <what it is>'. A plausible "
+            "stand-in marked as an example, in a field the founder is about to act on, gets "
+            "acted on. Read what you can first (the connected account, the company profile); "
+            "whatever is still missing, name it and leave it empty.\n"
+            "WHEN THE BRIEF CAN BE READ TWO WAYS, ASK. If two readings would lead to "
+            "different work and nothing you can read settles which, call clarify with one "
+            "short question naming both readings, rather than picking one and building on it."
             f"{self._dates_block()}"
             f"{exec_block}{brief_block}{mem_block}{team_block}{ctx}{job_block}"
         )
