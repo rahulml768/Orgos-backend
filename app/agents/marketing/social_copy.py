@@ -187,8 +187,10 @@ class SocialCopyMixin:
             return (parsed.netloc.lower().removeprefix("www."),
                     (parsed.path or "/").rstrip("/") or "/")
 
+        # Compared by host and path: the founder's "https://old.example" and the post's bare
+        # "old.example" are one address, and matching the raw text cut it mid-sentence.
         explicit = {
-            clean_url(m.group(0)).lower().rstrip("/")
+            parts(clean_url(m.group(0)))
             for m in self._SOCIAL_URL_RE.finditer(source_text or "")
         }
         own = clean_url(self._company_website() or "")
@@ -208,9 +210,9 @@ class SocialCopyMixin:
                     matched = match.group(0)
                     raw = clean_url(matched)
                     suffix = matched[len(raw):]
-                    if raw.lower().rstrip("/") in explicit:
-                        return raw + suffix
                     host, path = parts(raw)
+                    if (host, path) in explicit:
+                        return raw + suffix
                     # The company's own app or sign-up host is the company's, not a stranger's.
                     if own_host and (host == own_host or host.endswith("." + own_host)):
                         if host == own_host and path == own_path:
@@ -291,6 +293,16 @@ class SocialCopyMixin:
     def claim_sources(self) -> str:
         """Everything we have actually said about ourselves, for a claim to be checked against."""
         parts: list[str] = []
+        # What the founder wrote in THIS request is the company speaking too. Left out, a
+        # transition post had its facts - where the old project lives now, that the account
+        # stayed the same - taken out as claims nobody had made, by the founder who made them.
+        # Their own words only (the job file's request), never a colleague's brief about them.
+        # FIRST, because the judges read the first 9,000 characters: put last, behind the
+        # site's text, it was cut off before any judge saw it and the story went again.
+        job = getattr(self, "_job", None)
+        said_now = str(getattr(job, "request", "") or "").strip()
+        if said_now:
+            parts.append("WHAT THE FOUNDER SAID IN THIS REQUEST:\n" + said_now[:2000])
         try:
             from app.repositories.agent_repository import AgentRepository
             co = AgentRepository().get_company(self.company_id) or {}

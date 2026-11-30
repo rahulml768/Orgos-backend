@@ -13,6 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["AI_DETECTOR_PROVIDER"] = ""
 # Playbook documents and their claim check go to DeepSeek first; tests stub the small model, so they keep to it.
 os.environ["PLAYBOOK_MODEL"] = ""
+# Copy goes to Gemini wherever a key is set; tests stub the normal routing, so they keep to it.
+os.environ["COPY_LLM_PROVIDERS"] = ""
+os.environ["DRAFT_LLM_PROVIDERS"] = ""
 
 
 @pytest.fixture(autouse=True)

@@ -49,7 +49,12 @@ EDITOR_PROVIDERS = _chain("EDITOR_LLM_PROVIDERS", "cerebras,gemini,deepseek")
 #: a Gemini 4 model kept to the site's facts and wrote posts a person would read. Empty: the normal
 #: routing writes them. The checks around the copy stay on the normal routing either way - the draft
 #: was an eighth of the cost and the checks the rest. An entry may name a model: "gemini:<model>".
-COPY_PROVIDERS = _chain("COPY_LLM_PROVIDERS", "")
+#: Gemini 4 Hydrogen by default wherever a Gemini key is set: left empty, a transition post came back
+#: on gpt-oss telling the story backwards ("back to the core platform") under invented conversion
+#: figures, where the same brief read by a stronger writer kept to what the founder said.
+from app.core.config import GEMINI_API_KEY as _GEMINI_KEY  # noqa: E402
+
+COPY_PROVIDERS = _chain("COPY_LLM_PROVIDERS", "gemini:gemini-4-hydrogen" if _GEMINI_KEY else "")
 
 #: The first draft of a piece, when it should come from a stronger model than the rewrites around
 #: it: the draft decides what a post says, and the rewrites only fix it. Empty: COPY_PROVIDERS.

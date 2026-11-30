@@ -1909,7 +1909,8 @@ class CreativeDesigner(ContentBaseAgent):
                     self, headline=headline,
                     content=(args.get("content") or "").strip() or headline,
                     platform=(args.get("platform") or "linkedin").strip(),
-                    request=(args.get("request") or getattr(self, "_task", "") or "").strip())
+                    request=(args.get("request") or getattr(self, "_task", "") or "").strip(),
+                    news=bool(args.get("news")))
             except Exception as e:
                 log.warning(f"designed canvas failed, using the composer: {e}")
                 canvas = {}

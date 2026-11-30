@@ -30,6 +30,20 @@ _NOT_RUN = ("Only LinkedIn and X are set up right now - Instagram, Facebook and 
 _NOT_A_POST = ("That copy is a holding reply, not a post - nothing was queued for it. Write "
                "the post from what is on file, or tell the founder which fact is missing.")
 
+#: News is written from the founder's facts. A transition post went out of the content-first
+#: brief saying where the account had gone but not where the old project now lives, nor what
+#: the company does - the two things a follower of the old account needs.
+_NEWS_BRIEF = (
+    "THIS POST IS THE FOUNDER'S NEWS, IN THE FOUNDER'S FACTS. Read their request for what "
+    "changed. If it changes something people followed us for - a project that moved, a name "
+    "that changed, a new direction - the first thing those people learn is where that thing "
+    "is now, with every address the founder gave for it. Then say what this company is now: "
+    "one plain sentence of what the product does for a reader, from the company's own "
+    "sources. End on the link to our own site. Nothing else - no feature list, no figures, "
+    "no claim that the request and the sources do not hold. The lengths above are ceilings "
+    "for this post, not targets: say it and stop. One post per platform unless the founder "
+    "asked for more.\n")
+
 #: A string shaped like a file is a claim that the file exists.
 _FILENAME_RE = re.compile(
     r"\S+\.(jpg|jpeg|png|gif|webp|svg|mp4|mov|pdf)\b", re.IGNORECASE)
@@ -1416,12 +1430,87 @@ class SocialMediaManager(ContentBaseAgent):
             self._ensure_a_post_exists(actions)
         except Exception as e:
             log.warning(f"turn-end post check skipped: {e}")
+        try:
+            output = self._posts_as_written(output, actions, delegations)
+            output = self._say_what_became_of_the_picture(output)
+        except Exception as e:
+            log.warning(f"turn-end picture line skipped: {e}")
         return super()._result(output, actions, delegations)
+
+    #: Actions a turn that only wrote posts can carry. Anything else - a queue, a strategy,
+    #: a calendar - has prose of its own worth reading, and the summary stays.
+    _POSTS_ONLY = frozenset({"adapt_posts_for_platforms", "asset_generated", "error",
+                             "connect_tool_suggestion",
+                             # Reading and noting leave nothing of their own to present.
+                             "memory_recalled", "learning_saved", "web_searched"})
+
+    def _posts_as_written(self, output: str, actions: list, delegations: list) -> str:
+        """The posts this turn wrote, exactly, with what the tool measured about them.
+
+        A turn that only wrote posts is answered with them, not with the loop's summary of
+        them: three runs of one transition post came back with a LinkedIn post in the
+        summary that no tool had written ("back to the core platform", a form in the bio
+        that does not exist) - unchecked, and quoted to the founder as the deliverable."""
+        shown = [p for p in (getattr(self, "_preview_this_turn", None)
+                             or getattr(self, "_posts_this_turn", None) or [])
+                 if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+        kinds = {str(a.get("type") or "") for a in (actions or []) if isinstance(a, dict)}
+        if not shown or delegations or not kinds <= self._POSTS_ONLY:
+            return output
+        parts = []
+        for p in shown:
+            plat = self.canonical_social_platform(p.get("platform")) or "social"
+            parts.append(f"**{'X' if plat == 'twitter' else plat.title()} post**\n"
+                         f"{str(p['copy']).strip()}")
+        parts += [str(n) for n in (getattr(self, "_adapt_notes", None) or []) if str(n).strip()]
+        return "\n\n".join(parts)
+
+    #: "No image is needed for X", "image optional" - in a sentence or a table cell.
+    _NO_PICTURE_LINE = re.compile(
+        r"[^.!?\n|]*\b(?:no|not)\b[^.!?\n|]*\b(?:image|picture|graphic|visual)s?\b"
+        r"[^.!?\n|]*\b(?:needed|required|necessary)\b[^.!?\n|]*[.!?]?"
+        r"|[^.!?\n|]*\b(?:image|picture|graphic|visual)s?\b[^.!?\n|]*\boptional\b[^.!?\n|]*[.!?]?",
+        re.I)
+
+    def _say_what_became_of_the_picture(self, output: str) -> str:
+        """A picture drawn and rejected is said, never written off as not needed.
+
+        Twice the summary called a post's picture unnecessary ("No image is required for X")
+        minutes after the designer had drawn one for it and review had turned it down - the
+        result carried the reason and the summary was written past it."""
+        rejected = [str(r) for r in (getattr(self, "_picture_rejections", None) or []) if str(r).strip()]
+        bare = list(dict.fromkeys(
+            str(p.get("platform") or "social") for p in (getattr(self, "_posts_this_turn", None) or [])
+            if isinstance(p, dict) and str(p.get("copy") or "").strip()
+            and not str(p.get("asset_id") or "").strip()))
+        if not rejected or not bare or not (output or "").strip():
+            return output
+        lines = []
+        for line in output.split("\n"):
+            if line.lstrip().startswith("|"):
+                line = self._NO_PICTURE_LINE.sub(" picture did not pass review ", line)
+            else:
+                line = self._NO_PICTURE_LINE.sub("", line)
+                if line.strip() in ("-", "*", "•"):
+                    continue
+            lines.append(re.sub(r"[ \t]{2,}", " ", line).rstrip())
+        out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+        if re.search(r"(?i)did not pass|didn't pass|rejected", output):   # already said, before our edits
+            return out
+        why = rejected[-1].split(". The post this image was for")[0].strip().rstrip(".")
+        which = " and ".join(bare)
+        return (f"{out}\n\nPicture: the designer drew one for the {which} "
+                f"post{'s' if len(bare) > 1 else ''} and it did not pass review ({why}), so "
+                f"{'it has' if len(bare) == 1 else 'they have'} no picture yet. It can be drawn again.")
 
     def _ensure_a_post_exists(self, actions: list) -> None:
         """Write one post when this turn planned publishing and produced none."""
         rows = [a for a in (actions or []) if isinstance(a, dict)]
-        if not any(str(a.get("type") or "") in self._PLANNING_ACTIONS for a in rows):
+        # Or the founder asked for a post and no tool wrote one: the loop then writes it in
+        # its own summary, where none of the checks reach - emoji, an invented retirement,
+        # a demo nobody offered, all quoted to the founder as the post.
+        if not (any(str(a.get("type") or "") in self._PLANNING_ACTIONS for a in rows)
+                or self._founder_intent().get("post") is True):
             return
         for a in rows:
             for p in (a.get("social_posts") or []):
@@ -1567,6 +1656,64 @@ class SocialMediaManager(ContentBaseAgent):
                 log.debug(f"could not store draft: {e}")
                 return
 
+    def _founder_request(self) -> str:
+        """The founder's own words for this request (the job file's), or ""."""
+        job = getattr(self, "_job", None)
+        return str(getattr(job, "request", "") or "").strip()
+
+    def _founder_intent(self) -> dict:
+        """Two things only the founder's request can say, asked of it once a turn: is the
+        post news about their own company, and did they ask for it to be put on a schedule.
+
+        Their words only - a colleague's brief about them is not the founder declaring
+        news or asking for a date. {} when there is no request, or nobody could read it."""
+        if getattr(self, "_intent", None) is not None:
+            return self._intent
+        said = self._founder_request()
+        intent: dict = {}
+        if said:
+            try:
+                out = self.llm_json(
+                    "Read the founder's request and answer two questions.\n"
+                    "news - are they asking for a post that tells people news about THEIR OWN "
+                    "company: a launch, a move to a new address or name, a change in what the "
+                    "company does or who an account is for? A post about their field, their "
+                    "customers' problems or their product's benefits is not news.\n"
+                    "schedule - did they ask for the post to be published, scheduled, queued or "
+                    "planned on a calendar, in any language? Asking for a post to be written or "
+                    "drafted is not asking for a schedule.\n"
+                    "post - did they ask for one or more social media posts to be written?\n"
+                    'Return JSON: {"news": true|false, "schedule": true|false, "post": true|false}',
+                    f"THE FOUNDER'S REQUEST:\n{said[:2000]}", max_tokens=600)
+                if isinstance(out, dict):
+                    intent = {k: out[k] for k in ("news", "schedule", "post")
+                              if isinstance(out.get(k), bool)}
+            except Exception as e:
+                log.info(f"could not read the founder's intent: {e}")
+        self._intent = intent
+        return intent
+
+    def _founder_announces(self, topic: str) -> bool:
+        """Is the founder asking for a post that tells people news about their own company?
+
+        Asked of the founder's request because the agent loop that passes `announcement`
+        did not pass it for "create a transition post for our system"."""
+        return (self._founder_intent().get("news") is True
+                and not self.brief_rules_out_announcement(f"{self._founder_request()}\n{topic}"))
+
+    def _schedule_not_asked(self, tool: str):
+        """The error for a schedule the founder did not ask for, or None to go ahead.
+
+        Asked for "a transition post", the turn built a two-week calendar and a campaign
+        waiting for approval, slots on Tuesday and Thursday. Held only when the founder's
+        request was read and said no - a run with no request (a director's plan, a scheduled
+        job) or an unreadable one keeps the tool."""
+        if self._founder_intent().get("schedule") is not False:
+            return None
+        return self._err(tool, (
+            "The founder asked for the post, not for it to be scheduled or queued - nothing "
+            "was planned. Show the post; they publish it from its preview, or ask for a time."))
+
     def _picture_for_the_set(self, topic: str, posts: list) -> bool:
         """Start the requested visuals with one channel's own post and buyer angle.
 
@@ -1590,20 +1737,31 @@ class SocialMediaManager(ContentBaseAgent):
                 "Write the two lines that go ON a branded card for this post.\n"
                 "Not the caption - the caption is already written and sits beside the "
                 "card. This is the headline a reader sees in the image: short, concrete, "
-                "in the company's own words, no hashtags, no emoji, no quotation marks. "
+                "in the company's own words, no hashtags, no emoji, no quotation marks, "
+                "no web address - the caption carries the link. "
                 "Two lines, the second continuing the first.\n"
                 "The subline is one supporting sentence, also concrete.\n"
                 + self.social_channel_brief([first.get("platform")]) + "\n"
                 'Return JSON: {"line1": str, "line2": str, "subline": str}',
                 evidence=f"TOPIC: {topic}\n\nTHE POST:\n{str(first.get('copy'))[:900]}",
-                max_tokens=300, critique_copy=False)
+                # Words a reader sees, so the copy model writes them: on gpt-oss a transition
+                # post's card said the company had moved when only its old project had.
+                max_tokens=300, critique_copy=False, writing=True)
         except Exception as e:
             log.info(f"could not write the line for the set's picture: {e}")
             return False
         if not isinstance(out, dict):
             return False
-        line1 = str((out or {}).get("line1") or "").strip()
-        line2 = str((out or {}).get("line2") or "").strip()
+        # An address on the card is checked against the company's own and fails when it is
+        # any other - a transition card headlined with the old project's address was
+        # rejected twice for words the caption already carried. Taken out here, in code.
+        def _no_address(text: str) -> str:
+            # The word that pointed at it goes too: "moved to" with nothing after it reads as cut.
+            marked = self._SOCIAL_URL_RE.sub("\x00", str(text or ""))
+            marked = re.sub(r"(?:\s+(?:at|on|via|visit|here|from|to))?[ \t]*\x00", "", marked, flags=re.I)
+            return re.sub(r"\s{2,}", " ", marked).strip(" ,.-:")
+        line1 = _no_address((out or {}).get("line1"))
+        line2 = _no_address((out or {}).get("line2"))
         if not line1:
             return False
         res = self._request_image({
@@ -1616,6 +1774,11 @@ class SocialMediaManager(ContentBaseAgent):
         })
         got = res[0] if isinstance(res, tuple) else res
         ok = bool(isinstance(got, dict) and got.get("success"))
+        # Kept so the result can say WHY there is no picture: told only "no picture yet",
+        # the writer called it optional ("no image is required for X") after the designer's
+        # picture had been drawn and rejected.
+        self._set_picture_refused = "" if ok or not isinstance(got, dict) else str(
+            got.get("error") or "")[:500]
         log.info(f"picture for the set: {'made' if ok else 'not made'} - {topic[:60]}")
         return ok
 
@@ -1631,8 +1794,15 @@ class SocialMediaManager(ContentBaseAgent):
         if not isinstance(platforms, list) or any(not isinstance(p, str) for p in platforms):
             return self._err("adapt_posts_for_platforms", "platforms must be a list of channel names")
         platforms = list(dict.fromkeys(self.canonical_social_platform(p) for p in platforms))
-        if any(p not in _SOCIAL_PLATFORMS for p in platforms):
+        # One place that is not a feed does not cancel the feeds beside it: handed
+        # ["twitter", "website"], this refused both, and the loop wrote the tweet itself -
+        # emoji, a retirement nobody announced - past every check below.
+        feeds = [p for p in platforms if p in _SOCIAL_PLATFORMS]
+        if not feeds:
             return self._err("adapt_posts_for_platforms", "Unsupported social platform requested")
+        if len(feeds) != len(platforms):
+            log.info(f"not social feeds, left out: {[p for p in platforms if p not in feeds]}")
+        platforms = feeds
         # THE FOUNDER'S OWN WORDS OUTRANK THE MODEL'S CHOICE OF CHANNEL. Asked for "a
         # LinkedIn post", this came back with four posts - twitter, linkedin, instagram
         # and facebook - because the model passed four platforms and the only filter
@@ -1665,13 +1835,18 @@ class SocialMediaManager(ContentBaseAgent):
 
         # The founder's own signal, not a guess from the words. A launch is theirs to
         # declare: everything reads a bit like news to whoever wrote it.
-        announce = bool(args.get("announcement"))
+        # Asked of their request when the flag was not passed: "create a transition post"
+        # declared it, the agent loop never set the flag, and the news went through the
+        # content-first brief and every rewrite.
+        announce = bool(args.get("announcement")) or self._founder_announces(topic)
         # Unless they asked for posts that are NOT about us - see
         # ContentBase.brief_rules_out_announcement.
         if announce and self.brief_rules_out_announcement(
                 f"{getattr(self, '_task', '') or ''}\n{topic}"):
             log.info("announcement dropped: the brief asks for posts not about us")
             announce = False
+        # The picture for news is a card, not a product screen - see _request_image.
+        self._announcing = announce
         # A length the founder named. Sanity-bounded rather than trusted outright: this
         # is a target, so a wrong one costs a badly-sized post, and the platform cap is
         # applied on top of it by post_targets either way.
@@ -1733,6 +1908,22 @@ class SocialMediaManager(ContentBaseAgent):
                 f"Open each with a line that earns the click before LinkedIn's 'see more'. "
                 f"The post that carries the image is the one whose idea is most visual.\n")
 
+        # WRITTEN ONCE A TURN. The agent called this twice for the same feed and the founder,
+        # who asked for one post, got two tweets - the second carrying a feature nobody
+        # mentioned - and a second picture that cost another two minutes.
+        earlier = [p for p in (getattr(self, "_posts_this_turn", None) or [])
+                   if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+        have: dict = {}
+        for p in earlier:
+            k = self.canonical_social_platform(p.get("platform"))
+            have[k] = have.get(k, 0) + 1
+        if earlier and all(have.get(self.canonical_social_platform(p), 0) >= per for p in platforms):
+            return ({"success": True, "already_written": True, "posts": self._sample(earlier),
+                     "instruction": "These posts were already written this turn for the same "
+                                    "platforms. Show them as they are - do not write another set, "
+                                    "and do not call this tool again for them."},
+                    {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE})
+
         from app.agents.language_pref import publish_language_instruction
 
         data = self._llm_json_ctx(
@@ -1742,6 +1933,7 @@ class SocialMediaManager(ContentBaseAgent):
             # One brief for both writers - see ContentBase.social_shape_brief.
             + self.social_shape_brief(recent=recent, announcement=announce,
                                       target_len=asked_len or None, topic=topic) + "\n\n"
+            + (_NEWS_BRIEF if announce else "")
             + publish_language_instruction(self._task or "", topic) + "\n"
             # THE CEILINGS THIS ACCOUNT HAS. This sentence used to name 3000/280/2200
             # while the brief above it named whatever the account actually has - two
@@ -1825,29 +2017,34 @@ class SocialMediaManager(ContentBaseAgent):
             log.info(f"kept {per} post(s) per platform of {len(posts)} drafted")
             posts = capped
 
+        url_source = f"{getattr(self, '_task', '')}\n{self._founder_request()}\n{topic}\n{source}"
         posts = self.ensure_social_platforms(posts, platforms, topic=topic)
-        posts = self.differentiate_social_posts(posts, topic=topic)
-        posts = self.ground_social_urls(
-            posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
-        )
+        # NEWS IS SAID ONCE, IN THE FOUNDER'S FACTS, AND LEFT ALONE. Every pass below writes
+        # prose: on a transition post they gave the second tweet a "different angle" (a
+        # product feature nobody asked about), grew the post to a target length with claims
+        # to fill it, and re-edited the story until the old project's new address was gone.
+        # The draft is the strongest writer's; what follows it on news is the checks only.
+        if not announce:
+            posts = self.differentiate_social_posts(posts, topic=topic)
+        posts = self.ground_social_urls(posts, url_source)
 
-        # SHORT POSTS ARE REWRITTEN ONE AT A TIME - see grow_thin. Sent the batch and
-        # told which post was short, the writer grew the wrong one.
-        posts = self.grow_thin(posts, bands, topic)
-        # Humanised AFTER growing - every stage that writes prose puts the tells back -
-        # and before the URL, language and limit checks, which then run on what ships.
-        posts = self.humanize_social(posts)
+        if not announce:
+            # SHORT POSTS ARE REWRITTEN ONE AT A TIME - see grow_thin. Sent the batch and
+            # told which post was short, the writer grew the wrong one.
+            posts = self.grow_thin(posts, bands, topic)
+            # Humanised AFTER growing - every stage that writes prose puts the tells back -
+            # and before the URL, language and limit checks, which then run on what ships.
+            posts = self.humanize_social(posts)
         posts = self.dedupe_within_platform(posts)
         # Read as a set once it is all written - see edit_social_set.
         # The critic reads each post once, finished - not the draft and then the grown copy again -
         # and before the set's editor and judge, so the last word is the stronger reader's.
-        if not self._task_targets_foreign_site():   # judged against who WE are, so not for another brand
-            posts = self._improve_copy_fields(posts, topic=topic, claims=False)
-        posts = self.edit_social_set(posts, topic)
+        if not announce:
+            if not self._task_targets_foreign_site():   # judged against who WE are, so not for another brand
+                posts = self._improve_copy_fields(posts, topic=topic, claims=False)
+            posts = self.edit_social_set(posts, topic)
         posts = self.strip_social_dashes(posts)   # the editor writes them back in
-        posts = self.ground_social_urls(
-            posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
-        )
+        posts = self.ground_social_urls(posts, url_source)
         posts = self.ensure_publish_language(posts, topic)
 
         # ONE RE-ASK, WITH THE REAL NUMBERS. The instruction to respect the limit is in
@@ -1959,7 +2156,16 @@ class SocialMediaManager(ContentBaseAgent):
                         if isinstance(p, dict) and not str(p.get("asset_id") or "").strip()]
                 result["without_picture"] = bare or None
         remaining_images = self._remaining_image_count()
-        if bare and remaining_images:
+        refused = str(getattr(self, "_set_picture_refused", "") or "").strip() if bare else ""
+        if refused:
+            # DRAWN AND REJECTED, NOT MISSING. Asking for another one here re-ran the whole
+            # set - a second post and a second rejected picture, five minutes for one post.
+            result["picture_not_passed"] = refused
+            result["instruction"] += (
+                f" The designer drew a picture for these posts and it did not pass review: "
+                f"{refused} Never call the picture optional or not needed, and do not ask "
+                f"for another one this turn.")
+        elif bare and remaining_images:
             # Logged so a run that produced no picture can be read afterwards: whether
             # this notice was ever put in front of the agent, or the posts came from
             # somewhere else entirely, are different faults with different fixes.
@@ -2012,6 +2218,24 @@ class SocialMediaManager(ContentBaseAgent):
         actions = {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE,
                    "social_posts": preview}
 
+        # What the founder must be told beside the posts, kept for the end of the turn - see
+        # _posts_as_written. Each is a fact this tool measured, not a sentence to be written.
+        notes: list[str] = []
+        for u in unsourced or []:
+            if isinstance(u, dict) and u.get("claims"):
+                notes.append(f"Not backed by anything on file ({u.get('platform')}): "
+                             + " | ".join(str(c) for c in u["claims"][:3]))
+        for r in removed_claims or []:
+            if isinstance(r, dict) and r.get("removed"):
+                notes.append("Taken out, nothing on file backs it: " + " | ".join(r["removed"][:3]))
+        for t in trimmed or []:
+            notes.append(f"Cut to fit {t['platform']}: {t['was']} -> {t['now']} characters "
+                         f"of {t['limit']}.")
+        if missing:
+            notes.append(", ".join(m.replace("_", " ").title() for m in missing)
+                         + " is not connected yet, so the post cannot go out there until it is.")
+        self._adapt_notes = notes
+
         if missing:
             names = ", ".join(m.replace("_", " ").title() for m in missing)
             result["not_connected"] = missing
@@ -2031,6 +2255,9 @@ class SocialMediaManager(ContentBaseAgent):
         return (result, actions)
 
     def _posting_queue(self, args: dict):
+        held = self._schedule_not_asked("posting_queue")
+        if held:
+            return held
         campaign = self._subject(args, "campaign")
         if not campaign:
             return self._err("posting_queue", "campaign required")
@@ -2308,6 +2535,9 @@ class SocialMediaManager(ContentBaseAgent):
                 f"and not a result. Present no number as measured performance.")
 
     def _schedule_social_post(self, args: dict):
+        held = self._schedule_not_asked("schedule_social_post")
+        if held:
+            return held
         platform = self.canonical_social_platform(args.get("platform"))
         copy = (args.get("post_copy") or "").strip()
         if not platform or not copy:
@@ -2563,6 +2793,9 @@ class SocialMediaManager(ContentBaseAgent):
         approval per day is a queue nobody clears - which in practice means the calendar
         never ships.
         """
+        held = self._schedule_not_asked("submit_campaign_for_approval")
+        if held:
+            return held
         campaign = (args.get("campaign") or "").strip() or "Social campaign"
         raw_posts = args.get("posts") or []
         if not isinstance(raw_posts, list) or not raw_posts:

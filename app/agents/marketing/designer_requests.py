@@ -57,6 +57,18 @@ class DesignerRequestMixin:
                 "No more images are requested in this set. Respect the founder's "
                 "text-only or image-count brief. Instagram copy without media remains "
                 "a draft and cannot be published as a feed post.")
+        # A PICTURE BELONGS TO A POST. Asked for one tweet, the writer also ordered a LinkedIn
+        # picture - two minutes of drawing for a post that was never written.
+        written = [p for p in (getattr(self, "_posts_this_turn", None) or [])
+                   if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+        want = self._norm_platform(args.get("platform") or "linkedin")
+        if written and want not in ("", "general", "social") and not any(
+                self._norm_platform(p.get("platform")) == want for p in written):
+            feeds = sorted({str(p.get("platform") or "") for p in written} - {""})
+            return self._err(
+                "request_image",
+                f"No {want} post was written this turn, so a picture for it would belong to "
+                f"nothing. Pictures go with the posts that exist: {', '.join(feeds)}.")
         try:
             from app.agents.registry import agent_for
             from app.repositories.agent_repository import AgentRepository
@@ -122,6 +134,8 @@ class DesignerRequestMixin:
             "footer": (self._company_website() or "").replace("https://", "").rstrip("/"),
             "request": (args.get("request") or "").strip(),
             "style_from": (args.get("style_from") or "").strip(),
+            # News is a card: an invented product screen is where garbled words come from.
+            "news": bool(getattr(self, "_announcing", False)),
         }
         # TWICE, BECAUSE THE DESIGNER REFUSES ONCE ON PURPOSE. Its copy judge bounces a
         # headline it reads as generic and hands back the brand's own sentences to write
@@ -147,6 +161,11 @@ class DesignerRequestMixin:
             why = str(failure.get("error") or failure.get("why")
                       or failure.get("qa_issues")
                       or "the image did not pass design QA")[:200]
+            # Kept for the end of the turn: the writer's summary said "no image is needed"
+            # about a post whose picture had just been drawn and rejected.
+            if not hasattr(self, "_picture_rejections"):
+                self._picture_rejections = []
+            self._picture_rejections.append(why)
             # THE IMAGE FAILED, NOT THE POST. Told only why, the writer treated a missing
             # picture as a missing post: asked for three posts, one with an image, it
             # returned two text-only posts and called that the campaign. A rejected image
