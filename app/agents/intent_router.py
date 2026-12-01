@@ -2993,7 +2993,7 @@ class IntentRouter:
         # this: a chat turn with an odd word is answered, not interrogated.
         # A WEB ADDRESS THE FOUNDER TYPED IS NOT A MYSTERY. Asked for "a transition post" about a
         # project that moved, with both addresses given, the router held it one run in three
-        # to ask about "agentra69.com" and "agentra.live" - the two facts the post was about -
+        # to ask about the old project's new address and our own - the two facts the post was about -
         # and the founder got "which site should it reference?" instead of a post. An address
         # names a real place; whoever does the work reads it.
         own = {n.lower() for n in getattr(self, "_own_names", None) or []}
