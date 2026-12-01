@@ -280,6 +280,68 @@ def _site_references(agent, section_label: str) -> tuple[list[bytes], str]:
     return refs, note
 
 
+def _hex(css: str) -> str:
+    """'rgb(250, 246, 239)' -> '#faf6ef'; '' for anything transparent or unreadable."""
+    m = re.match(r"rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?", css or "")
+    if not m or (m.group(4) is not None and float(m.group(4)) < 0.5):
+        return ""
+    return "#" + "".join(f"{int(m.group(i)):02x}" for i in (1, 2, 3))
+
+
+def site_look(agent) -> dict:
+    """The site's own ground, ink, accents and typefaces, read off the live page.
+
+    The brand kit is often missing them - one company's had six accents, no ground and no
+    typeface, so a designed post came back on a dark ground in a face the site never uses,
+    beside a cream site set in DM Sans. Read as a visitor's browser paints it, kept a week.
+    {} when the page cannot be read; the caller falls back to the brand kit.
+    """
+    import json as _json
+    from app.services.content.asset_generation_service import _STORAGE_ROOT
+    site = ""
+    try:
+        site = (agent._company_website() or "").strip()
+    except Exception:
+        pass
+    if not site:
+        return {}
+    cache = _STORAGE_ROOT / agent.company_id / "brand" / "site_look.json"
+    try:
+        if cache.exists() and time.time() - cache.stat().st_mtime < _SITE_TTL:
+            return _json.loads(cache.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    from app.core.page_render import render_page
+    got = render_page(site if site.startswith("http") else "https://" + site,
+                      surface=True, wait_ms=6000) or {}
+    s = got.get("surface") or {}
+    if not s:
+        return {}
+    ground = _hex(s.get("body")) or _hex(s.get("root")) or next(
+        (h for h in map(_hex, s.get("bg") or []) if h), "")
+    inks = [h for h in map(_hex, s.get("fg") or []) if h and h != ground]
+
+    def vivid(h: str) -> bool:
+        import colorsys
+        r, g, b = (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+        return colorsys.rgb_to_hsv(r, g, b)[1] > 0.35
+    accents = [h for h in dict.fromkeys([*map(_hex, s.get("fg") or []), *map(_hex, s.get("bg") or [])])
+               if h and vivid(h)]
+    def lum(h: str) -> float:
+        r, g, b = (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    muted = next((h for h in inks[1:] if 0.15 < lum(h) < 0.65 and not vivid(h)), "")
+    look = {"ground": ground, "ink": inks[0] if inks else "",
+            "muted": muted, "accents": accents[:3],
+            "fonts": [f for f in (s.get("font") or []) if f][:3]}
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(_json.dumps(look), encoding="utf-8")
+    except Exception:
+        pass
+    return look
+
+
 def site_section_labels(agent) -> list[str]:
     from app.services.content.asset_generation_service import _STORAGE_ROOT
     f = _STORAGE_ROOT / agent.company_id / "brand" / "site_sections.txt"
@@ -379,7 +441,7 @@ def _site_address(agent) -> str:
 
 def _check(agent, path: str, texts: list[str], headline: str = "", *,
            palette: list[str] | None = None, website: str = "",
-           trusted_texts: bool = False) -> dict:
+           trusted_texts: bool = False, logo_corner: bool = True) -> dict:
     """Read the words back off the image.
 
     What fails: the headline missing or wrong, ANY text garbled or misspelled, text that
@@ -435,12 +497,14 @@ def _check(agent, path: str, texts: list[str], headline: str = "", *,
     issues += [f"garbled or claim-making text: {', '.join(extra)[:160]}"] if extra else []
     if blob.get("logo_ok") is False:
         issues.append("logo not reproduced faithfully")
-    if blob.get("logo_top_right") is False:
+    # The corner is the drawn canvas's house rule; a page designed from scratch places it.
+    if logo_corner and blob.get("logo_top_right") is False:
         issues.append("logo not in the top-right corner")
     if palette and blob.get("colours_match") is False:
         issues.append(f"colours are not the brand's - background {palette[0]}, and only "
                       f"{', '.join(palette)} anywhere else")
-    said = [str(i) for i in (blob.get("issues") or []) if str(i).strip()][:3]
+    said = [str(i) for i in (blob.get("issues") or []) if str(i).strip()
+            and (logo_corner or not re.search(r"top[\s-]?(right|left)|corner", str(i), re.I))][:3]
     finish = str(blob.get("finish") or "").strip().lower()
     if not finish and blob.get("polished") is False:    # a reader answering the older question
         finish = "unfinished"
@@ -476,16 +540,19 @@ def design(agent, *, headline: str, content: str, platform: str,
     from app.services.content.social_channel_strategy import canonical_platform, channel_brief
     plat = canonical_platform(platform or "linkedin")
     if news:
-        # News is mostly words, and words are set, not painted: see coded_card.
-        try:
-            from app.services.content.coded_card import design_card
-            card = design_card(agent, headline=headline, content=content, platform=plat,
-                               request=request)
-        except Exception as e:
-            log.warning(f"coded card failed, drawing the canvas: {e}")
-            card = {}
-        if card.get("success") and card.get("qa_pass"):
-            return card
+        # News is mostly words, and words are set, not painted. Designed from scratch first
+        # (designed_page), then the set card (coded_card), and only then drawn.
+        for module, fn in (("designed_page", "design_page"), ("coded_card", "design_card")):
+            try:
+                import importlib
+                make = getattr(importlib.import_module(f"app.services.content.{module}"), fn)
+                card = make(agent, headline=headline, content=content, platform=plat,
+                            request=request)
+            except Exception as e:
+                log.warning(f"{module} failed, trying the next: {e}")
+                card = {}
+            if card.get("success") and card.get("qa_pass"):
+                return card
     labels = site_section_labels(agent)
     brief = agent._llm_json_ctx(
         _BRIEF.format(platform=plat, content=(content or headline)[:1800],

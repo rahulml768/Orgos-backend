@@ -39,10 +39,33 @@ _NEWS_BRIEF = (
     "that changed, a new direction - the first thing those people learn is where that thing "
     "is now, with every address the founder gave for it. Then say what this company is now: "
     "one plain sentence of what the product does for a reader, from the company's own "
-    "sources. End on the link to our own site. Nothing else - no feature list, no figures, "
+    "sources - and let that sentence carry what SETS US APART, below, so the news also says "
+    "why we are worth following. Never name or compare a competitor. End on the link to our "
+    "own site. Nothing else - no feature list, no figures, "
     "no claim that the request and the sources do not hold. The lengths above are ceilings "
     "for this post, not targets: say it and stop. One post per platform unless the founder "
     "asked for more.\n")
+
+#: An introduction is the company's own story, told in its own words. Written without this,
+#: one opened on the company's name and a category label ("Meet X: an AI-driven ...
+#: platform"), while the site it was read from leads with the reader's problem in one line
+#: and names who does each job.
+_INTRO_BRIEF = (
+    "THIS POST INTRODUCES THE COMPANY. Tell it the way the company's own site does - THE "
+    "SITE'S OWN WORDS above hold what it sells at heart, how it is organised, its lines, its "
+    "team and its offer. Open with the problem or the line the site leads with, never with a "
+    "category label: the strategy's category says which box we are filed in, not what a "
+    "reader meets first, and 'Meet X, an AI-driven ... platform' is the opening every rival "
+    "has. The post carries the site's core idea - what it sells at heart and how it differs - "
+    "and, where the site describes how it is organised, that shape, never a bare list of "
+    "deliverables. Its spine is what SETS US APART, below: a reader who knows the alternatives "
+    "comes away knowing what we do that they do not - shown through what we do, never by "
+    "naming or comparing a competitor. Then make it concrete: what "
+    "actually happens for the reader, and who does it, by the names and jobs the site gives. "
+    "End on the offer exactly as the site states it, when it states one, and the link to our "
+    "own site. Quote the site's lines where they say it best; never add a claim they do not "
+    "make. The lengths above are ceilings. One post per platform unless the founder asked "
+    "for more.\n")
 
 #: A string shaped like a file is a claim that the file exists.
 _FILENAME_RE = re.compile(
@@ -1674,24 +1697,72 @@ class SocialMediaManager(ContentBaseAgent):
         if said:
             try:
                 out = self.llm_json(
-                    "Read the founder's request and answer two questions.\n"
-                    "news - are they asking for a post that tells people news about THEIR OWN "
-                    "company: a launch, a move to a new address or name, a change in what the "
-                    "company does or who an account is for? A post about their field, their "
-                    "customers' problems or their product's benefits is not news.\n"
+                    "Read the founder's request and answer these questions.\n"
+                    # A CHANGE, not a launch: "introduce <us>" was read as news one run in
+                    # two, and the introduction got the brief written for a project that moved.
+                    "news - are they asking for a post that tells people about a CHANGE to "
+                    "THEIR OWN company: a move to a new address or name, a project that moved "
+                    "or ended, a change in what the company does or who an account is for? "
+                    "Introducing the company or launching it is not news - that is introduce. "
+                    "A post about their field, their customers' problems or their product's "
+                    "benefits is not news either.\n"
                     "schedule - did they ask for the post to be published, scheduled, queued or "
                     "planned on a calendar, in any language? Asking for a post to be written or "
                     "drafted is not asking for a schedule.\n"
                     "post - did they ask for one or more social media posts to be written?\n"
-                    'Return JSON: {"news": true|false, "schedule": true|false, "post": true|false}',
+                    "introduce - are they asking for a post that introduces or launches THEIR "
+                    "OWN company or product: who it is and what it does?\n"
+                    'Return JSON: {"news": true|false, "schedule": true|false, "post": true|false, '
+                    '"introduce": true|false}',
                     f"THE FOUNDER'S REQUEST:\n{said[:2000]}", max_tokens=600)
                 if isinstance(out, dict):
-                    intent = {k: out[k] for k in ("news", "schedule", "post")
+                    intent = {k: out[k] for k in ("news", "schedule", "post", "introduce")
                               if isinstance(out.get(k), bool)}
             except Exception as e:
                 log.info(f"could not read the founder's intent: {e}")
         self._intent = intent
         return intent
+
+    @staticmethod
+    def _without_rivals(posts: list, rivals: list[str]) -> list:
+        """Take out every sentence that names a competitor the playbook lists.
+
+        The difference is ours to show, not theirs to be named in: a post that says "unlike
+        X" hands the reader a competitor and claims something about it we cannot back.
+        """
+        names = [r for r in rivals if r]
+        if not names:
+            return posts
+        rx = re.compile(r"(?<![\w.])(" + "|".join(re.escape(n) for n in names) + r")(?![\w])", re.I)
+        for p in posts or []:
+            if not isinstance(p, dict):
+                continue
+            copy = str(p.get("copy") or "")
+            if not rx.search(copy):
+                continue
+            kept = []
+            for para in copy.split("\n"):
+                kept.append(" ".join(s for s in re.split(r"(?<=[.!?])\s+", para)
+                                     if not rx.search(s)).rstrip())
+            p["copy"] = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+            log.info("a competitor was named in a post - that sentence was taken out")
+        return posts
+
+    def _founder_gave(self, copy: str) -> bool:
+        """Whether this copy is the founder's own text, typed into their request."""
+        norm = lambda s: re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()  # noqa: E731
+        said, text = norm(self._founder_request()), norm(copy)
+        return bool(said and text) and text[:60] in said
+
+    def _founder_card_led(self) -> bool:
+        """Is the picture for this post mostly words - news, or the company introducing itself?
+
+        Drawn, an introduction came back as an invented app window with a stock face, a
+        "Reviewing data" bubble and, on the first try, "Get 20 qualified leads this week";
+        two drawings and $0.26 for a picture that said less than the post. Set as a card,
+        the words are the post's own and cannot be misspelt."""
+        intent = self._founder_intent()
+        return intent.get("news") is True or intent.get("introduce") is True
 
     def _founder_announces(self, topic: str) -> bool:
         """Is the founder asking for a post that tells people news about their own company?
@@ -1838,7 +1909,12 @@ class SocialMediaManager(ContentBaseAgent):
         # Asked of their request when the flag was not passed: "create a transition post"
         # declared it, the agent loop never set the flag, and the news went through the
         # content-first brief and every rewrite.
-        announce = bool(args.get("announcement")) or self._founder_announces(topic)
+        # The loop's flag does not turn an introduction into news: asked to introduce the
+        # company, it passed announcement=true and the post got the transition brief.
+        intent = self._founder_intent()
+        introducing = intent.get("introduce") is True and intent.get("news") is not True
+        announce = ((bool(args.get("announcement")) and not introducing)
+                    or self._founder_announces(topic))
         # Unless they asked for posts that are NOT about us - see
         # ContentBase.brief_rules_out_announcement.
         if announce and self.brief_rules_out_announcement(
@@ -1847,6 +1923,26 @@ class SocialMediaManager(ContentBaseAgent):
             announce = False
         # The picture for news is a card, not a product screen - see _request_image.
         self._announcing = announce
+        # The company introducing itself: told from the site's own words, and like news, not
+        # rewritten after the draft - see _INTRO_BRIEF.
+        introduce = (not announce and self._founder_intent().get("introduce") is True
+                     and not self.brief_rules_out_announcement(f"{self._founder_request()}\n{topic}"))
+        faithful = announce or introduce
+        # The loop's own draft is not a source for news or an introduction. Handed one
+        # ("Introducing X - your AI-powered ...") the writer polished it,
+        # category label first, past the site's own words. Copy the founder gave stays.
+        if faithful and source and not self._founder_gave(source):
+            log.info("source copy set aside: the loop wrote it, not the founder")
+            source = ""
+        # What the playbook says sets us apart, and the competitors it names - the spine of
+        # news and an introduction, and the names neither may carry. See stand_apart.
+        apart, rivals = ("", [])
+        if faithful:
+            try:
+                from app.services.departments.marketing_foundation import stand_apart
+                apart, rivals = stand_apart(self.company_id)
+            except Exception as e:
+                log.debug(f"stand-apart unavailable: {e}")
         # A length the founder named. Sanity-bounded rather than trusted outright: this
         # is a target, so a wrong one costs a badly-sized post, and the platform cap is
         # applied on top of it by post_targets either way.
@@ -1929,11 +2025,19 @@ class SocialMediaManager(ContentBaseAgent):
         data = self._llm_json_ctx(
             f"Adapt social content for topic '{topic}' on: {', '.join(platforms)}.\n"
             + many
-            + f"{('Source copy: ' + source[:500]) if source else 'Use existing copy from context.'}\n"
+            + (f"Source copy: {source[:500]}\n" if source else
+               # News and introductions are written new. Told to "use existing copy", the
+               # turn-end intro took an earlier post out of memory - category label and all -
+               # while the same brief written fresh opened on the site's own line.
+               "Write it new, from the founder's request and the company's own words - not "
+               "from any earlier post in the context.\n" if faithful else
+               "Use existing copy from context.\n")
             # One brief for both writers - see ContentBase.social_shape_brief.
             + self.social_shape_brief(recent=recent, announcement=announce,
                                       target_len=asked_len or None, topic=topic) + "\n\n"
-            + (_NEWS_BRIEF if announce else "")
+            + (_NEWS_BRIEF if announce else _INTRO_BRIEF if introduce else "")
+            + (f"WHAT SETS US APART (our playbook's competitor analysis - say it in our own "
+               f"and the site's words; never name a competitor):\n{apart}\n\n" if apart else "")
             + publish_language_instruction(self._task or "", topic) + "\n"
             # THE CEILINGS THIS ACCOUNT HAS. This sentence used to name 3000/280/2200
             # while the brief above it named whatever the account actually has - two
@@ -1947,7 +2051,8 @@ class SocialMediaManager(ContentBaseAgent):
             "not say it, we do not know it.\n"
             "Return JSON: {\"posts\": [{\"platform\": str, \"copy\": str, \"hashtags\": str, "
             "\"format\": str, \"char_count\": str, \"cta\": str}]}",
-            recall_query=f"social posts {topic}",
+            # No earlier posts recalled for news or an introduction: see the source line above.
+            recall_query="" if faithful else f"social posts {topic}",
             max_tokens=2800, writing="draft", critique_copy=False,
         )
         generated = data.get("posts") if isinstance(data, dict) else None
@@ -2024,11 +2129,11 @@ class SocialMediaManager(ContentBaseAgent):
         # product feature nobody asked about), grew the post to a target length with claims
         # to fill it, and re-edited the story until the old project's new address was gone.
         # The draft is the strongest writer's; what follows it on news is the checks only.
-        if not announce:
+        if not faithful:
             posts = self.differentiate_social_posts(posts, topic=topic)
         posts = self.ground_social_urls(posts, url_source)
 
-        if not announce:
+        if not faithful:
             # SHORT POSTS ARE REWRITTEN ONE AT A TIME - see grow_thin. Sent the batch and
             # told which post was short, the writer grew the wrong one.
             posts = self.grow_thin(posts, bands, topic)
@@ -2039,11 +2144,13 @@ class SocialMediaManager(ContentBaseAgent):
         # Read as a set once it is all written - see edit_social_set.
         # The critic reads each post once, finished - not the draft and then the grown copy again -
         # and before the set's editor and judge, so the last word is the stronger reader's.
-        if not announce:
+        if not faithful:
             if not self._task_targets_foreign_site():   # judged against who WE are, so not for another brand
                 posts = self._improve_copy_fields(posts, topic=topic, claims=False)
             posts = self.edit_social_set(posts, topic)
         posts = self.strip_social_dashes(posts)   # the editor writes them back in
+        if rivals:
+            posts = self._without_rivals(posts, rivals)
         posts = self.ground_social_urls(posts, url_source)
         posts = self.ensure_publish_language(posts, topic)
 

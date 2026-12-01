@@ -371,6 +371,16 @@ class ContentBaseAgent(CopyCritiqueMixin, SocialCopyMixin, QualityGateMixin,
             profile = self._company_profile_line()
             if profile:
                 ctx_parts.append(profile)
+            # The site's own lines, team and offer, quoted - see site_story. The knowledge
+            # sheet is a support sheet, and an introduction written from it said nothing a
+            # reader would stop for.
+            try:
+                from app.services.content.site_story import story_block
+                story = story_block(self)
+                if story:
+                    ctx_parts.append(story)
+            except Exception as e:
+                log.debug(f"site story unavailable: {e}")
             # An article reads only the parts of the playbook it uses - see ARTICLE_SECTIONS. With
             # the voice guide in this prompt, the playbook's draft voice document adds only what
             # the guide does not say.

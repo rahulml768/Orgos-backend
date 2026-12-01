@@ -801,6 +801,7 @@ class CreativeDesigner(ContentBaseAgent):
         if getattr(self, "_logo_refetch_tried", False):
             return None
         self._logo_refetch_tried = True
+        site = ""
         try:
             site = (self._company_website() or "").strip()
             if site:
@@ -808,6 +809,19 @@ class CreativeDesigner(ContentBaseAgent):
                 self._assets.fetch_brand_from_site(self.company_id, site)
         except Exception as e:
             log.warning(f"logo re-fetch failed: {e}")
+        if not _P(p).exists() and site:
+            # The mark the site labels as its own, read the way a browser sees the page. The
+            # re-fetch above asks with a plain request, which a bot wall turns away - one
+            # retailer's site gave it nothing, and no post could have a picture.
+            try:
+                from app.services.content.deck_pictures import site_pictures
+                mark = site_pictures(site).get("logo")
+                if mark is not None:
+                    _P(p).parent.mkdir(parents=True, exist_ok=True)
+                    mark.image.save(p, format="PNG")
+                    log.info(f"logo taken from the site's own mark for {self.company_id}")
+            except Exception as e:
+                log.warning(f"site mark unavailable: {e}")
         return str(p) if _P(p).exists() else None
 
     def _store_captured_palette(self, url: str, palette: list,

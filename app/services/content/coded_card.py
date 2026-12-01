@@ -30,11 +30,11 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-_WORDS = """You write the words for ONE {platform} announcement card for {company}. A designer
-sets them; you only choose them.
+_WORDS = """You write the words for ONE {platform} card for {company}: news, or the company
+introducing itself. A designer sets them; you only choose them.
 
-THE POST THIS CARD GOES WITH - already checked against the founder's facts. The card tells
-the same news, shorter, and never contradicts it:
+THE POST THIS CARD GOES WITH - already checked against the founder's facts. The card says
+the same thing, shorter, and never contradicts it:
 {content}
 
 THE FOUNDER'S OWN MESSAGE, for background:
@@ -53,7 +53,10 @@ Return JSON only:
     "after":  {{"name": "the own name of what is here now in its place - never a web address",
                 "what": "what it is, at most 8 words, from the post",
                 "at": "its web address, or empty",
-                "label": "two to four words saying it is what is here now"}}}}}}
+                "label": "two to four words saying it is what is here now"}}}},
+ "points": [] when there is a change; otherwise two or three things the post says the
+   company does or how it works, each at most 5 words, in the post's own words -
+   [{{"title": "at most 5 words", "line": "at most 9 words, or empty"}}]}}
 
 RULES
 - Every word comes from the post or the founder's message: names, what things are,
@@ -129,6 +132,18 @@ def panels_of(words: dict) -> list[dict]:
          "line": str(after.get("what") or "").strip(),
          "address": str(after.get("at") or "").strip(), "ours_now": True},
     ]
+
+
+def points_of(words: dict) -> list[dict]:
+    """Two or three things the company does, for a card that is not a change; [] otherwise."""
+    out = []
+    for p in (words.get("points") or []) if isinstance(words.get("points"), list) else []:
+        if isinstance(p, dict) and str(p.get("title") or "").strip():
+            out.append({"title": " ".join(str(p["title"]).split())[:48],
+                        "line": " ".join(str(p.get("line") or "").split())[:90]})
+        elif isinstance(p, str) and p.strip():
+            out.append({"title": " ".join(p.split())[:48], "line": ""})
+    return out[:3] if len(out) >= 2 else []
 
 
 def word_problems(words: dict) -> list[str]:
@@ -253,8 +268,19 @@ def build_html(words: dict, *, company: str, logo_uri: str, palette: list[str],
                          '<stop offset=1 stop-color="var(--a1)"/></linearGradient></defs>'
                          '<path d="M2 12h48M40 3l10 9-10 9" stroke="url(#g)" stroke-width="3.5" '
                          'stroke-linecap="round" stroke-linejoin="round"/></svg></div>')
+    if not panels:
+        # What the company does, as two or three tiles - an introduction told in the post's
+        # own words, where a drawn card invented an app window and a stock face.
+        for i, pt in enumerate(points_of(words)):
+            cells.append(
+                f'<div class="tile pt{" now" if i == 0 else ""}">'
+                # Drawn by CSS, so it is not page text: read as text, "01 02 03" were three
+                # figures nobody gave and the card was refused three times.
+                f'<div class=num data-n="{i + 1:02d}"></div>'
+                f'<div class=ptt>{e(pt["title"])}</div>'
+                + (f'<div class=what>{e(pt["line"])}</div>' if pt["line"] else "") + "</div>")
     eyebrow = e(str(words.get("eyebrow") or "").strip()[:24])
-    big = 96 if not panels else (80 if not square else 72)
+    big = 96 if not cells else (80 if not square else 72)
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
 <style>
@@ -294,6 +320,11 @@ h1{{margin-top:36px;font-size:{big}px;line-height:1.04;font-weight:800;letter-sp
 .arrow{{width:{48 if square else 84}px;align-self:center;display:flex;align-items:center;justify-content:center;
  {'transform:rotate(90deg)' if square else ''}}}
 .arrow svg{{width:56px;height:24px}}
+.pt{{min-height:{120 if square else 170}px}}
+.pt+.pt{{{'margin-top:0' if square else 'margin-left:20px'}}}
+.num{{font-family:"JetBrains Mono",Consolas,monospace;font-size:15px;color:var(--a1);letter-spacing:1px}}
+.num::before{{content:attr(data-n)}}
+.ptt{{margin-top:12px;font-size:{24 if square else 26}px;font-weight:700;letter-spacing:-.02em;line-height:1.2}}
 </style></head><body>
 <div class=wrap>
  <div class=top>{f'<div class=pill>{eyebrow}</div>' if eyebrow else '<div></div>'}
@@ -344,8 +375,12 @@ def _render(html: str, out: Path, w: int, h: int) -> dict:
 
 def _write(prompt: str) -> dict:
     from app.services.content.prose_model import COPY_PROVIDERS, prose_complete
+    # Low thinking: measured six times on a transition card, every level wrote the same
+    # correct before-and-after, and low did it for $0.009 against $0.022 and in a third of
+    # the time - the thinking was most of the bill and none of the difference.
     raw = prose_complete([{"role": "user", "content": prompt}], temperature=0.5,
-                         max_tokens=2000, providers=COPY_PROVIDERS or None)
+                         max_tokens=2000, providers=COPY_PROVIDERS or None,
+                         reasoning_effort="low")
     m = re.search(r"\{.*\}", raw or "", re.S)
     try:
         out = json.loads(m.group(0)) if m else {}

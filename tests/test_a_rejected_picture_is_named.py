@@ -299,3 +299,71 @@ def test_a_memory_read_does_not_bring_the_summary_back():
     out = q._posts_as_written("No image required for X.", [
         {"type": "adapt_posts_for_platforms"}, {"type": "memory_recalled"}, {"type": "error"}], [])
     assert out == "**X post**\nWe moved."
+
+
+# ── The founder's own words are not an unsourced claim, however they were typed ──────────
+
+def _said(text):
+    from types import SimpleNamespace
+    from app.agents.marketing.social_copy import SocialCopyMixin
+    m = SocialCopyMixin.__new__(SocialCopyMixin)
+    m._job = SimpleNamespace(request=text)
+    return m
+
+
+_TYPED = ("frist our co was an old blokchain projct which is now https://oldproject.com but "
+          "the page is same, it was ourco.example at that time, now i wnat a post for what we build")
+
+
+def test_the_founders_typo_ridden_facts_are_theirs():
+    m = _said(_TYPED)
+    assert m._founder_said("our blockchain project formerly at ourco.example")
+    assert m._founder_said("has moved to https://oldproject.com")
+
+
+def test_an_address_they_never_typed_is_still_a_claim():
+    assert not _said(_TYPED)._founder_said("our blockchain project now at app.ourco.example")
+
+
+def test_a_figure_is_never_theirs_by_resemblance():
+    assert not _said(_TYPED)._founder_said("our blockchain project returns 40% a year")
+
+
+def test_a_promise_they_never_made_is_still_a_claim():
+    assert not _said(_TYPED)._founder_said("guaranteed uptime for every team")
+
+
+def test_without_the_founders_request_nothing_is_cleared():
+    assert not _said("")._founder_said("has moved to https://oldproject.com")
+
+
+def test_the_judges_finding_on_the_founders_words_is_dropped(monkeypatch):
+    m = _said(_TYPED)
+    m.claim_sources = lambda: "WHAT THE FOUNDER SAID IN THIS REQUEST:\n" + _TYPED
+    m.llm_json = lambda *a, **k: {"claims": [
+        {"quote": "has moved to https://oldproject.com", "about": "us", "kind": "named",
+         "why": "No source confirms the move"},
+        {"quote": "trusted by 500 teams", "about": "us", "kind": "number", "why": "no source"}]}
+    body = "Our old project has moved to https://oldproject.com and is trusted by 500 teams today."
+    found = m.unsourced_claims(body)
+    assert len(found) == 1 and "500" in found[0]
+
+
+def test_an_introduction_is_told_from_the_sites_words_not_a_category():
+    from app.agents.marketing.social_media_manager import _INTRO_BRIEF
+    assert "THE SITE'S OWN WORDS" in _INTRO_BRIEF and "never with a category label" in _INTRO_BRIEF
+
+
+def _intro_quinn(intent, said="introduce our company on X"):
+    from types import SimpleNamespace
+    from app.agents.marketing.social_media_manager import SocialMediaManager
+    q = SocialMediaManager.__new__(SocialMediaManager)
+    q._intent = intent
+    q._job = SimpleNamespace(request=said)
+    return q
+
+
+def test_the_loops_own_draft_is_not_the_founders_copy():
+    q = _intro_quinn({"introduce": True}, said="introduce us. post this: We are Our Co, live today")
+    assert q._founder_gave("We are Our Co, live today")
+    assert not q._founder_gave("Introducing Our Co - your AI-powered growth team")

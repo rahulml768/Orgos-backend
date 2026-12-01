@@ -22,6 +22,15 @@ class DesignerRequestMixin:
     def _norm_platform(name) -> str:
         return SocialCopyMixin.canonical_social_platform(name)
 
+    def _card_led(self) -> bool:
+        """Whether the founder's request makes this picture a card of words (see coded_card).
+        Asked here too: the writer may order the picture before it writes the post."""
+        ask = getattr(self, "_founder_card_led", None)
+        try:
+            return bool(ask()) if callable(ask) else False
+        except Exception:
+            return False
+
     def _remaining_image_count(self) -> int:
         from app.agents.brief_checks import wholly_text_only
         from app.agents.marketing.director import requested_image_count, requested_post_count
@@ -134,8 +143,9 @@ class DesignerRequestMixin:
             "footer": (self._company_website() or "").replace("https://", "").rstrip("/"),
             "request": (args.get("request") or "").strip(),
             "style_from": (args.get("style_from") or "").strip(),
-            # News is a card: an invented product screen is where garbled words come from.
-            "news": bool(getattr(self, "_announcing", False)),
+            # News, or the company introducing itself, is a card: an invented product screen is
+            # where garbled words and stock faces come from.
+            "news": bool(getattr(self, "_announcing", False)) or self._card_led(),
         }
         # TWICE, BECAUSE THE DESIGNER REFUSES ONCE ON PURPOSE. Its copy judge bounces a
         # headline it reads as generic and hands back the brand's own sentences to write

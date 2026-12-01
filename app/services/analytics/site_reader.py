@@ -165,6 +165,29 @@ class _Page(HTMLParser):
 
 _MAX_PAGE_BYTES = 8_000_000
 
+#: Refusals a browser gets past: bot walls and rate limits, not a page that is not there.
+_REFUSED = ("returned 401", "returned 403", "returned 406", "returned 429", "returned 503",
+            "could not load")
+
+
+def r_refusable(reason: str) -> bool:
+    return any(code in (reason or "") for code in _REFUSED)
+
+
+def _browser_html(url: str) -> str:
+    """The page as a browser gets it, or "" when no browser can run here."""
+    import os
+    if os.getenv("SITE_READER_BROWSER", "1") == "0":
+        return ""
+    try:
+        from app.core.page_render import render_page, renderer_available
+        if not renderer_available():
+            return ""
+        return (render_page(url, wait_ms=4000) or {}).get("html") or ""
+    except Exception as e:
+        log.debug(f"browser read of {url} failed: {e}")
+        return ""
+
 
 def read_site(url: str, *, max_blocks: int = 30, headers: dict | None = None) -> dict:
     """The page's title, description, headings, same-site links and picture candidates.
@@ -175,18 +198,28 @@ def read_site(url: str, *, max_blocks: int = 30, headers: dict | None = None) ->
         u = "https://" + u
     if not _public_http(u):
         return {"success": False, "error": "not a public http(s) website"}
+    html, final, refused = "", u, ""
     try:
         # Site builders ship big pages: a small Wix business site measured over 1.5 MB of
         # HTML, and at that cap it read as "download is too large" - no facts at all.
         r = _get_public(u, _MAX_PAGE_BYTES, headers=headers)
+        if r.status_code >= 400:
+            refused = f"{u} returned {r.status_code}"
+        else:
+            html, final = r.text, str(r.url)
     except Exception as e:
-        return {"success": False, "error": f"could not load {u} ({str(e)[:80]})"}
-    if r.status_code >= 400:
-        return {"success": False, "error": f"{u} returned {r.status_code}"}
-    final = str(r.url)
+        refused = f"could not load {u} ({str(e)[:80]})"
+    if refused:
+        # A site that turns away a plain request still shows a browser its page: a large
+        # retailer's home page answered 403 here and 830,000 characters to the browser, so
+        # its logo, pictures and look were all "not on the site". The browser is the
+        # fallback page_render exists for - asked only once the cheap read has failed.
+        html = _browser_html(u) if r_refusable(refused) else ""
+        if not html:
+            return {"success": False, "error": refused}
     page = _Page(final, max_blocks)
     try:
-        page.feed(r.text[:_MAX_PAGE_BYTES])
+        page.feed(html[:_MAX_PAGE_BYTES])
     except Exception as e:
         log.debug(f"site_reader parse stopped early: {e}")
 
