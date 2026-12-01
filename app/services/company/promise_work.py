@@ -139,6 +139,18 @@ def team_work(actions: list) -> dict:
             if url and url not in seen_files:
                 seen_files.add(url)
                 files.append(f)
+        # The pictures the team made are its work too. Left out, a step asking for "two
+        # teaser graphics" was checked against a reply describing them and no file, and four
+        # images made in that run were judged not there.
+        for a in action.get("assets") or []:
+            if not isinstance(a, dict):
+                continue
+            url = a.get("url") or (f"/api/v1/assets/{a['asset_id']}/file" if a.get("asset_id") else "")
+            if url and url not in seen_files:
+                seen_files.add(url)
+                platform = str(a.get("platform") or "image")
+                files.append({"name": f"{platform} image", "title": a.get("prompt") or f"{platform} image",
+                              "report_type": "image", "url": url, "asset_id": a.get("asset_id")})
     return {"makers": makers, "sections": "\n\n".join(sections), "files": files}
 
 

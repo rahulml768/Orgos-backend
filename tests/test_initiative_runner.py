@@ -245,7 +245,7 @@ def _runner(monkeypatch, verdicts, second=None):
     runner = mod.InitiativeRunner()
     calls = {"checks": [], "corrections": []}
 
-    def delivered(step, team, approvals):
+    def delivered(step, team, approvals, made=None):
         calls["checks"].append(team.get("sections"))
         return verdicts.pop(0)
 
@@ -499,3 +499,63 @@ def test_a_step_sent_back_keeps_its_work_item_so_it_can_be_settled(monkeypatch):
         runner, _ = _runner(monkeypatch, verdicts, second=second)
         out = runner._made_good({"id": "co"}, S, [S], first, NOW)
         assert out["team"]["work_task_id"] == "task-1", out["status"]
+
+
+# ── The check sees what the workspace gained while the step ran, and is told what it cut ──
+
+def test_images_and_documents_made_during_the_step_reach_the_check(monkeypatch):
+    """Four images made for "two teaser graphics" and an SEO report made for "an SEO audit"
+    were judged not there - the check saw only the files the hand-off listed."""
+    import json as _json
+    from app.services.company.initiative_runner import what_was_delivered
+    from app.services.outreach import public_contacts
+    seen = {}
+    monkeypatch.setattr(public_contacts, "_ask",
+                        lambda system, user: seen.update(system=system, **_json.loads(user))
+                        or {"delivered": "the_work", "missing": []})
+    made = [{"kind": "image", "for": "linkedin", "shows": "a runner on a wet street"},
+            {"kind": "document", "name": "SEO report", "opens_with": "Title tags..."}]
+    out = what_was_delivered(S, {"sections": "Done.", "files": []}, [], made)
+    assert out["delivered"] == "the_work"
+    assert seen["made_while_this_step_ran"] == made
+    assert "made_while_this_step_ran" in seen["system"]
+
+
+def test_a_long_reply_is_marked_where_the_check_cut_it(monkeypatch):
+    import json as _json
+    from app.services.company.initiative_runner import what_was_delivered
+    from app.services.outreach import public_contacts
+    seen = {}
+    monkeypatch.setattr(public_contacts, "_ask",
+                        lambda system, user: seen.update(_json.loads(user))
+                        or {"delivered": "the_work", "missing": []})
+    what_was_delivered(S, {"sections": "x" * 12000, "files": []}, [])
+    assert len(seen["the_team_wrote"]) == 9000
+    assert "12000 characters written" in seen["the_team_wrote_cut_here_by_this_check"]
+    what_was_delivered(S, {"sections": "short", "files": []}, [])
+    assert "the_team_wrote_cut_here_by_this_check" not in seen or len(seen["the_team_wrote"]) == 5
+
+
+def test_only_a_real_workspace_is_read_for_what_was_made():
+    from app.services.company.initiative_runner import InitiativeRunner
+    assert InitiativeRunner._made_since("co", NOW) == []
+
+
+def test_what_was_made_is_read_as_documents_and_images(monkeypatch):
+    from app.services.company.initiative_runner import InitiativeRunner
+
+    class Q:
+        def __init__(self, rows): self.rows = rows
+        def __getattr__(self, name): return lambda *a, **k: self
+        def execute(self): return type("R", (), {"data": self.rows})()
+
+    tables = {"company_documents": [{"name": "SEO report", "category": "report",
+                                     "extracted_text": "Title tags are missing on 4 pages"}],
+              "creative_assets": [{"prompt": "a runner on a wet street", "platform": "linkedin",
+                                   "style": "photo", "asset_type": "image"}]}
+    fake = type("S", (), {"table": lambda self, name: Q(tables[name])})()
+    monkeypatch.setattr("app.db.client.supabase", fake)
+    made = InitiativeRunner._made_since("00000000-0000-4000-8000-000000000001", NOW)
+    assert made[0] == {"kind": "document", "name": "SEO report", "type": "report",
+                       "opens_with": "Title tags are missing on 4 pages"}
+    assert made[1]["kind"] == "image" and made[1]["for"] == "linkedin"

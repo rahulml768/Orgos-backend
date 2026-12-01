@@ -461,7 +461,12 @@ def close_last_week(company_id: str, last_weekly: dict | None) -> list[str]:
                                             "outcome": (last_weekly.get("payload") or {}).get("mission")},
                                 steps)
         if current:
-            repo.set_status(str(initiative_id), company_id, "done")
+            # Done only when every part is. Closed as "done" with all five parts stuck - and a
+            # sales week with its three follow-ups blocked - each week read as finished in
+            # every review after it. "incomplete" is still closed: the director decides about
+            # the rest again, it is just not called done.
+            finished = bool(steps) and all(s.get("status") == "done" for s in steps)
+            repo.set_status(str(initiative_id), company_id, "done" if finished else "incomplete")
         return lines
     except Exception as e:
         log.warning(f"last week's plan could not be read: {e}")
