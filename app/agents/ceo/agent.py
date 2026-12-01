@@ -1966,10 +1966,21 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         except Exception as e:
             log.debug(f"Router: connected-platform list unavailable: {e}")
 
+        # The company's own name and site: without them the router could not place its own
+        # name and held "introduce <us> on our page" to ask what "<us>" meant.
+        own_names: list[str] = []
+        try:
+            from app.repositories.agent_repository import AgentRepository
+            co = AgentRepository().get_company(cid) or {}
+            own_names = [str(co.get("name") or "").strip(),
+                         re.sub(r"^https?://(www\.)?", "", str(co.get("website") or "")).strip("/ ")]
+        except Exception as e:
+            log.debug(f"Router: company name unavailable: {e}")
+
         return self._router.route(
             user_message, history or [], departments=departments, agents=agents,
             has_pending_approval=has_pending_approval, connected=connected,
-            company_id=cid,
+            company_id=cid, own_names=[n for n in own_names if n],
         )
 
     def _detect_department_intent(

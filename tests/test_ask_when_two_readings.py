@@ -55,3 +55,89 @@ def test_work_that_hinges_on_an_unplaced_word_is_asked_about():
 def test_a_chat_turn_with_an_odd_word_is_answered_not_interrogated():
     d = _decide({"action": "chat", "meaning": "clear", "unplaced": ["zorbleflux"]})
     assert d.action == "chat"
+
+
+# ── Asked only when the work is unclear: an address the founder typed is never the mystery ──
+
+def test_an_address_the_founder_typed_is_not_a_reason_to_ask():
+    # Measured: a transition post with both addresses given was held one run in three to ask
+    # about the two addresses - the facts the post was about.
+    d = _decide({"action": "delegate", "department": "Marketing", "role": "social_media_manager",
+                 "meaning": "clear",
+                 "unplaced": ["oldproject.com", "https://ourco.example/", "www.ourco.example/page"]})
+    assert d.action == "delegate"
+
+
+def test_a_real_unknown_next_to_an_address_is_still_asked_about():
+    d = _decide({"action": "delegate", "department": "Marketing", "role": "social_media_manager",
+                 "meaning": "clear", "unplaced": ["oldproject.com", "the thing"]})
+    assert d.action == "ask_meaning" and d.unplaced == ["the thing"]
+
+
+def test_the_router_is_told_an_address_is_placed():
+    import inspect
+    assert "a web address they typed" in inspect.getsource(IntentRouter)
+
+
+# ── What to make: asked only when nothing says it, never about how ─────────────────────────
+
+def _held(decision, message, said):
+    """The what-check on a decision, with the small question's answer stubbed."""
+    from app.agents.intent_router import RouteDecision
+    r = IntentRouter()
+    calls = []
+    r._llm_json = lambda prompt, **k: calls.append(prompt) or said
+    return r._held_for_what(RouteDecision(**decision), message, []), calls
+
+
+def test_a_message_that_does_not_say_what_to_make_is_asked_about():
+    d, _ = _held({"action": "delegate", "department": "Marketing"},
+                 "do the thing for the launch",
+                 {"says_what": False, "vague": "do the thing for the launch"})
+    assert d.action == "ask_meaning" and d.what_missing
+    nudge = d.nudge()
+    assert "what should be made" in nudge and '"do the thing for the launch"' in nudge
+    assert "Never ask about tone, links, channels or dates" in nudge
+
+
+def test_who_is_not_asked_before_what():
+    d, _ = _held({"action": "ask_owner", "options": ["Marketing", "Sales"]},
+                 "something for the launch", {"says_what": False, "vague": "something"})
+    assert d.action == "ask_meaning" and d.what_missing
+
+
+def test_a_request_that_says_what_is_never_held_for_details():
+    d, _ = _held({"action": "delegate", "department": "Marketing", "role": "social_media_manager"},
+                 "write a transition post", {"says_what": True, "vague": ""})
+    assert d.action == "delegate"
+
+
+def test_unclear_with_nothing_quoted_is_not_a_question():
+    d, _ = _held({"action": "propose_workflow", "department": "Marketing"},
+                 "plan our marketing for next week", {"says_what": False, "vague": ""})
+    assert d.action == "propose_workflow"
+
+
+def test_a_long_request_and_a_chat_turn_are_never_checked():
+    long_msg = "please write a launch post for our new feature with the image and the link to it"
+    d, calls = _held({"action": "delegate", "department": "Marketing"}, long_msg,
+                     {"says_what": False, "vague": "x"})
+    assert d.action == "delegate" and not calls
+    d, calls = _held({"action": "chat"}, "do it", {"says_what": False, "vague": "it"})
+    assert d.action == "chat" and not calls
+
+
+def test_the_main_router_call_carries_no_what_field():
+    # As a field of the main call it pulled "email our investor the update" away from Alex.
+    import inspect
+    assert '"deliverable": "..."' not in inspect.getsource(IntentRouter)
+
+
+def test_the_companys_own_name_is_never_a_mystery():
+    # Measured: "introduce <us> on our page" was held one run in eight to ask what <us> meant.
+    r = IntentRouter()
+    r._own_names = ["Our Co", "ourco.example"]
+    d = r._decision_from({"action": "delegate", "department": "Marketing",
+                          "role": "social_media_manager", "meaning": "clear",
+                          "unplaced": ["Our Co"]}, DEPTS)
+    assert d.action == "delegate"

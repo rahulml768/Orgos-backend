@@ -46,7 +46,8 @@ def _svc(monkeypatch, rows, *, autosend=True, marked=(), replied_at=None,
         {"account_ref": wrote_to, "address": wrote_to}
         if autosend and wrote_to else {})
     svc._marked = lambda cid: (None if marked is None else set(marked))
-    svc._mark = lambda cid, key: svc.marks.append(key)
+    svc._mark = lambda cid, key: svc.marks.append(key) or f"m-{key}"
+    svc._unmark = lambda mark_id: svc.marks.remove(mark_id[2:])
 
     def find(company_id, provider, action_name, props, account_ref=None):
         if not mailbox_ok:
@@ -238,3 +239,21 @@ def test_it_waits_longer_than_the_dashboard_does():
     from app.services.outreach.chase_service import MIN_DAYS_WAITING
 
     assert MIN_DAYS_WAITING >= 3
+
+
+def test_a_chase_that_cannot_be_remembered_is_not_raised(monkeypatch):
+    """The memory save returns nothing instead of raising when it fails. Unchecked, one
+    morning of failed saves raised the same three cards every half hour - 39 for 22 people."""
+    svc = _svc(monkeypatch, [_row(), _row(thread_id="t2", address="b@x.com")])
+    svc._mark = lambda cid, key: ""
+    out = svc.sweep("co1")
+    assert out["drafted"] == 0 and svc.sent == []
+
+
+def test_the_mark_is_checked_against_what_the_memory_kept():
+    from app.services.outreach.chase_service import ChaseService
+    svc = ChaseService.__new__(ChaseService)
+    svc._memory = type("M", (), {"save": lambda self, *a, **k: None})()
+    assert svc._mark("co1", "t1") == ""
+    svc._memory = type("M", (), {"save": lambda self, *a, **k: {"id": "abc"}})()
+    assert svc._mark("co1", "t1") == "abc"
