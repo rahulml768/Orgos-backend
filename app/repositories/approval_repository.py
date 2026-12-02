@@ -37,6 +37,14 @@ class ApprovalRepository(BaseRepository):
             r["department_name"] = dept["name"] if dept else None
         return rows
 
+    def for_routine_run(self, company_id: str, run_id: str) -> list:
+        """The approvals one routine run raised, still pending; the stamp is set by request_approval."""
+        return (self._db.table(self._table)
+                .select("id, title, type, status, payload, approval_stage, risk_level, created_at")
+                .eq("company_id", company_id).eq("status", "pending")
+                .eq("payload->>routine_run", str(run_id))
+                .order("created_at").limit(50).execute().data or [])
+
     def create(
         self,
         company_id: str,

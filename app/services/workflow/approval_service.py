@@ -108,6 +108,8 @@ class ApprovalService:
         if payload is None:
             log.warning(f"approval not raised: {type} '{title}' - {unpostable}")
             return None
+        from app.core.standing_approval import stamp
+        payload, goes_out = stamp(company_id, type, payload)   # a routine run's own items go out after it
         if type == "social_campaign":
             # The count in the title follows what is actually in the card.
             title = re.sub(r"\(\d+ posts\)", f"({len(payload.get('posts') or [])} posts)", title)
@@ -132,37 +134,38 @@ class ApprovalService:
             # Slack. Preferred: an interactive card they can approve/reject in place. If the
             # bot can't post it (no token / not this workspace), fall back to a plain nudge
             # that sends them to the app. Fire-and-forget.
-            try:
-                from app.services.social.slack_service import notify, post_approval_card
-                from app.core.config import SLACK_APPROVALS_CHANNEL
-                detail = self._approval_detail(type, payload)
-                posted = post_approval_card(
-                    company_id, approval_id=row["id"], title=title, risk=risk_level,
-                    detail=detail, requested_by=created_by or "",
-                    channel=SLACK_APPROVALS_CHANNEL,
-                )
-                if not posted:
-                    who = f" (from {created_by})" if created_by else ""
-                    notify(company_id,
-                           f":hourglass_flowing_sand: *Approval needed*{who}\n{title}\n"
-                           f"Risk: {risk_level}. Open Agentra → Approvals to review.",
-                           channel=SLACK_APPROVALS_CHANNEL)
-            except Exception:
-                pass
-            # And the founder's phone, which is where they are when they are not at a
-            # desk. Independent of Slack rather than a fallback for it: the two reach
-            # different moments, and a workspace with no Slack should not therefore have
-            # no notification at all. Whichever button is tapped first decides it; the
-            # second one finds it already settled and says so.
-            try:
-                from app.services.social.whatsapp_service import post_approval_card as wa_card
-                wa_card(company_id, approval_id=row["id"], title=title,
-                        risk=risk_level, detail=self._approval_detail(type, payload),
-                        # The type decides how much of the detail survives the trim:
-                        # a reply draft IS the decision and must arrive whole.
-                        kind=type)
-            except Exception:
-                pass
+            if not goes_out:                          # the routine releases it; no one is asked
+                try:
+                    from app.services.social.slack_service import notify, post_approval_card
+                    from app.core.config import SLACK_APPROVALS_CHANNEL
+                    detail = self._approval_detail(type, payload)
+                    posted = post_approval_card(
+                        company_id, approval_id=row["id"], title=title, risk=risk_level,
+                        detail=detail, requested_by=created_by or "",
+                        channel=SLACK_APPROVALS_CHANNEL,
+                    )
+                    if not posted:
+                        who = f" (from {created_by})" if created_by else ""
+                        notify(company_id,
+                               f":hourglass_flowing_sand: *Approval needed*{who}\n{title}\n"
+                               f"Risk: {risk_level}. Open Agentra → Approvals to review.",
+                               channel=SLACK_APPROVALS_CHANNEL)
+                except Exception:
+                    pass
+                # And the founder's phone, which is where they are when they are not at a
+                # desk. Independent of Slack rather than a fallback for it: the two reach
+                # different moments, and a workspace with no Slack should not therefore have
+                # no notification at all. Whichever button is tapped first decides it; the
+                # second one finds it already settled and says so.
+                try:
+                    from app.services.social.whatsapp_service import post_approval_card as wa_card
+                    wa_card(company_id, approval_id=row["id"], title=title,
+                            risk=risk_level, detail=self._approval_detail(type, payload),
+                            # The type decides how much of the detail survives the trim:
+                            # a reply draft IS the decision and must arrive whole.
+                            kind=type)
+                except Exception:
+                    pass
             try:
                 from app.services.company.audit_service import AuditService
                 AuditService().log(
@@ -531,8 +534,12 @@ class ApprovalService:
         rbac: dict | None = None,
         edited_inputs: dict | None = None,
         via_slack: bool = False,
+        decided_by: str | None = None,
     ) -> dict | None:
         """Approve/reject. On approve, execute the stored action and resume workflows.
+
+        decided_by names a standing decision (a routine the founder approved once) acting
+        in place of a person; it is recorded as such and never taught as the founder's taste.
 
         via_slack means the decision came from a Slack approval card, which rewrites itself
         to the outcome - so the redundant Slack outcome nudge is suppressed to avoid a
@@ -564,7 +571,7 @@ class ApprovalService:
         )
         log.info(f"Approval {approval_id} -> {status}")
 
-        reviewer_name = self._reviewer_name(reviewer_id)
+        reviewer_name = decided_by or self._reviewer_name(reviewer_id)
         if status in ("approved", "rejected"):
             from app.services.company import activity_log
             activity_log.record(
@@ -621,8 +628,9 @@ class ApprovalService:
             if stage != "ceo" and (approval.get("approval_stage") or "").lower() != "ceo":
                 return updated
             # The designer learns from this - see design_feedback_service.
-            from app.services.content.design_feedback_service import record_from_approval
-            record_from_approval(company_id, approval, "approved", feedback)
+            if not decided_by:                                # only a person's yes teaches taste
+                from app.services.content.design_feedback_service import record_from_approval
+                record_from_approval(company_id, approval, "approved", feedback)
             # Founder edits must reach the executor. Previously edited_inputs were only
             # persisted AFTER _execute_approved, so "Approve all" with rewritten copies
             # still published the draft the agent wrote.
@@ -769,6 +777,12 @@ class ApprovalService:
                     self._cancel_social_campaign(approval)
                 except Exception as e:
                     log.warning(f"social_campaign reject cancel failed: {e}")
+            if approval.get("type") == "routine_start":
+                try:
+                    from app.services.routines.service import RoutineService
+                    RoutineService().decline(company_id, payload.get("routine_id"))
+                except Exception as e:
+                    log.warning(f"routine_start reject handling failed: {e}")
             if approval.get("type") == "inbound_reply":
                 # Close the email off, or the drafting sweep sees a request with no draft
                 # and writes another one - the founder turning a reply down and getting the
@@ -964,6 +978,9 @@ class ApprovalService:
                 return self._execute_blog_publish(payload)
             if type_ == "landing_page_publish":
                 return self._execute_landing_page_publish(payload)
+            if type_ == "routine_start":
+                from app.services.routines.service import RoutineService
+                return RoutineService().activate(payload["company_id"], payload.get("routine_id"))
             return {"status": "no_executor", "message": f"No executor wired for type '{type_}'."}
         except Exception as e:
             log.error(f"Approval execution failed [{type_}]: {e}")

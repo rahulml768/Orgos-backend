@@ -623,6 +623,8 @@ async def lifespan(_app: FastAPI):
     from app.services.scheduling.assistant_schedules import schedule_loop
     reminder_task = asyncio.create_task(schedule_loop("reminder"))
     watch_task = asyncio.create_task(schedule_loop("watch"))
+    from app.services.routines.worker import start_workers
+    routines_stop, routine_tasks = start_workers()      # ROUTINE_WORKERS per process; leases keep them apart
     # Make the active LLM provider unmissable on boot - so a restart visibly confirms
     # which provider is live (e.g. after switching LLM_PROVIDER for speed).
     try:
@@ -654,6 +656,10 @@ async def lifespan(_app: FastAPI):
         reminder_task.cancel()
         watch_task.cancel()
         await asyncio.gather(reminder_task, watch_task, return_exceptions=True)
+        routines_stop.set()                               # stop claiming; a cut-off run's lease simply expires
+        for worker in routine_tasks:
+            worker.cancel()
+        await asyncio.gather(*routine_tasks, return_exceptions=True)
         try:
             await task
         except asyncio.CancelledError:
