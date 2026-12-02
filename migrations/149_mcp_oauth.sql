@@ -1,12 +1,4 @@
--- Agentra as an MCP server: the OAuth state behind "Add custom connector" in Claude/ChatGPT.
--- Written by app/mcp/oauth_store.py. Run once in the Supabase SQL editor, then set
--- MCP_SERVER_ENABLED=1 on the backend.
---
--- No secret is stored in the clear. Authorization codes, access tokens and refresh tokens
--- are kept as their SHA-256, so a read of these tables hands nobody a working credential.
 
--- Clients that registered themselves (RFC 7591 dynamic registration - Claude and ChatGPT
--- each register once per connector).
 create table if not exists mcp_oauth_clients (
   client_id    text primary key,
   client_info  jsonb not null,
@@ -23,7 +15,6 @@ create table if not exists mcp_oauth_requests (
   created_at  timestamptz not null default now()
 );
 
-
 -- A code handed back to the client after consent. Single use: exchanging it deletes it.
 create table if not exists mcp_oauth_codes (
   code_hash                        text primary key,
@@ -38,7 +29,6 @@ create table if not exists mcp_oauth_codes (
   expires_at                       timestamptz not null,
   created_at                       timestamptz not null default now()
 );
-
 
 -- Access and refresh tokens. A family is everything issued from one consent: refreshing
 -- rotates both, and a refresh token presented a second time revokes the whole family,

@@ -42,6 +42,11 @@ _FIRST_MODELS = ("gemini-3.1-flash-image", "gemini-3.1-flash-image-preview",
 _ESCALATE_MODELS = ("gemini-3-pro-image", "gemini-3-pro-image-preview",
                     "gemini-3.1-flash-image")
 
+#: One draw and up to two corrections of the best picture so far; a clean pass stops at once.
+#: A full, layered frame has more places for a fault than a lone window, and measured live a
+#: single correction sometimes traded one fault for another of the same weight.
+_ATTEMPTS = 3
+
 _BRIEF = """You are the senior brand designer for this company, briefing one social
 creative. Everything the team knows is above: who buys this, why they need it, what is
 real and showable. Think like a designer, not a template:
@@ -61,6 +66,14 @@ real and showable. Think like a designer, not a template:
    The layout adds no words of its own: a badge, button or label it describes carries
    only words that are in `texts`. No offer, duration, price or booking line unless the
    evidence above states it.
+4. Make the frame FULL and crafted - never one lone window on an empty ground. A large
+   hero surface of the product carries the frame, and several supporting elements are
+   layered around and over it at different depths and scales, each one real: the people
+   or characters exactly as the site shows them (where and how large it shows them - never
+   a figure added to the scene), the product's own icons and status marks, smaller cards
+   from its own flow. Few words, many shapes: the richness comes from faces, icons, depth,
+   overlap and light - never from more text. Any post, message or paragraph inside the
+   product is drawn as wordless placeholder lines.
 5. Any page, browser or screen in the frame is this company's own product. Never another
    company's name, logo or web address, and never a placeholder like "yourcompany.com".
 6. Pick the site section whose look and content this frame should borrow from.
@@ -99,24 +112,32 @@ LAYOUT: {layout}
 
 WORDS - render these exactly, spelled exactly, crisp and legible:
 {texts}
-Any other word in the frame - a label inside the product interface - must be short, real
-English, spelled correctly and say nothing factual (no numbers, names or results). No badge,
-button or tag with words beyond these. Any page or browser shown is {company}'s own: no other
-company's name, logo or web address, and no placeholder brand or domain.
+Any other word in the frame is a single-word label inside the product (a tab, a status),
+real English, spelled correctly and saying nothing factual (no numbers, names or results).
+Anything longer - a post, a message, a paragraph - is drawn as wordless placeholder lines:
+long text inside a mock-up is what comes out garbled. No badge, button or tag with words
+beyond these. Any page or browser shown is {company}'s own, and nowhere in the frame is
+another company's name, logo or web address, or a placeholder brand or domain. People
+appear only as {company}'s site shows them - never a figure added to the scene.
 
-Composition: generous whitespace, a clear hierarchy, the headline largest. Keep every word
-and the logo well inside the frame, clear of the top and bottom edges. Premium and calm,
-like a launch graphic from a top software company. No stock photography, no robots or
-humanoids, no glowing effects, no invented charts or numbers, no watermark."""
+Composition: a full, layered frame with a clear hierarchy - the headline largest, the
+product surface large, and the supporting elements layered around and over it with real
+depth (soft shadows, overlap, differing scale), with clear room kept around the headline.
+A supporting element is wordless unless it carries one of the words above. Keep every word
+and the logo well inside the frame, clear of its edges. Premium and polished, like a launch
+graphic from a top software company - rich in craft, not busy with text. No stock
+photography, no robots or humanoids, no glowing effects, no invented charts or numbers, no
+watermark."""
 
 _CHECK = """Design QA for a finished social graphic. First read EVERY piece of text visible
-in the image, exactly as rendered. Then judge.
+in the FIRST image, exactly as rendered. Then judge that image.{site_note}
 
 The graphic was meant to contain exactly these strings:
 {texts}
 
 Return JSON only: {{"texts_seen": ["each text exactly as rendered"],
- "misspelled_or_garbled": ["any intended string that is wrong, cut off or garbled"],
+ "misspelled_or_garbled": ["any intended string that is wrong, cut off, garbled, or partly
+   covered by another element"],
  "bad_extra_text": ["any OTHER text that is garbled, nonsense, misspelled, cut off, or
    states a number, a name or a result - and any company name, logo or web address that is
    not {company}'s own, placeholders like yourcompany.com included. Also list ANY bracketed
@@ -142,9 +163,10 @@ Return the same graphic - same layout, headline, colours, logo and composition -
 these corrected:
 {problems}
 
-Where something that should not be there is a word, number, name, logo or address, put a
-wordless element of the same shape in its place (a placeholder bar, an icon, an avatar) - never
-new words. Words that must read exactly as written:
+Any text named above that is not one of the words below is taken OUT, not repaired: its
+place is filled by a wordless element of the same size (placeholder lines, an icon, an
+avatar) - never rewritten, re-spelled or replaced with other words. A logo or address named
+above is removed the same way. Words that must read exactly as written:
 {texts}
 Colours stay within {palette}. {company}'s logo stays small in the top-right corner. The other
 images are {company}'s site and logo, for reference only.{website_rule}"""
@@ -376,8 +398,23 @@ def _site_address(agent) -> str:
     return re.sub(r"^https?://", "", site).strip("/").removeprefix("www.")
 
 
+def _small_jpeg(image_bytes: bytes, edge: int = 1280) -> str:
+    """A reference image cut down for the reader: it compares names, not pixels."""
+    from io import BytesIO
+    from PIL import Image
+    try:
+        im = Image.open(BytesIO(image_bytes)).convert("RGB")
+        im.thumbnail((edge, edge))
+        buf = BytesIO()
+        im.save(buf, "JPEG", quality=80)
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return ""
+
+
 def _check(agent, path: str, texts: list[str], headline: str = "", *,
-           palette: list[str] | None = None, website: str = "") -> dict:
+           palette: list[str] | None = None, website: str = "",
+           site_refs: list[bytes] | None = None) -> dict:
     """Read the words back off the image.
 
     What fails: the headline missing or wrong, ANY text garbled or misspelled, text that
@@ -387,7 +424,12 @@ def _check(agent, path: str, texts: list[str], headline: str = "", *,
     chosen by a stricter rule - and a detail a designer would tidy where nothing is false or
     broken. Weighed the same as a false number, a stray second logo in a product mock-up
     kept a good picture off its post. Those are `flaws`: corrected when a retry is left,
-    never a reason to reject the picture."""
+    never a reason to reject the picture.
+
+    THE READER SEES THE SITE TOO. The brief may show the company's people and characters as
+    its site shows them, but the reader, shown only the picture, failed every name it read:
+    the Agentra product's own coordinator, on its own homepage, was the most common reason a
+    canvas was rejected. A name or label the site itself shows is the company's own."""
     from app.core.vision import describe_image
     b64 = base64.b64encode(Path(path).read_bytes()).decode()
     company = ""
@@ -395,15 +437,21 @@ def _check(agent, path: str, texts: list[str], headline: str = "", *,
         company = (agent._company_name() if hasattr(agent, "_company_name") else "") or ""
     except Exception:
         pass
+    company = company or "the company"
+    shown = [s for s in (_small_jpeg(b) for b in (site_refs or [])) if s]
+    site_note = (f"\nThe other images are {company}'s own website, for reference only. A name or "
+                 f"a label that the site itself shows is {company}'s own and is never an extra. "
+                 "A sentence or a web address follows the rules below even when the site "
+                 "shows it." if shown else "")
     question = _CHECK.format(texts="\n".join(f"- {t}" for t in texts),
-                             company=company or "the company",
+                             company=company, site_note=site_note,
                              website=website or "the company's own address",
                              palette=", ".join(palette or []) or "the site's own colours")
     blob = None
     # Read twice before giving up: an unread image is unverified, and unverified words do
     # not ship - but one failed vision call is not evidence the words are wrong.
     for _ in range(2):
-        raw = describe_image(b64, question, max_tokens=4000)
+        raw = describe_image(b64, question, max_tokens=4000, references=shown)
         blob = agent._json_blob(raw) if hasattr(agent, "_json_blob") else None
         if isinstance(blob, dict):
             break
@@ -496,8 +544,8 @@ def design(agent, *, headline: str, content: str, platform: str,
                     if website else "")
     palette_text = ", ".join(palette) or "the site's own colours"
     texts_text = "\n".join(f'- "{t}"' for t in texts)
-    best: tuple | None = None       # (rank, asset_id, out, qa) - the better of the two
-    for attempt in range(2):
+    best: tuple | None = None       # (rank, asset_id, out, qa) - the best so far
+    for attempt in range(_ATTEMPTS):
         # The second pass corrects the best picture so far when the reader could say what is
         # wrong with it; only an image nobody could read is drawn again from the brief.
         base = best if best is not None and best[3].get("pass") is not None else None
@@ -527,7 +575,7 @@ def design(agent, *, headline: str, content: str, platform: str,
         out.write_bytes(data)
         _fit_canvas(str(out), plat)
         qa = _check(agent, str(out), texts, str(brief.get("headline") or ""),
-                    palette=palette, website=website)
+                    palette=palette, website=website, site_refs=refs[:-1])
         log.info(f"canvas attempt {attempt + 1}: pass={qa.get('pass')} {qa.get('issues')} "
                  f"{qa.get('notes') or ''}")
         # KEEP THE BETTER ONE, NOT THE LATER ONE. A retry is not an improvement by being

@@ -90,7 +90,7 @@ def test_the_canvas_brief_draw_and_check_keep_other_brands_and_invented_badges_o
                            texts="- a", palette="#ffffff", website_rule="")
     assert "Any page or browser shown is Our Co's own" in draw
     check = cd._CHECK.format(texts="- a", company="Our Co", website="ourco.example",
-                             palette="#ffffff")
+                             palette="#ffffff", site_note="")
     assert "not Our Co's own, placeholders like yourcompany.com included" in check
 
 

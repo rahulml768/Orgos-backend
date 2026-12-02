@@ -41,20 +41,22 @@ def _to_data_url(image: str) -> str | None:
     return f"data:image/png;base64,{s}"
 
 
-def describe_image(image: str, question: str | None = None, *, max_tokens: int = 1200) -> str:
+def describe_image(image: str, question: str | None = None, *, max_tokens: int = 1200,
+                   references: list[str] | None = None) -> str:
     """Return a text description/answer for an image (data URL, URL, or base64).
+    `references` are further images sent after it, for the question to compare against.
     Never raises - returns a short error note the caller can surface instead."""
     url = _to_data_url(image)
     if not url:
         return "[Could not read the image - unsupported or empty data.]"
     prompt = (question or "").strip() or DEFAULT_PROMPT
-    messages = [{
-        "role": "user",
-        "content": [
-            {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": url}},
-        ],
-    }]
+    content = [{"type": "text", "text": prompt},
+               {"type": "image_url", "image_url": {"url": url}}]
+    for ref in references or []:
+        ref_url = _to_data_url(ref)
+        if ref_url:
+            content.append({"type": "image_url", "image_url": {"url": ref_url}})
+    messages = [{"role": "user", "content": content}]
 
     # ONE PROVIDER MEANT ONE POINT OF FAILURE, AND IT FAILED QUIETLY. This returned a
     # placeholder sentence on any error, and the designer's QA pass - which generates a
