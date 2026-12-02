@@ -76,6 +76,8 @@ real and showable. Think like a designer, not a template:
    product is drawn as wordless placeholder lines.
 5. Any page, browser or screen in the frame is this company's own product. Never another
    company's name, logo or web address, and never a placeholder like "yourcompany.com".
+   A product screen is the app window itself, with no browser address bar: a web address
+   appears only where `texts` has it.
 6. Pick the site section whose look and content this frame should borrow from.
 
 Never show a customer name, a result, a metric or a claim the evidence does not hold.
@@ -301,6 +303,68 @@ def _site_references(agent, section_label: str) -> tuple[list[bytes], str]:
     return refs, note
 
 
+def _hex(css: str) -> str:
+    """'rgb(250, 246, 239)' -> '#faf6ef'; '' for anything transparent or unreadable."""
+    m = re.match(r"rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?", css or "")
+    if not m or (m.group(4) is not None and float(m.group(4)) < 0.5):
+        return ""
+    return "#" + "".join(f"{int(m.group(i)):02x}" for i in (1, 2, 3))
+
+
+def site_look(agent) -> dict:
+    """The site's own ground, ink, accents and typefaces, read off the live page.
+
+    The brand kit is often missing them - one company's had six accents, no ground and no
+    typeface, so a designed post came back on a dark ground in a face the site never uses,
+    beside a cream site set in DM Sans. Read as a visitor's browser paints it, kept a week.
+    {} when the page cannot be read; the caller falls back to the brand kit.
+    """
+    import json as _json
+    from app.services.content.asset_generation_service import _STORAGE_ROOT
+    site = ""
+    try:
+        site = (agent._company_website() or "").strip()
+    except Exception:
+        pass
+    if not site:
+        return {}
+    cache = _STORAGE_ROOT / agent.company_id / "brand" / "site_look.json"
+    try:
+        if cache.exists() and time.time() - cache.stat().st_mtime < _SITE_TTL:
+            return _json.loads(cache.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    from app.core.page_render import render_page
+    got = render_page(site if site.startswith("http") else "https://" + site,
+                      surface=True, wait_ms=6000) or {}
+    s = got.get("surface") or {}
+    if not s:
+        return {}
+    ground = _hex(s.get("body")) or _hex(s.get("root")) or next(
+        (h for h in map(_hex, s.get("bg") or []) if h), "")
+    inks = [h for h in map(_hex, s.get("fg") or []) if h and h != ground]
+
+    def vivid(h: str) -> bool:
+        import colorsys
+        r, g, b = (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+        return colorsys.rgb_to_hsv(r, g, b)[1] > 0.35
+    accents = [h for h in dict.fromkeys([*map(_hex, s.get("fg") or []), *map(_hex, s.get("bg") or [])])
+               if h and vivid(h)]
+    def lum(h: str) -> float:
+        r, g, b = (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    muted = next((h for h in inks[1:] if 0.15 < lum(h) < 0.65 and not vivid(h)), "")
+    look = {"ground": ground, "ink": inks[0] if inks else "",
+            "muted": muted, "accents": accents[:3],
+            "fonts": [f for f in (s.get("font") or []) if f][:3]}
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(_json.dumps(look), encoding="utf-8")
+    except Exception:
+        pass
+    return look
+
+
 def site_section_labels(agent) -> list[str]:
     from app.services.content.asset_generation_service import _STORAGE_ROOT
     f = _STORAGE_ROOT / agent.company_id / "brand" / "site_sections.txt"
@@ -414,7 +478,8 @@ def _small_jpeg(image_bytes: bytes, edge: int = 1280) -> str:
 
 def _check(agent, path: str, texts: list[str], headline: str = "", *,
            palette: list[str] | None = None, website: str = "",
-           site_refs: list[bytes] | None = None) -> dict:
+           site_refs: list[bytes] | None = None,
+           trusted_texts: bool = False, logo_corner: bool = True) -> dict:
     """Read the words back off the image.
 
     What fails: the headline missing or wrong, ANY text garbled or misspelled, text that
@@ -469,18 +534,26 @@ def _check(agent, path: str, texts: list[str], headline: str = "", *,
            if str(x).strip() and not (_norm(str(x)) in {_norm(m) for m in missing}
                                       and _norm(str(x)) != head)]
     extra = [str(x) for x in (blob.get("bad_extra_text") or []) if len(_norm(str(x))) > 2]
+    if trusted_texts:
+        # Set by code and checked against the founder's words before this: an intended line
+        # (the old project's name, the address it moved to) is not "other" text.
+        meant = {_norm(t) for t in texts}
+        extra = [x for x in extra if _norm(x) not in meant
+                 and not any(_norm(x) in m for m in meant)]
     issues = ([f"headline missing or wrong: {headline or texts[0]}"] if head_missing else [])
     issues += [f"misspelled: {', '.join(bad)[:200]}"] if bad else []
     notes = [m for m in missing if _norm(m) != head]
     issues += [f"garbled or claim-making text: {', '.join(extra)[:160]}"] if extra else []
     if blob.get("logo_ok") is False:
         issues.append("logo not reproduced faithfully")
-    if blob.get("logo_top_right") is False:
+    # The corner is the drawn canvas's house rule; a page designed from scratch places it.
+    if logo_corner and blob.get("logo_top_right") is False:
         issues.append("logo not in the top-right corner")
     if palette and blob.get("colours_match") is False:
         issues.append(f"colours are not the brand's - background {palette[0]}, and only "
                       f"{', '.join(palette)} anywhere else")
-    said = [str(i) for i in (blob.get("issues") or []) if str(i).strip()][:3]
+    said = [str(i) for i in (blob.get("issues") or []) if str(i).strip()
+            and (logo_corner or not re.search(r"top[\s-]?(right|left)|corner", str(i), re.I))][:3]
     finish = str(blob.get("finish") or "").strip().lower()
     if not finish and blob.get("polished") is False:    # a reader answering the older question
         finish = "unfinished"
@@ -494,8 +567,17 @@ def _check(agent, path: str, texts: list[str], headline: str = "", *,
             "severity": len(issues)}
 
 
+#: News gets a card. Briefed as a product screen, three transition-post pictures in a row were
+#: rejected for the interface words the model invented inside them - misspelled column headers,
+#: lorem ipsum, a placeholder domain - none of which the post needed.
+_NEWS_CARD = ("\n\nTHIS IS AN ANNOUNCEMENT CARD. The headline, at most one supporting line, the "
+              "logo, and the site's own colours and shapes - no product screen, app window, "
+              "browser, dashboard or interface of any kind, and no web address: the post "
+              "beside it carries the links.")
+
+
 def design(agent, *, headline: str, content: str, platform: str,
-           request: str = "") -> dict:
+           request: str = "", news: bool = False) -> dict:
     """Brief, draw and check one canvas. {} when this path cannot run, so the caller falls
     back; an error dict when it ran and produced nothing usable."""
     from app.core.config import GEMINI_API_KEY
@@ -506,6 +588,20 @@ def design(agent, *, headline: str, content: str, platform: str,
         return {}
     from app.services.content.social_channel_strategy import canonical_platform, channel_brief
     plat = canonical_platform(platform or "linkedin")
+    if news:
+        # News is mostly words, and words are set, not painted. Designed from scratch first
+        # (designed_page), then the set card (coded_card), and only then drawn.
+        for module, fn in (("designed_page", "design_page"), ("coded_card", "design_card")):
+            try:
+                import importlib
+                make = getattr(importlib.import_module(f"app.services.content.{module}"), fn)
+                card = make(agent, headline=headline, content=content, platform=plat,
+                            request=request)
+            except Exception as e:
+                log.warning(f"{module} failed, trying the next: {e}")
+                card = {}
+            if card.get("success") and card.get("qa_pass"):
+                return card
     labels = site_section_labels(agent)
     brief = agent._llm_json_ctx(
         _BRIEF.format(platform=plat, content=(content or headline)[:1800],
@@ -513,13 +609,17 @@ def design(agent, *, headline: str, content: str, platform: str,
                       request=(f"THE FOUNDER SAID ABOUT THE PICTURE: {request}\n"
                                if request else ""),
                       sections=", ".join(labels) or "(none captured)",
-                      taste=_taste(agent.company_id)) + "\n\n" + channel_brief([plat]),
+                      taste=_taste(agent.company_id)) + "\n\n" + channel_brief([plat])
+        + (_NEWS_CARD if news else ""),
         recall_query=f"design {headline[:60]}", max_tokens=1500,
         critique_copy=False) or {}
     texts = [str(t).strip() for t in (brief.get("texts") or []) if str(t).strip()]
     layout = str(brief.get("layout") or "").strip()
     if not texts or not layout:
         return {}
+    if news:
+        # Said to the drawing model too: it reaches for a product screen when the layout is quiet.
+        layout += _NEWS_CARD
 
     refs, section_note = _site_references(agent, str(brief.get("section") or ""))
     if not refs:
@@ -539,8 +639,12 @@ def design(agent, *, headline: str, content: str, platform: str,
     # form "in our bio" came back with a made-up agentra.live/epost-form in the frame, and
     # with "its own subdomains" allowed, the next drew a dashboard.agentra.live that does not
     # exist. Which subdomains are real is not something the model or the reader can know.
-    website_rule = (f"\nAny web address shown - a browser bar included - reads exactly {website}: "
-                    "no other address, subdomain, page path, link or form address."
+    # NO ADDRESS BAR AT ALL. Told the bar must read exactly the address, the model still filled
+    # it from the post - a transition post drew app.<domain> and the old project's domain, and
+    # the correction pass kept one, so both tries were rejected over a strip nobody reads.
+    website_rule = (f"\nDraw no browser address bar: a product screen is the app window itself. "
+                    f"Any web address shown reads exactly {website}: no other address, "
+                    "subdomain, page path, link or form address."
                     if website else "")
     palette_text = ", ".join(palette) or "the site's own colours"
     texts_text = "\n".join(f'- "{t}"' for t in texts)

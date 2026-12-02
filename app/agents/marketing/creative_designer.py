@@ -104,13 +104,41 @@ class CreativeDesigner(ContentBaseAgent):
         still) still is."""
         missing = super()._plan_shortfall()
         made_by = {a.get("tool") for a in self._generated_assets if a.get("tool")}
-        if not missing or not made_by:
-            return missing
-        answered: set = set()
-        for _why, tools in self._capability_families().values():
-            if made_by & set(tools):
-                answered |= set(tools)
-        return [m for m in missing if m not in answered]
+        if missing and made_by:
+            answered: set = set()
+            for _why, tools in self._capability_families().values():
+                if made_by & set(tools):
+                    answered |= set(tools)
+            missing = [m for m in missing if m not in answered]
+        return missing + self._pictures_owed()
+
+    #: X named as the platform, not as a letter: "for X", "on X", "X (Twitter)", "X graphic".
+    _X_PLATFORM = re.compile(
+        r"(?:\b(?:for|on|to)\s+X\b|\bX\s*\(\s*twitter\s*\)|\bX\s+(?:post|graphic|image|teaser|"
+        r"version|card|banner)s?\b)")
+
+    def _pictures_owed(self) -> list[str]:
+        """One picture per platform the work names, when it names more than one.
+
+        ONE ASK, ONE PICTURE holds for one platform. Asked for "two teaser graphics - one for
+        LinkedIn and one for X", it held for two: the first image was made, the second was
+        described in the reply and never drawn, and the step was sent back for it.
+        """
+        from app.agents.marketing.social_preview import platforms_named_in
+        task = getattr(self, "_task", "") or ""
+        # The step's own acceptance line when there is one: the whole task also carries the
+        # week's mission, which names platforms this step is not for.
+        part = next((ln for ln in task.splitlines() if "PART BY PART:" in ln), task)
+        wanted = [self.canonical_social_platform(p) for p in platforms_named_in(part)]
+        if self._X_PLATFORM.search(part):
+            wanted.append(self.canonical_social_platform("twitter"))
+        wanted = list(dict.fromkeys(w for w in wanted if w))
+        if len(wanted) < 2:
+            return []
+        made = {self.canonical_social_platform(a.get("platform"))
+                for a in self._generated_assets if a.get("platform")}
+        return [f"design_creative for the {p} picture - asked for, not made yet"
+                for p in wanted if p not in made]
 
     def _source_asset(self, asset_id: str) -> tuple[dict | None, Path | None, str | None]:
         """Load a company-owned asset and its real file. Error string if missing."""
@@ -801,6 +829,7 @@ class CreativeDesigner(ContentBaseAgent):
         if getattr(self, "_logo_refetch_tried", False):
             return None
         self._logo_refetch_tried = True
+        site = ""
         try:
             site = (self._company_website() or "").strip()
             if site:
@@ -808,6 +837,19 @@ class CreativeDesigner(ContentBaseAgent):
                 self._assets.fetch_brand_from_site(self.company_id, site)
         except Exception as e:
             log.warning(f"logo re-fetch failed: {e}")
+        if not _P(p).exists() and site:
+            # The mark the site labels as its own, read the way a browser sees the page. The
+            # re-fetch above asks with a plain request, which a bot wall turns away - one
+            # retailer's site gave it nothing, and no post could have a picture.
+            try:
+                from app.services.content.deck_pictures import site_pictures
+                mark = site_pictures(site).get("logo")
+                if mark is not None:
+                    _P(p).parent.mkdir(parents=True, exist_ok=True)
+                    mark.image.save(p, format="PNG")
+                    log.info(f"logo taken from the site's own mark for {self.company_id}")
+            except Exception as e:
+                log.warning(f"site mark unavailable: {e}")
         return str(p) if _P(p).exists() else None
 
     def _store_captured_palette(self, url: str, palette: list,
@@ -1909,7 +1951,8 @@ class CreativeDesigner(ContentBaseAgent):
                     self, headline=headline,
                     content=(args.get("content") or "").strip() or headline,
                     platform=(args.get("platform") or "linkedin").strip(),
-                    request=(args.get("request") or getattr(self, "_task", "") or "").strip())
+                    request=(args.get("request") or getattr(self, "_task", "") or "").strip(),
+                    news=bool(args.get("news")))
             except Exception as e:
                 log.warning(f"designed canvas failed, using the composer: {e}")
                 canvas = {}

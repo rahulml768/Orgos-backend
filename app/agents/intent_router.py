@@ -678,6 +678,8 @@ class RouteDecision:
     dated_outcome: bool = False
     # ask_meaning: the words the request hinges on that the router could not place.
     unplaced: list[str] | None = None
+    # ask_meaning: the message does not say what is to be made or done.
+    what_missing: bool = False
 
     @property
     def force_first_tool(self) -> bool:
@@ -820,6 +822,13 @@ class RouteDecision:
                 what = (f"can be read in more than one way, and the readings lead to "
                         f"different work: {readings}. Offer exactly these readings so they "
                         "can pick one")
+            elif self.what_missing:
+                said = ", ".join(f'"{u}"' for u in (self.unplaced or []) if u)
+                what = ("does not say what should be made or done"
+                        + (f" ({said})" if said else "") + ". Ask only that - what they want "
+                        "made - and offer two or three likely things from the conversation "
+                        "or this company's work so a one-word answer is enough. Never ask "
+                        "about tone, links, channels or dates: the team decides those")
             else:
                 words = ", ".join(f'"{u}"' for u in (self.unplaced or []) if u)
                 what = (f"depends on words you cannot place in this company or the "
@@ -857,6 +866,12 @@ class RouteDecision:
 # Cross-request reuse is scoped to a workspace and identical routing inputs,
 # including conversation history and the live roster. The TTL bounds staleness.
 import time as _time
+#: Up to this many words a work request is checked for saying WHAT to make; a longer one says it.
+_SHORT_REQUEST_WORDS = 12
+
+#: A web address as a founder types it: with or without a scheme, www or a path.
+_WEB_ADDRESS = re.compile(r"(?:https?://)?(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?/?", re.I)
+
 _ROUTE_CACHE_TTL = 300   # seconds
 _ROUTE_CACHE_MAX = 500
 _route_cache: dict[str, tuple[float, "RouteDecision"]] = {}
@@ -938,8 +953,11 @@ class IntentRouter:
         has_pending_approval: bool = False,
         connected: list[str] | None = None,
         company_id: str | None = None,
+        own_names: list[str] | None = None,
     ) -> RouteDecision:
         message = (user_message or "").strip()
+        # This company's own name and site: always placed - see _decision_from.
+        self._own_names = [str(n).strip() for n in (own_names or []) if str(n).strip()]
         dept_names = [d.get("name", "") for d in (departments or []) if d.get("name")]
         roles_table = _roles_from_agents(agents or [])
         self._connected = [str(c) for c in (connected or []) if c]
@@ -1495,7 +1513,10 @@ class IntentRouter:
             "needs_tools. 'Tell me when X happens' / 'watch rakho' / 'ho jaye to bata dena' "
             "against a public site is watch_condition: chat with needs_tools. It is not "
             "research, SEO, or a social announcement, even if the source is python.org or "
-            "the sentence contains 'announce'.\n"
+            "the sentence contains 'announce'. Work asked to REPEAT on a schedule ('every "
+            "Monday a LinkedIn post', 'har mahine competitor report', 'roz subah') is a "
+            "routine Alex sets up for the team: chat with needs_tools, not a one-off "
+            "delegation and not ask_owner.\n"
             "The test is whether a team COULD do it if you named one. If naming a team "
             "would be absurd, it is Alex's.\n"
             "Measured, both on this exact gap: \"31 August ko main free nahi hun\" was "
@@ -1921,7 +1942,10 @@ class IntentRouter:
             "repeating the founder back - is not explained by that. Each exactly as written; "
             "[] when everything is placed. "
             "Ordinary words are placed, and so is a name the founder is plainly giving to "
-            "something new. List only what the work would hinge on.\n"
+            "something new - and so is a web address they typed: it points at a real place. "
+            + (f"This company is {' / '.join(getattr(self, '_own_names', []))}: its own name "
+               "and site are always placed. " if getattr(self, "_own_names", None) else "")
+            + "List only what the work would hinge on.\n"
             "meaning - \"clear\" when one reading of `meant` leads to the work. "
             "\"two_readings\" only when two readings would lead to DIFFERENT work and nothing "
             "in the message or conversation settles which - then put both in `readings`, "
@@ -2064,6 +2088,12 @@ class IntentRouter:
                 )
                 return None
             decision = self._decision_from(data, dept_names, roles_table)
+            # NOTHING SAYS WHAT TO MAKE. "do the thing for the launch" was handed to a team two
+            # runs in three, which then guessed what the thing was. A colleague would ask - but
+            # only about the WHAT. Asked as its own small question, not as a field of the call
+            # above: there it pulled "email our investor the update" away from Alex one run in
+            # four. Only short work requests are asked about; a long one says what it wants.
+            decision = self._held_for_what(decision, message, history)
             # Set here rather than inside _decision_from, which returns from a dozen branches
             # that each care about the action, not the window. The LLM judges WHETHER a
             # windowless report was asked for; route() decides what that does to the turn.
@@ -2964,8 +2994,16 @@ class IntentRouter:
         # message, the model kept "epost form" and called the meaning clear - it cannot always
         # rebuild a typo. Asked to LIST what it cannot place, it can. Only work is held for
         # this: a chat turn with an odd word is answered, not interrogated.
+        # A WEB ADDRESS THE FOUNDER TYPED IS NOT A MYSTERY. Asked for "a transition post" about a
+        # project that moved, with both addresses given, the router held it one run in three
+        # to ask about the old project's new address and our own - the two facts the post was about -
+        # and the founder got "which site should it reference?" instead of a post. An address
+        # names a real place; whoever does the work reads it.
+        own = {n.lower() for n in getattr(self, "_own_names", None) or []}
         unplaced = [str(u).strip() for u in (data.get("unplaced") or [])
-                    if isinstance(u, str) and str(u).strip()][:3]
+                    if isinstance(u, str) and str(u).strip()
+                    and not _WEB_ADDRESS.fullmatch(str(u).strip())
+                    and str(u).strip().lower() not in own][:3]
         if unplaced and action in ("delegate", "coordinate", "propose_workflow", "provision_agent"):
             return RouteDecision(action="ask_meaning", options=readings or None,
                                  unplaced=unplaced, source="llm",
@@ -3456,6 +3494,44 @@ class IntentRouter:
         r = value.strip().lower().replace("-", "_").replace(" ", "_")
         catalog = roles_table if roles_table is not None else ROLE_CATALOG
         return r if r in catalog else None
+
+    def _held_for_what(self, decision: "RouteDecision | None", message: str,
+                       history: list[dict]) -> "RouteDecision | None":
+        """Work that does not say what to make becomes one question about the what."""
+        if (decision is None
+                or decision.action not in ("delegate", "coordinate", "propose_workflow", "ask_owner")
+                or len((message or "").split()) > _SHORT_REQUEST_WORDS):
+            return decision
+        vague = self._what_is_missing(message, history)
+        if not vague:
+            return decision
+        return RouteDecision(action="ask_meaning", what_missing=True, unplaced=[vague],
+                             source="llm", reason="the message does not say what to make")
+
+    def _what_is_missing(self, message: str, history: list[dict]) -> str:
+        """The words that leave WHAT to make open, or "" when the message (with the
+        conversation) says it. A missing tone, link, channel or date never counts."""
+        try:
+            data = self._llm_json(
+                "A founder sent this to their chief of staff.\n\n"
+                f"RECENT CONVERSATION:\n{self._recent_context(history or []) or '(none)'}\n\n"
+                f"THEIR MESSAGE:\n{message}\n\n"
+                "Could a colleague who knows this company start the work from it - a plan, an "
+                "audit, fixes, a post, outreach - choosing the details themselves? Then it says "
+                "what (says_what true), however broad: 'plan our marketing', 'fix our seo'. A "
+                "missing tone, link, channel, audience or date never makes it unclear. It is "
+                "unclear (says_what false) ONLY when it points at something it does not name and "
+                "only the founder knows - 'the thing', 'that', 'it', 'the stuff we discussed' - "
+                "and the conversation does not name it either.\n"
+                'Return JSON: {"says_what": true|false, '
+                '"vague": "the words that leave it open, verbatim, or empty"}',
+                max_tokens=300)
+        except Exception as e:
+            log.debug(f"what-is-missing check failed: {e}")
+            return ""
+        if not isinstance(data, dict) or data.get("says_what") is not False:
+            return ""
+        return str(data.get("vague") or "").strip()[:80]
 
     @staticmethod
     def _recent_context(history: list[dict], turns: int = 4) -> str:

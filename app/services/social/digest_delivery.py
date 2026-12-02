@@ -32,6 +32,7 @@ _EYEBROWS = {
     "proactive_work": "Alex prepared this for you",
     # A step of a plan the founder set, done on its day (initiative_runner).
     "initiative": "Your plan moved",
+    "routine": "Your routine ran",          # one run of work the founder set to repeat
     "weekly": "Weekly review",
     "meeting_prep": "Before your meeting",
     "meeting_followup": "After your meeting",
@@ -189,7 +190,7 @@ def open_chat_thread(company_id: str, body: str, *, title: str,
 #: review. A new workspace sent six of these in seventeen minutes - four "is stuck" among them -
 #: so the inbox read as an alarm. One goes out, then the rest wait a while; every one is still in
 #: the chat thread and the app, so nothing is lost, only not mailed.
-_SPACED_KINDS = frozenset({"initiative", "department_report", "proactive"})
+_SPACED_KINDS = frozenset({"initiative", "department_report", "proactive", "routine"})
 EMAIL_GAP_MINUTES = 45
 _last_mailed: dict[str, float] = {}
 

@@ -184,3 +184,43 @@ def being_written(company_id: str) -> str:
             'arrive on their own within the hour. Do not hand anyone a step that writes, drafts, '
             'finalises or reworks any of them, or a separate guide covering the same ground; work '
             'that needs one of them can use it once it is on file.')
+
+
+#: A competitor's name as the analysis writes it beside its own site: "## Name (domain)" or
+#: "| **Name** (`domain`) |".
+_RIVAL_HEADING = re.compile(r"(?m)^##\s+\**([^(\n*]+?)\**\s*\(`?([a-z0-9-]+(?:\.[a-z0-9-]+)+)`?\)", re.I)
+_RIVAL_CELL = re.compile(r"\|\s*\**([^|(*\n]+?)\**\s*\(`?([a-z0-9-]+(?:\.[a-z0-9-]+)+)`?\)\s*\|", re.I)
+
+
+def rival_names(text: str) -> list[str]:
+    """Every competitor the analysis names, with its domain, for a post to steer clear of."""
+    names: set[str] = set()
+    for rx in (_RIVAL_HEADING, _RIVAL_CELL):
+        for m in rx.finditer(text or ""):
+            name, domain = m.group(1).strip(" *`"), m.group(2).lower()
+            if 1 < len(name) < 40:
+                names.add(name)
+            names.add(domain)
+    return sorted(names, key=str.lower)
+
+
+def stand_apart(company_id: str, limit: int = 1800) -> tuple[str, list[str]]:
+    """What the playbook says sets the company apart from its competitors, and who they are.
+
+    The competitor analysis reached the writer as one of five documents in a long context, and
+    whether a post was built on the difference was left to chance: one introduction led with
+    the approval step the analysis puts first, another with a category label every rival shares.
+    ("", []) when there is no analysis on file.
+    """
+    if not company_id:
+        return "", []
+    from app.repositories.marketing_foundation_repository import MarketingFoundationRepository
+    try:
+        rows = MarketingFoundationRepository().list(company_id) or []
+    except Exception as exc:
+        log.debug('competitor analysis unavailable: %s', type(exc).__name__)
+        return "", []
+    text = next((str(r.get("content") or "") for r in rows
+                 if r.get("document_key") == "competitor_analysis"), "")
+    section = _named_sections(text, ("how we stand apart", "how we win", "where we win"))
+    return section[:limit], rival_names(text)

@@ -187,8 +187,10 @@ class SocialCopyMixin:
             return (parsed.netloc.lower().removeprefix("www."),
                     (parsed.path or "/").rstrip("/") or "/")
 
+        # Compared by host and path: the founder's "https://old.example" and the post's bare
+        # "old.example" are one address, and matching the raw text cut it mid-sentence.
         explicit = {
-            clean_url(m.group(0)).lower().rstrip("/")
+            parts(clean_url(m.group(0)))
             for m in self._SOCIAL_URL_RE.finditer(source_text or "")
         }
         own = clean_url(self._company_website() or "")
@@ -208,9 +210,9 @@ class SocialCopyMixin:
                     matched = match.group(0)
                     raw = clean_url(matched)
                     suffix = matched[len(raw):]
-                    if raw.lower().rstrip("/") in explicit:
-                        return raw + suffix
                     host, path = parts(raw)
+                    if (host, path) in explicit:
+                        return raw + suffix
                     # The company's own app or sign-up host is the company's, not a stranger's.
                     if own_host and (host == own_host or host.endswith("." + own_host)):
                         if host == own_host and path == own_path:
@@ -291,6 +293,26 @@ class SocialCopyMixin:
     def claim_sources(self) -> str:
         """Everything we have actually said about ourselves, for a claim to be checked against."""
         parts: list[str] = []
+        # What the founder wrote in THIS request is the company speaking too. Left out, a
+        # transition post had its facts - where the old project lives now, that the account
+        # stayed the same - taken out as claims nobody had made, by the founder who made them.
+        # Their own words only (the job file's request), never a colleague's brief about them.
+        # FIRST, because the judges read only the first 12,000 characters: put last, behind the
+        # site's text, it was cut off before any judge saw it and the story went again.
+        job = getattr(self, "_job", None)
+        said_now = str(getattr(job, "request", "") or "").strip()
+        if said_now:
+            parts.append("WHAT THE FOUNDER SAID IN THIS REQUEST:\n" + said_now[:2000])
+        # The site's own words, second: the writer is given them, so the judge must hold them
+        # too, or every line taken from the site is cut as a claim nobody made. Saved copy
+        # only - a check that runs on every post does not wait on a browser.
+        try:
+            from app.services.content.site_story import story_block
+            story = story_block(self, fetch=False)
+            if story:
+                parts.append(story)
+        except Exception as e:
+            log.debug(f"site story unavailable to the judge: {e}")
         try:
             from app.repositories.agent_repository import AgentRepository
             co = AgentRepository().get_company(self.company_id) or {}
@@ -411,7 +433,7 @@ class SocialCopyMixin:
                 "You are checking one piece of marketing copy before it is published, "
                 "against everything the company has actually said about itself.\n\n"
                 f"THE COPY:\n{body[:2000]}\n\n"
-                f"{sources[:9000]}\n\n"
+                f"{sources[:12000]}\n\n"
                 # THE TEST IS WHO COULD BE HELD TO IT. Asked whether a line was
                 # "supported by the sources", the judge flagged "the AI-agent market is
                 # still stuck on code snippets" - a view about the industry, which no
@@ -504,8 +526,47 @@ class SocialCopyMixin:
             # citing, and an instruction to cut words that are not there helps nobody.
             if quote.lower()[:40] not in body.lower():
                 continue
+            # The founder said it. Typed in a hurry ("bsome blockhcian proejct which is now
+            # https://..."), the judge found it one run and missed it the next, and the
+            # transition post lost where the old project went - in the founder's own words.
+            if self._founder_said(quote):
+                continue
             found.append(f'"{quote}" - {why}' if why else f'"{quote}"')
         return found[:4]
+
+    def _founder_said(self, quote: str) -> bool:
+        """Whether a flagged line is the founder's own words from this request, typos and all.
+
+        Every address in it must be one they typed, and nearly every word of it must be
+        theirs - spelt their way or ours. Judged in code, because a judge reading a message
+        full of typos is the part that came and went.
+        """
+        import difflib
+
+        said = str(getattr(getattr(self, "_job", None), "request", "") or "").lower()
+        if not said:
+            return False
+        url = re.compile(r"(?:https?://)?(?:www\.)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?:/\S*)?", re.I)
+        theirs = {m.group(1).lower() for m in url.finditer(said)}
+        q = quote.lower()
+        if any(m.group(1).lower() not in theirs for m in url.finditer(q)):
+            return False
+        # A figure is never theirs by resemblance: "40%" is not in "4 of us".
+        if any(n not in re.findall(r"\d+", url.sub(" ", said))
+               for n in re.findall(r"\d+", url.sub(" ", q))):
+            return False
+        words = re.findall(r"[a-z]{4,}", url.sub(" ", q))
+        if not words:
+            return bool(theirs) and bool(url.search(q))
+        pool = set(re.findall(r"[a-z]{3,}", url.sub(" ", said)))
+
+        def known(w: str) -> bool:
+            return w in pool or any(difflib.SequenceMatcher(None, w, p).ratio() >= 0.8
+                                    for p in pool if abs(len(p) - len(w)) <= 2)
+        # A retelling adds linking words ("formerly", "moved") the founder never typed: one in
+        # three may be new, and one at least when the line carries an address they gave.
+        unknown = sum(not known(w) for w in words)
+        return unknown * 3 <= len(words) or (unknown <= 1 and bool(url.search(q)))
 
     def strip_unsourced(self, posts: list) -> list[dict]:
         """Check every post; return what could not be sourced, per post.
@@ -547,7 +608,7 @@ class SocialCopyMixin:
         sources = ""
         try:
             # Whole: cut at 3000, the founder's answers at the end were missing from what the rewrite read.
-            sources = str(self.claim_sources() or "")[:9000]
+            sources = str(self.claim_sources() or "")[:12000]
         except Exception:
             pass
         log.info("rewriting %s post(s) to remove claims the sources do not support: %s", len(bad),

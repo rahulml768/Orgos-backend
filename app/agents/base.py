@@ -1256,6 +1256,8 @@ class EmployeeAgent:
             )
         except Exception:
             pass
+        from app.core.standing_approval import adopt
+        adopt(getattr(self, "_standing", None))   # pool threads start empty; the run's scope follows the agent
         # A run that nobody handed a job file to is the start of one. Chat with an
         # employee, a task assigned to a department, a workflow step: the request arrives
         # as `task`, and anyone this run delegates to or consults needs the original
@@ -2522,6 +2524,7 @@ class EmployeeAgent:
             consulted._restricted = getattr(self, "_restricted", False)
             consulted._drafts_allowed = getattr(self, "_drafts_allowed", False)
             consulted._hold_sends = getattr(self, "_hold_sends", False)
+            consulted._standing = getattr(self, "_standing", None)
             consulted._human_departments = getattr(self, "_human_departments", None)
             # The teammate answers INTO this job, so they read the same file. Without it
             # they are answering a bare question with no idea what it is for.
@@ -2610,6 +2613,7 @@ class EmployeeAgent:
             consulted._restricted = getattr(self, "_restricted", False)
             consulted._drafts_allowed = getattr(self, "_drafts_allowed", False)
             consulted._hold_sends = getattr(self, "_hold_sends", False)
+            consulted._standing = getattr(self, "_standing", None)
             consulted._human_departments = getattr(self, "_human_departments", None)
             # Cross-team is exactly where a bare question goes wrong: the other department
             # cannot tell what the answer is for, so it answers the general case. Same file,
@@ -3358,6 +3362,7 @@ class EmployeeAgent:
         sub._restricted = getattr(self, "_restricted", False)
         sub._drafts_allowed = getattr(self, "_drafts_allowed", False)
         sub._hold_sends = getattr(self, "_hold_sends", False)
+        sub._standing = getattr(self, "_standing", None)    # a routine's one-time yes rides along
         # Same rule for the departments the person may direct: carried to every hop.
         sub._human_departments = getattr(self, "_human_departments", None)
         sub._founder_register = getattr(self, "_founder_register", "")

@@ -221,8 +221,29 @@ def test_logo_refetch_is_tried_once_per_run(tmp_path, monkeypatch):
     j._company_website = lambda: "https://agentra.live"
     calls = []
     j._assets = type("A", (), {"fetch_brand_from_site": lambda self, c, u: calls.append(u) or {}})()
+    marks = []
+    monkeypatch.setattr("app.services.content.deck_pictures.site_pictures",
+                        lambda site: marks.append(site) or {"logo": None, "pictures": []})
     assert j._brand_logo_path() is None and j._brand_logo_path() is None
-    assert len(calls) == 1
+    assert len(calls) == 1 and len(marks) == 1
+
+
+def test_a_site_that_refuses_the_plain_read_still_gives_its_mark(tmp_path, monkeypatch):
+    """A bot wall turned the logo re-fetch away, so no post could have a picture; the mark
+    the site labels as its own, read as a browser reads the page, becomes the logo."""
+    from PIL import Image
+    from types import SimpleNamespace
+    from app.agents.marketing.creative_designer import CreativeDesigner
+    monkeypatch.setattr(ags, "_STORAGE_ROOT", tmp_path)
+    j = CreativeDesigner.__new__(CreativeDesigner)
+    j.company_id = "co"
+    j._company_website = lambda: "https://shop.example"
+    j._assets = type("A", (), {"fetch_brand_from_site": lambda self, c, u: {}})()
+    mark = SimpleNamespace(image=Image.new("RGBA", (128, 128), (0, 0, 0, 255)))
+    monkeypatch.setattr("app.services.content.deck_pictures.site_pictures",
+                        lambda site: {"logo": mark, "pictures": []})
+    path = j._brand_logo_path()
+    assert path and path.endswith("logo.png")
 
 
 def test_a_16_9_jpeg_becomes_a_linkedin_sized_png(tmp_path):

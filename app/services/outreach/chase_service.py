@@ -168,12 +168,22 @@ class ChaseService:
                 counts["already_answered"] += 1
                 continue
 
+            # Marked on RAISE, not on send - otherwise every tick raises another card for a
+            # thread the founder has not decided about yet - and marked FIRST, with the save
+            # checked. The memory save returns nothing rather than raising when it fails, and
+            # with the mark written after the card and never checked, one morning of failed
+            # saves raised the same three "waiting 3 days" cards every half hour: 39 cards
+            # for 22 people in four and a half hours. Unable to remember, the sweep stops.
+            mark = self._mark(company_id, thread or address)
+            if not mark:
+                log.warning(f"chase[{company_id[:8]}]: could not record the chase - "
+                            "stopping so no one is chased twice")
+                break
             if self._raise_draft(company_id, sender, row):
-                # Marked on RAISE, not on send. Otherwise every tick raises another card
-                # for a thread the founder simply has not decided about yet.
-                self._mark(company_id, thread or address)
                 counts["drafted"] += 1
             else:
+                # Not raised, so not chased: the mark goes, and the next sweep tries again.
+                self._unmark(mark)
                 counts["skipped"] += 1
 
         if counts["drafted"] or counts["already_answered"]:
@@ -306,9 +316,18 @@ class ChaseService:
             log.warning(f"chase: marker read failed, staying quiet: {e}")
             return None
 
-    def _mark(self, company_id: str, key: str) -> None:
+    def _mark(self, company_id: str, key: str) -> str:
+        """Remember this thread as chased: the marker's id, or "" when it was not kept."""
         try:
-            self._memory.save(company_id, MARKER, title=None, content=key,
-                              source="chase")
+            saved = self._memory.save(company_id, MARKER, title=None, content=key,
+                                      source="chase")
         except Exception as e:
-            log.debug(f"chase: marker write skipped: {e}")
+            log.warning(f"chase: marker write failed: {e}")
+            return ""
+        return str((saved or {}).get("id") or "") if isinstance(saved, dict) else ""
+
+    def _unmark(self, mark_id: str) -> None:
+        try:
+            self._memory.delete_ids([mark_id])
+        except Exception as e:
+            log.warning(f"chase: marker {mark_id} could not be removed: {e}")

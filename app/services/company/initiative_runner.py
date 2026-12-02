@@ -77,6 +77,10 @@ out, the list itself, the document - in their reply, or in a file or an approval
 it. Tell them so. "The assets are complete and attached" with nothing attached is a step
 nobody can use.
 
+Put the step's "Done when" in your brief word for word, and say that the work is checked
+against it part by part: every platform, file and item it names, in the form it names - a
+different document in its place is not it, and a part they cannot make is said by name.
+
 Then reply with ONLY a JSON object:
 {"status": "done" | "blocked", "summary": "one or two sentences: what now exists",
  "needs_founder": "what only they can do next, or empty"}
@@ -98,7 +102,32 @@ def owner_depth(role: str) -> int:
     return MAX_DELEGATION_DEPTH - 1 if role in LEAD_ROLES else MAX_DELEGATION_DEPTH
 
 
-def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
+def done_when(brief: str) -> str:
+    """The step's own acceptance line - "Done when: ..." - or "" when the brief has none."""
+    m = re.search(r"(?im)^\s*done when\s*:\s*(.+?)\s*$", brief or "")
+    return m.group(1).strip() if m else ""
+
+
+def _done_when_rule(brief: str) -> str:
+    """Said to whoever does a step: every part of its Done when, each named in the reply.
+
+    Asked for "two teaser graphics - one for LinkedIn and one for X", the designer made four
+    for LinkedIn and none for X; asked for "an SEO keyword brief for the homepage and the
+    demo page", the team returned a general SEO report. Each was told the step, and neither
+    was told that the step is checked against its Done when, part by part.
+    """
+    line = done_when(brief)
+    if not line:
+        return ""
+    return ("THIS STEP IS CHECKED AGAINST ITS 'DONE WHEN', PART BY PART: " + line + "\n"
+            "Deliver every part it names - each platform, each file, each item - in the form "
+            "it names, and nothing else in its place: a different document is not the one "
+            "asked for. A part you cannot make is said by name, never dropped. End your reply "
+            "with one line per part of the Done when, saying where it is in your work.\n\n")
+
+
+def what_was_delivered(step: dict, team: dict, approvals: list[dict],
+                       made: list[dict] | None = None) -> dict:
     """Can the founder open the work this step asked for? {"delivered", "missing"}.
 
     WHY THIS EXISTS. Measured on a real plan, with nobody watching: the step "Draft launch
@@ -184,9 +213,14 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
         "out of the team's reach - an account nobody connected, a decision that is "
         "somebody else's, something nobody on the team can read or reach, something "
         "only somebody else knows. Name what was lacking.\n"
-        "A file's contents marked cut_here_by_this_check were shortened for you: what "
-        "follows the cut is in the file, so judge the part shown and never call the rest "
-        "missing. The form a file takes - a table, a page, a sheet instead of a document - "
+        "Anything marked cut_here_by_this_check - a file's contents, or what the team wrote - "
+        "was shortened for you: what follows the cut is there, so judge the part shown and "
+        "never call the rest missing.\n"
+        "made_while_this_step_ran lists the documents and images the company's workspace "
+        "gained while the team worked. They are the team's work when they are what the step "
+        "asked for - a picture the step asked for is delivered by an image made then, a "
+        "report by a document made then - and nothing when they are about something else. "
+        "The form a file takes - a table, a page, a sheet instead of a document - "
         "is not missing work when its contents are what the step asked for.\n"
         "A sentence saying a thing was written is not the thing. A file or an approval "
         "counts only for what its own title and contents show it holds - one that says "
@@ -195,12 +229,22 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict]) -> dict:
         'Return ONLY JSON: {"delivered": "the_work|part|only_a_claim|stopped_short|could_not", '
         '"missing": ["..."]}'
     )
+    wrote = str(team.get("sections") or "")
     user = json.dumps({
         "plan": step.get("initiative_name"), "step": step.get("title"),
         "brief": str(step.get("brief") or "")[:8000],
-        "the_team_wrote": str(team.get("sections") or "")[:9000],
+        "the_team_wrote": wrote[:9000],
+        # Said, not left to be guessed: cut silently at 9,000, a demo script came back
+        # "missing the rest of the script" and five documents in one reply were "not there".
+        **({"the_team_wrote_cut_here_by_this_check":
+            f"{len(wrote)} characters written; only the first 9000 are shown"}
+           if len(wrote) > 9000 else {}),
         "files_it_made": files, "waiting_for_approval": held,
         "readable_file_contents": contents,
+        # What the workspace gained while the team worked. Only the files the director's
+        # hand-off listed were seen: four images made for "two teaser graphics" and an SEO
+        # report made for "an SEO audit" were judged not there, and both steps blocked.
+        "made_while_this_step_ran": (made or [])[:12],
     }, ensure_ascii=False, default=str)
     try:
         from app.services.outreach.public_contacts import _ask
@@ -577,7 +621,8 @@ class InitiativeRunner:
             return result
         company_id = company["id"]
         team = result.get("team") or {}
-        verdict = what_was_delivered(step, team, self._approvals_since(company_id, started))
+        verdict = what_was_delivered(step, team, self._approvals_since(company_id, started),
+                                     self._made_since(company_id, started))
         if verdict.get("unchecked"):
             return self._unverified(result)
         if verdict["delivered"] == "the_work":
@@ -633,7 +678,8 @@ class InitiativeRunner:
                                    f"{step['team']} could not finish: {missing}.",
                         "needs_founder": again.get("needs_founder") or
                                          result.get("needs_founder") or ""}
-            verdict = what_was_delivered(step, team, self._approvals_since(company_id, started))
+            verdict = what_was_delivered(step, team, self._approvals_since(company_id, started),
+                                         self._made_since(company_id, started))
             if verdict.get("unchecked"):
                 return self._unverified({**again, "team": team})
             if verdict["delivered"] == "the_work":
@@ -795,6 +841,7 @@ class InitiativeRunner:
             "spend; never execute it here. Produce the requested work itself, in your reply or "
             "real files. Do not invent facts, figures or sources. If something cannot be done, "
             "keep the work you made and say precisely what is missing.\n\n"
+            + _done_when_rule(step.get("brief") or "")
             + json.dumps(context, ensure_ascii=False, default=str)
         )
         result = specialist.run(task)
@@ -811,6 +858,7 @@ class InitiativeRunner:
         team = team_work([{"type": "department_delegated", "department": department["name"],
                           "agent": members[0].get("name"), "role": normalized_role,
                           "deliverable": output, "files": files,
+                          "assets": _harvest_assets(result),
                           "delegations": delegations or []}])
         if files:
             try:
@@ -837,6 +885,43 @@ class InitiativeRunner:
                     "summary": f"{name} produced no work for the assigned step."}
         # _made_good still verifies this work before _work saves its receipt/status.
         return {"status": "done", "team": team, "needs_founder": "", "summary": ""}
+
+    @staticmethod
+    def _made_since(company_id: str, since: datetime) -> list[dict]:
+        """The documents and images the workspace gained since the step started, for the
+        delivery check to see beside the files the hand-off listed."""
+        import uuid as _uuid
+        try:
+            _uuid.UUID(str(company_id))
+        except ValueError:
+            return []            # not a workspace id - nothing of its own to read
+        from app.db.client import supabase
+        made: list[dict] = []
+        stamp = since.isoformat()
+        try:
+            docs = (supabase.table("company_documents")
+                    .select("name,category,summary,extracted_text,created_at")
+                    .eq("company_id", company_id).gte("created_at", stamp)
+                    .order("created_at").limit(10).execute().data or [])
+            for d in docs:
+                made.append({"kind": "document", "name": d.get("name"),
+                             "type": d.get("category"),
+                             "opens_with": str(d.get("extracted_text") or d.get("summary")
+                                               or "")[:1200]})
+        except Exception as e:
+            log.debug(f"documents made during the step unavailable: {e}")
+        try:
+            assets = (supabase.table("creative_assets")
+                      .select("prompt,platform,style,asset_type,created_at")
+                      .eq("company_id", company_id).gte("created_at", stamp)
+                      .order("created_at").limit(10).execute().data or [])
+            for a in assets:
+                made.append({"kind": a.get("asset_type") or "image",
+                             "for": a.get("platform"), "style": a.get("style"),
+                             "shows": str(a.get("prompt") or "")[:200]})
+        except Exception as e:
+            log.debug(f"images made during the step unavailable: {e}")
+        return made
 
     @staticmethod
     def _approvals_since(company_id: str, since: datetime) -> list[dict]:

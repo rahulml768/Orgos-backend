@@ -1225,6 +1225,9 @@ def _status_for_tool(name: str, args: dict) -> str:
     if name == "personal_reminder":
         act = args.get("action") or "list"
         return "Setting a reminder" if act == "create" else f"Reminders: {act}"
+    if name == "routine":
+        act = args.get("action") or "list"
+        return "Setting up a routine" if act == "create" else f"Routines: {act}"
     if name == "watch_condition":
         act = args.get("action") or "list"
         return "Saving a watch" if act == "create" else f"Watches: {act}"
@@ -1966,10 +1969,21 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         except Exception as e:
             log.debug(f"Router: connected-platform list unavailable: {e}")
 
+        # The company's own name and site: without them the router could not place its own
+        # name and held "introduce <us> on our page" to ask what "<us>" meant.
+        own_names: list[str] = []
+        try:
+            from app.repositories.agent_repository import AgentRepository
+            co = AgentRepository().get_company(cid) or {}
+            own_names = [str(co.get("name") or "").strip(),
+                         re.sub(r"^https?://(www\.)?", "", str(co.get("website") or "")).strip("/ ")]
+        except Exception as e:
+            log.debug(f"Router: company name unavailable: {e}")
+
         return self._router.route(
             user_message, history or [], departments=departments, agents=agents,
             has_pending_approval=has_pending_approval, connected=connected,
-            company_id=cid,
+            company_id=cid, own_names=[n for n in own_names if n],
         )
 
     def _detect_department_intent(
@@ -2732,6 +2746,14 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     self._turn_reminder_ids = getattr(self, "_turn_reminder_ids", []) + [item_id]
                 return result, {"type": "assistant_schedule", "kind": kind,
                                 "action": args.get("action") or "list"}
+
+            if name == "routine":
+                from app.services.routines.assistant import handle as routine_tool
+                result = routine_tool(self.company_id, args)
+                if result.get("error"):
+                    return result, {"type": "error", "tool": "routine", "message": result["error"]}
+                return result, {"type": "routine", "action": args.get("action") or "list",
+                                "id": (result.get("routine") or {}).get("id")}
 
             if name == "reserve_focus_time":
                 return self._reserve_focus_time(args)
@@ -6128,7 +6150,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         "find_deliverable", "web_search", "verify",
         # Founder diary reads that never send mail or book anyone. Without these, a
         # chat-classified "kal ka plan" / timed reminder can only invent an agenda.
-        "plan_day", "personal_reminder", "watch_condition", "create_plan",
+        "plan_day", "personal_reminder", "watch_condition", "routine", "create_plan",
         "reserve_focus_time", "calendar",
         # THE ONE THAT MATTERS, and the reason the rest were not enough. The company's own
         # records are only one of the places an honest answer lives; the ad account, the
