@@ -254,7 +254,8 @@ def scan(questions: list[str], our_name: str, our_domain: str,
                 ans = fn(q)
             return {"question": q, "engine": name, "web": ans["web"],
                     **read_answer(ans, brands, our_name),
-                    "excerpt": ans["text"][:400]}
+                    "excerpt": ans["text"][:400],
+                    "_text": ans["text"][:3000]}           # for reading out every brand named; never stored or shown
         except Exception as e:
             log.warning(f"ai visibility: {name} failed on {q[:50]!r}: {str(e)[:160]}")
             return {"question": q, "engine": name, "error": str(e)[:160]}

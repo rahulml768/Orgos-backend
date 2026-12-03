@@ -718,8 +718,10 @@ class MarketingLoop:
         the_plan = founder_plan.context(planned) if team is not None else None
         from app.services.departments.marketing_foundation import context as foundation_context
         from app.services.departments.marketing_foundation import being_written
+        from app.services.ai_visibility.planner_context import for_planner as ai_visibility_context
         foundation = '\n\n'.join(x for x in (foundation_context(company.get('id') or ''),
-                                              being_written(company.get('id') or '')) if x)
+                                              being_written(company.get('id') or ''),
+                                              ai_visibility_context(company.get('id') or '')) if x)
         system = (
             f"You are {name}, {role} at {company.get('name') or 'the company'}.\n\n"
             f"{foundation}\n\n"

@@ -4091,7 +4091,8 @@ class SeoSpecialist(ContentBaseAgent):
         return (
             {"success": True, **{k: v for k, v in result.items() if k != "answers"},
              "previous_mention_rate": before or None,
-             "sample_answers": [a for a in result["answers"] if "error" not in a][:6],
+             "sample_answers": [{k: v for k, v in a.items() if k != "_text"}
+                                for a in result["answers"] if "error" not in a][:6],
              "instruction": "Report per engine: how often it names us, where, and the change since "
                             "the last scan. Name the competitors taking our place and the top gaps, "
                             "and say what content would close each - those are work for the content "

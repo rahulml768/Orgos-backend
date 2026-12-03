@@ -196,6 +196,7 @@ async def _heartbeat_loop():
     gmail_inbox = _service("gmail inbox", "app.services.inbox.gmail_inbox_sync",
                            "GmailInboxSync")
     bounce_watch = _service("bounce watch", "app.services.outreach.bounce_watch", "BounceWatch")
+    ai_visibility = _service("ai visibility", "app.services.ai_visibility.tracker", "VisibilityTracker")
     inbox_filter = _service("inbox filter", "app.services.inbox.inbox_filter_service",
                             "InboxFilter")
     inbox_judge = _service("inbox judge", "app.services.inbox.inbox_judge_service",
@@ -392,6 +393,11 @@ async def _heartbeat_loop():
             # Right after the mailbox is read: a Sales email that bounced marks its address
             # dead before any later job (a follow-up, the inbox triage) can act on either.
             bounced = await _step("bounce watch", bounce_watch, "sweep") or {}
+            # Weekly per company, claimed in the database, so every process may run it safely.
+            seen = await _step("ai visibility", ai_visibility, "run_due",
+                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if seen.get("claimed"):
+                log.info(f"AI visibility: {seen}")
             if bounced.get("bounced"):
                 log.info(f"Bounce watch: {bounced}")
 

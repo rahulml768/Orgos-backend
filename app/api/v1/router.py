@@ -40,6 +40,7 @@ from app.api.v1.google_lead_form_controller import router as google_lead_form_ro
 from app.api.v1.blog_controller import router as blog_router, lp_router as landing_page_router
 from app.api.v1.mcp_controller import router as mcp_router
 from app.api.v1.routine_controller import router as routine_router
+from app.api.v1.ai_visibility_controller import router as ai_visibility_router
 
 api_router = APIRouter(prefix="/api/v1")
 
@@ -90,3 +91,4 @@ api_router.include_router(blog_router)
 api_router.include_router(landing_page_router)
 api_router.include_router(mcp_router)
 api_router.include_router(routine_router)
+api_router.include_router(ai_visibility_router)

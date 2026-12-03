@@ -33,6 +33,7 @@ _EYEBROWS = {
     # A step of a plan the founder set, done on its day (initiative_runner).
     "initiative": "Your plan moved",
     "routine": "Your routine ran",          # one run of work the founder set to repeat
+    "ai_visibility": "AI visibility this week",   # how often AI answer engines name the company
     "weekly": "Weekly review",
     "meeting_prep": "Before your meeting",
     "meeting_followup": "After your meeting",
