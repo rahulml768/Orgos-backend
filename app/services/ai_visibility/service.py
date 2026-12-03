@@ -126,7 +126,10 @@ def _company(company_id: str) -> dict | None:
 
 
 def _scan_in_background(company_id: str) -> None:
-    """The baseline runs off the request: a scan takes minutes, the button must answer in seconds."""
+    """Claimed in the request (so the answer already says "running"), scanned off it - a scan takes minutes."""
     from app.services.ai_visibility.tracker import VisibilityTracker
-    threading.Thread(target=VisibilityTracker().scan_now, args=(company_id,), daemon=True,
-                     name=f"ai-visibility-{company_id[:8]}").start()
+    tracker = VisibilityTracker()
+    tracking, scan = tracker.claim_now(company_id)
+    if scan:
+        threading.Thread(target=tracker.scan, args=(tracking, scan), daemon=True,
+                         name=f"ai-visibility-{company_id[:8]}").start()

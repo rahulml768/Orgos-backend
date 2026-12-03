@@ -8,7 +8,7 @@ PER_TICK = max(1, int(os.getenv("AI_VISIBILITY_PER_TICK", "3")))
 #: Of those, how many are scanned at once.
 PARALLEL = max(1, int(os.getenv("AI_VISIBILITY_PARALLEL", "3")))
 #: A scan still "running" after this long is taken over by another worker.
-STALE_MINUTES = 120
+STALE_MINUTES = 20                 # a scan takes about two minutes; one this old was cut off (a restart)
 #: A failed scan is tried again after this, at most MAX_ATTEMPTS times in its week.
 RETRY_AFTER_MINUTES = 60
 MAX_ATTEMPTS = 3

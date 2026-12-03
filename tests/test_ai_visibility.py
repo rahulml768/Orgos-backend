@@ -272,3 +272,12 @@ def test_the_report_leads_with_the_real_winners_and_says_when_listed_rivals_are_
     body = report.compose({"name": "Our Co"}, cur, None)
     assert "Who the engines name: Tool A 60% · Tool B 30% · You 0%" in body
     assert "None of your listed competitors (Rival One, Rival Two) was named" in body
+
+
+def test_starting_claims_the_scan_before_answering_so_the_page_sees_it_running():
+    repo = Repo([{"company_id": "c1", "questions": QS}])
+    tracker = _tracker(repo, [])
+    tracking, scan = tracker.claim_now("c1")
+    assert scan["status"] == "running" and repo.claims == ["c1"]        # claimed, not yet scanned
+    assert tracker.scan(tracking, scan) == "done"
+    assert tracker.claim_now("c1")[1] is None and repo.claims == ["c1"]  # a finished week is never claimed again

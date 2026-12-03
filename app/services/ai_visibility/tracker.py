@@ -60,13 +60,19 @@ class VisibilityTracker:
 
     def scan_now(self, company_id: str) -> str:
         """The baseline when tracking starts: this week's scan, unless one already ran or is running."""
+        tracking, scan = self.claim_now(company_id)
+        if not tracking:
+            return "skipped"
+        return self.scan(tracking, scan) if scan else "already"
+
+    def claim_now(self, company_id: str) -> tuple[dict | None, dict | None]:
+        """(tracking, claimed scan) - claimed before anyone is told, so the page sees it running at once."""
         tracking = self._repo.tracking(company_id)
         if not tracking or not tracking.get("questions") or not self._engines():
-            return "skipped"
+            return None, None
         now = self._now()
         week = week_start(now)
-        scan = self._take(tracking, self._repo.scans_for_week([company_id], week).get(company_id), week, now)
-        return self.scan(tracking, scan) if scan else "already"
+        return tracking, self._take(tracking, self._repo.scans_for_week([company_id], week).get(company_id), week, now)
 
     def _take(self, tracking: dict, row: dict | None, week: date, now: datetime) -> dict | None:
         """A fresh claim, or a takeover of a stuck or failed one; None when the week is someone else's."""
