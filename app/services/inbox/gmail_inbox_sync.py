@@ -116,7 +116,12 @@ class GmailInboxSync:
             log.debug(f"gmail sync: no sync state available ({e})")
             return totals
 
+        gone = _disconnected_mailboxes(rows)
         for state in rows:
+            if (state.get("company_id"), state.get("account_ref") or "") in gone:
+                disable_for(state.get("company_id"), account_ref=state.get("account_ref") or "")
+                log.info(f"gmail sync: {str(state.get('company_id'))[:8]} mailbox was disconnected - reading stopped")
+                continue
             totals["companies"] += 1
             try:
                 out = self.run_for_company(state)
@@ -138,6 +143,7 @@ class GmailInboxSync:
         end the same way - rows on file, nothing acted on.
         """
         company_id = state.get("company_id")
+        state = {**state, "last_error": None}           # this pass's own error, set by _record_error
         messages = self._fetch(company_id, state)
         stored = 0
         for msg, source in messages:
@@ -148,14 +154,16 @@ class GmailInboxSync:
                 # One unreadable message must not cost the rest of the pass.
                 log.warning(f"gmail sync: could not store a message: {e}")
 
+        reached = not state.get("last_error")          # a pass that could not read keeps its error
         done = {
-            "backfill_done": True,
             "last_synced_at": datetime.now(timezone.utc).isoformat(),
-            "last_error": None,
+            "last_error": state.get("last_error"),
         }
+        if reached:
+            done["backfill_done"] = True                # an unread backfill is not a done one
         # Only where migration 121 added the column: writing an unknown one fails the
         # whole state save, and with it `backfill_done`.
-        if self._reads_sent(state) and "sent_backfill_done" in state:
+        if reached and self._reads_sent(state) and "sent_backfill_done" in state:
             done["sent_backfill_done"] = True
         self._save_state(state, done)
         if stored:
@@ -517,6 +525,7 @@ class GmailInboxSync:
     def _record_error(self, state: dict, error: str) -> None:
         """Kept on the row so a mailbox that has quietly stopped syncing can be found.
         Silence and success look identical from outside otherwise."""
+        state["last_error"] = (error or "could not read the mailbox")[:300]   # the pass sees it too
         self._save_state(state, {"last_error": (error or "")[:300],
                                  "last_synced_at": datetime.now(timezone.utc).isoformat()})
 
@@ -556,12 +565,31 @@ def enable_for(company_id: str, *, account_ref: str = "", days: int = DEFAULT_BA
         return None
 
 
-def disable_for(company_id: str, *, account_ref: str = "") -> bool:
-    """Withdraw it. Rows already read stay - they are a record of what was read, and
-    deleting them would leave the founder unable to see what happened."""
+def _disconnected_mailboxes(states: list[dict]) -> set[tuple[str, str]]:
+    """(company_id, account_ref) of mailboxes whose Gmail connection the founder disconnected.
+    One read for every workspace in the sweep; a mailbox with no connection row is left alone."""
+    companies = sorted({str(s.get("company_id")) for s in states if s.get("company_id")})
+    if not companies:
+        return set()
     try:
-        supabase.table("gmail_sync_state").update({"enabled": False}).eq(
-            "company_id", company_id).eq("account_ref", account_ref).execute()
+        rows = (supabase.table("integrations").select("company_id,account_ref,status")
+                .in_("company_id", companies).eq("provider", "gmail").execute().data or [])
+    except Exception as e:
+        log.debug(f"gmail sync: connection status unavailable ({e})")
+        return set()
+    return {(str(r.get("company_id")), r.get("account_ref") or "") for r in rows
+            if r.get("status") == "disconnected"}
+
+
+def disable_for(company_id: str, *, account_ref: str | None = "") -> bool:
+    """Withdraw it; account_ref None withdraws every mailbox of the workspace. Rows already
+    read stay - they are a record of what was read, and deleting them would leave the
+    founder unable to see what happened."""
+    try:
+        query = supabase.table("gmail_sync_state").update({"enabled": False}).eq("company_id", company_id)
+        if account_ref is not None:
+            query = query.eq("account_ref", account_ref)
+        query.execute()
         return True
     except Exception as e:
         log.warning(f"gmail sync: could not disable for {company_id}: {e}")

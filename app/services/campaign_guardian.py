@@ -204,9 +204,12 @@ class CampaignGuardian:
         if not owner:
             return
         try:
-            rows = (self._companies._db.table("users_profile")
-                    .select("email").eq("id", owner).limit(1).execute().data or [])
-            email = (rows[0].get("email") if rows else "") or ""
+            from app.services.social.digest_delivery import chosen_updates_email
+            email = chosen_updates_email(self._companies.find_one(id=company_id) or {})   # the updates address when set
+            if not email:
+                rows = (self._companies._db.table("users_profile")
+                        .select("email").eq("id", owner).limit(1).execute().data or [])
+                email = (rows[0].get("email") if rows else "") or ""
             if not email:
                 return
             import asyncio

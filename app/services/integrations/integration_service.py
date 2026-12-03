@@ -389,6 +389,14 @@ class IntegrationService:
         from app.utils.provider_utils import normalize_provider
         canonical = normalize_provider(provider)
         result = self._repo.disconnect(company_id, canonical, account_ref)
+        if canonical == "gmail":                       # a disconnected mailbox is no longer read or used
+            from app.services.inbox.gmail_inbox_sync import disable_for
+            from app.services.inbox.mailbox_forget import forget_mailbox
+            disable_for(company_id, account_ref=account_ref)
+            try:
+                forget_mailbox(company_id, account_ref)
+            except Exception as e:                     # the disconnect itself has already happened
+                log.warning(f"mailbox forget failed for {str(company_id)[:8]}: {e}")
         _forget_prompt_snapshot(company_id)
         return result
 

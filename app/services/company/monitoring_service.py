@@ -428,11 +428,14 @@ class MonitoringService:
             owner_id = company.get("owner_id")
             if not owner_id:
                 return
-            result = (
-                self._companies._db.table("users_profile")
-                .select("email").eq("id", owner_id).limit(1).execute()
-            )
-            owner_email = (result.data or [{}])[0].get("email")
+            from app.services.social.digest_delivery import chosen_updates_email
+            owner_email = chosen_updates_email(company)          # the updates address when one is set
+            if not owner_email:
+                result = (
+                    self._companies._db.table("users_profile")
+                    .select("email").eq("id", owner_id).limit(1).execute()
+                )
+                owner_email = (result.data or [{}])[0].get("email")
             if not owner_email:
                 return
             from app.core.email import send_task_stuck_owner_email

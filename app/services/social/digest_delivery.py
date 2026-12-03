@@ -112,6 +112,34 @@ def owner_email(owner_id: str) -> str:
         return ""
 
 
+def chosen_updates_email(company: dict) -> str:
+    """The address the workspace set for its updates, read off the row in hand; "" when none."""
+    return str((company or {}).get("updates_email") or "").strip()
+
+
+def updates_address(company: dict) -> str:
+    """Where the founder's updates are mailed: the address set for them, else the owner's login email.
+    Identity checks (is this attendee the founder?) keep using owner_email; only delivery moves."""
+    company = company or {}
+    chosen = chosen_updates_email(company)
+    if not chosen and "updates_email" not in company and company.get("id"):
+        chosen = _stored_updates_email(str(company["id"]))    # callers often pass a partial row
+    return chosen or owner_email(company.get("owner_id") or "")
+
+
+def _stored_updates_email(company_id: str) -> str:
+    """The saved address, or "" - also before migration 155, when the column does not exist."""
+    try:
+        import uuid
+        uuid.UUID(company_id)                                  # not a workspace id: nothing stored to read
+        from app.db.client import supabase
+        rows = (supabase.table("companies").select("updates_email").eq("id", company_id)
+                .limit(1).execute().data or [])
+        return str((rows[0] if rows else {}).get("updates_email") or "").strip()
+    except Exception:
+        return ""
+
+
 def owner_phone(owner_id: str) -> str:
     """The founder's WhatsApp number, or "" if their profile does not carry one.
 
@@ -396,7 +424,8 @@ def deliver(
             except Exception as e:
                 log.debug(f"digest in-app save skipped: {e}")
 
-        to_address = owner_email(owner) if email and _email_room(company_id, kind) else ""
+        to_address = (updates_address({**company, "id": company.get("id") or company_id})
+                      if email and _email_room(company_id, kind) else "")
         if to_address:
             try:
                 import asyncio

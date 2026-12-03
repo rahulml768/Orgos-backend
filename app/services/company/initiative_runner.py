@@ -120,9 +120,10 @@ def _done_when_rule(brief: str) -> str:
     if not line:
         return ""
     return ("THIS STEP IS CHECKED AGAINST ITS 'DONE WHEN', PART BY PART: " + line + "\n"
-            "Deliver every part it names - each platform, each file, each item - in the form "
-            "it names, and nothing else in its place: a different document is not the one "
-            "asked for. A part you cannot make is said by name, never dropped. End your reply "
+            "Deliver every part it names - each platform, each file, each item - and nothing "
+            "else in its place: a different document is not the one asked for. What is checked "
+            "is what the work holds, not its file format: a markdown page and an HTML report "
+            "holding the same numbers are the same work. A part you cannot make is said by name, never dropped. End your reply "
             "with one line per part of the Done when, saying where it is in your work.\n\n")
 
 
@@ -195,7 +196,12 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict],
         "founder's approval. Decide what the founder can actually OPEN AND READ of the work "
         "this step asked for.\n"
         "Use the step's brief, especially its 'Done when' condition, as the acceptance "
-        "criteria. Do not invent extra prerequisites or change the assigned outcome: "
+        "criteria - read for WHAT it asks for (the facts, figures, sections, items), never "
+        "for the container. Its format words - markdown, HTML, PDF, one-page, a report, one "
+        "file or two - are not parts of the work: 'a one-page markdown report of the latest "
+        "figures' is met when those figures are there to read, in the reply or in files of "
+        "any format. Never call work missing only because its format or its number of "
+        "files differs from the one named. Do not invent extra prerequisites or change the assigned outcome: "
         "a qualification list is not a contact-finding task, and a report about missing "
         "data need not obtain that data unless its brief asks it to.\n"
         "When readable file contents are supplied, check the required parts against "
@@ -226,7 +232,13 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict],
         "counts only for what its own title and contents show it holds - one that says "
         "something is attached holds nothing. For part and only_a_claim, name what is "
         "missing, in the step's own words.\n"
-        'Return ONLY JSON: {"delivered": "the_work|part|only_a_claim|stopped_short|could_not", '
+        "First list asked_for: each fact, figure, section or item the Done when asks to "
+        "exist, in content words only - drop every format word (markdown, HTML, PDF, "
+        "one-page, report, file). For each, say where it can be read: quote the words from "
+        "the_team_wrote or readable_file_contents that hold it, or 'nowhere'. Then judge "
+        "delivered against asked_for alone, and name in missing only entries found nowhere.\n"
+        'Return ONLY JSON: {"asked_for": [{"item": "...", "found": "quoted words, or nowhere"}], '
+        '"delivered": "the_work|part|only_a_claim|stopped_short|could_not", '
         '"missing": ["..."]}'
     )
     wrote = str(team.get("sections") or "")

@@ -1,3 +1,4 @@
+import re
 from uuid import UUID
 from app.repositories.company_repository import CompanyRepository
 from app.repositories.search_config_repository import SearchConfigRepository
@@ -5,6 +6,8 @@ from app.core.exceptions import BadRequestException, NotFoundException
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")     # the same shape migration 155 checks
 
 _SEARCH_FIELDS = (
     "target_audience", "target_markets", "competitors", "goals",
@@ -82,6 +85,7 @@ class CompanyService:
             # was never offered.
             "timezone": company.get("timezone"),
             "logo_url": company.get("logo_url"),
+            "updates_email": company.get("updates_email"),     # returned, so a save never blanks it
             "linkedin_url": company.get("linkedin_url"),
             "x_handle": company.get("x_handle"),
             "heard_about": company.get("heard_about"),
@@ -130,6 +134,9 @@ class CompanyService:
                 log.warning(f"logo not saved for {company_id}: {e}")
                 raise BadRequestException("Logos are not available yet - try again shortly.")
 
+        if "updates_email" in data:
+            company = self._save_updates_email(company_id, company, data["updates_email"]) or company
+
         search_update = self._search_payload(data)
         if search_update:
             self._search_cfg.upsert(company_id, search_update)
@@ -137,6 +144,19 @@ class CompanyService:
         cfg = self._search_cfg.get(company_id)
         log.info(f"Company profile updated: {company_id}")
         return self._merge_profile(company, cfg)
+
+    def _save_updates_email(self, company_id: str, company: dict, value) -> dict | None:
+        """Validated, and its own update so a database without migration 155 fails only this field."""
+        address = " ".join(str(value or "").split()).lower()
+        if address == str((company or {}).get("updates_email") or "").lower():
+            return None                                   # unchanged: nothing to write
+        if address and (len(address) > 254 or not _EMAIL.match(address)):
+            raise BadRequestException("That doesn't look like an email address.")
+        try:
+            return self._company_repo.update(UUID(company_id), {"updates_email": address or None})
+        except Exception as e:
+            log.warning(f"updates email not saved for {company_id}: {e}")
+            raise BadRequestException("A separate updates email is not available yet - try again shortly.")
 
     def get_guardrails(self, company_id: str) -> dict:
         from app.services.company.guardrail_service import GuardrailService

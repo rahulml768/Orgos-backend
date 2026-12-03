@@ -185,6 +185,8 @@ class UpdateCompanyProfileRequest(CompanyProfileFields):
     name: Optional[str] = None
     #: The company's logo as a small image data URL; an empty string removes it.
     logo_url: Optional[str] = None
+    #: Where updates are mailed instead of the owner's login email; an empty string clears it.
+    updates_email: Optional[str] = None
 
 
 class CompanyGuardrailsRequest(BaseModel):
