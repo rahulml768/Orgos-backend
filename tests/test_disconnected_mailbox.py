@@ -28,6 +28,9 @@ class _Query:
     def eq(self, col, val): self.filters.append(lambda r: r.get(col) == val); return self
     def in_(self, col, vals): self.filters.append(lambda r: r.get(col) in vals); return self
     def is_(self, col, _null): self.filters.append(lambda r: r.get(col) is None); return self
+    def ilike(self, col, pattern):
+        needle = pattern.strip('%').lower()
+        self.filters.append(lambda r: needle in str(r.get(col) or '').lower()); return self
     def range(self, a, b): self.window = (a, b); return self
     def update(self, fields): self.fields = fields; return self
 
@@ -50,11 +53,16 @@ def _workspace():
             {"id": "e4", "company_id": "c1", "extracted_from": "gmail", "forwarded_by": B, "thread_id": "t4", "attention": "surface"},
         ],
         "commitments": [
-            {"id": "k1", "company_id": "c1", "status": "open", "thread_id": "t1", "source_email_id": None},
+            {"id": "k1", "company_id": "c1", "status": "open", "thread_id": "t1", "source_email_id": None,
+             "description": "Someone: send the revised plan to the client by Friday"},
             {"id": "k2", "company_id": "c1", "status": "open", "thread_id": None, "source_email_id": "e2"},
             {"id": "k3", "company_id": "c1", "status": "open", "thread_id": "t4", "source_email_id": None},
             {"id": "k4", "company_id": "c1", "status": "done", "thread_id": "t1", "source_email_id": None},
             {"id": "k5", "company_id": "c1", "status": "open", "thread_id": None, "source_email_id": None},
+        ],
+        "memories": [
+            {"id": "m1", "company_id": "c1", "status": "active", "content": "Open promises: - Someone: send the revised plan to the client by Friday"},
+            {"id": "m2", "company_id": "c1", "status": "active", "content": "Our own launch notes, nothing from that mailbox."},
         ],
     })
 
@@ -68,6 +76,8 @@ def test_forgetting_a_mailbox_closes_its_promises_and_settles_its_mail():
     assert status == {"k1": "mailbox_disconnected", "k2": "mailbox_disconnected",
                       "k3": "open", "k4": "done", "k5": "open"}          # the other mailbox and own notes stay
     assert attention == {"e1": "drop", "e2": "drop", "e3": "drop", "e4": "surface"}
+    memories = {r["id"]: r["status"] for r in db.tables["memories"]}
+    assert out["memories_retired"] == 1 and memories == {"m1": "mailbox_disconnected", "m2": "active"}
 
 
 def test_forgetting_every_mailbox_reaches_all_of_them():

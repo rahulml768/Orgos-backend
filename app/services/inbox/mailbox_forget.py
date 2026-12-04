@@ -15,6 +15,8 @@ _DROP_REASON = "Its mailbox was disconnected"
 _UNSETTLED = ("surface", "review", "hold")
 _PAGE = 1000
 _CHUNK = 200
+_QUOTE = 70           # enough of a promise's words to find it quoted, short enough to survive a wrapped line
+_QUOTE_MIN = 20       # shorter than this would match memories that merely share a phrase
 
 
 def forget_mailbox(company_id: str, account_ref: str | None, db=None) -> dict:
@@ -24,9 +26,10 @@ def forget_mailbox(company_id: str, account_ref: str | None, db=None) -> dict:
     emails = _mailbox_emails(db, company_id, account_ref)
     ids = [e["id"] for e in emails if e.get("id")]
     threads = {e["thread_id"] for e in emails if e.get("thread_id")}
-    out = {"emails": len(ids),
-           "commitments_closed": _close_commitments(db, company_id, set(ids), threads),
-           "emails_settled": _settle_mail(db, ids)}
+    closed = _close_commitments(db, company_id, set(ids), threads)
+    out = {"emails": len(ids), "commitments_closed": len(closed),
+           "emails_settled": _settle_mail(db, ids),
+           "memories_retired": _retire_memories(db, company_id, [c.get("description") or "" for c in closed])}
     log.info(f"mailbox forget {str(company_id)[:8]}: {out}")
     return out
 
@@ -47,20 +50,34 @@ def _mailbox_emails(db, company_id: str, account_ref: str | None) -> list[dict]:
         start += _PAGE
 
 
-def _close_commitments(db, company_id: str, email_ids: set, threads: set) -> int:
+def _close_commitments(db, company_id: str, email_ids: set, threads: set) -> list[dict]:
     """Open commitments whose email or thread came from this mailbox, closed with their reason."""
     if not email_ids and not threads:
-        return 0
+        return []
     from datetime import datetime, timezone
-    open_rows = (db.table("commitments").select("id,source_email_id,thread_id")
+    open_rows = (db.table("commitments").select("id,source_email_id,thread_id,description")
                  .eq("company_id", company_id).eq("status", "open").execute().data or [])
-    mine = [r["id"] for r in open_rows
+    mine = [r for r in open_rows
             if r.get("source_email_id") in email_ids or (r.get("thread_id") and r.get("thread_id") in threads)]
     stamp = datetime.now(timezone.utc).isoformat()
-    for chunk in _chunks(mine):
+    for chunk in _chunks([r["id"] for r in mine]):
         (db.table("commitments").update({"status": CLOSED_STATUS, "resolved_at": stamp})
          .eq("company_id", company_id).in_("id", chunk).execute())
-    return len(mine)
+    return mine
+
+
+def _retire_memories(db, company_id: str, quoted: list[str]) -> int:
+    """Memories that quote a closed promise word for word - an old digest or run that listed it -
+    stop being recalled, so a briefing cannot bring the promise back. Retired, not deleted."""
+    ids: set[str] = set()
+    for text in {" ".join(q.split())[:_QUOTE] for q in quoted if len(q.strip()) >= _QUOTE_MIN}:
+        pattern = "%" + text.replace("\\", "").replace("%", "").strip() + "%"   # "_" may stay: it matches itself
+        rows = (db.table("memories").select("id").eq("company_id", company_id).eq("status", "active")
+                .ilike("content", pattern).limit(50).execute().data or [])
+        ids.update(r["id"] for r in rows)
+    for chunk in _chunks(sorted(ids)):
+        db.table("memories").update({"status": CLOSED_STATUS}).eq("company_id", company_id).in_("id", chunk).execute()
+    return len(ids)
 
 
 def _settle_mail(db, email_ids: list) -> int:

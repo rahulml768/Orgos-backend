@@ -250,6 +250,7 @@ class MemoryRepository(BaseRepository):
                 .select("id, content, memory_type, created_by, created_at")
                 .eq("company_id", company_id)
                 .eq("memory_type", memory_type)
+                .eq("status", "active")                  # a retired memory is not read back, as in recall
                 .order("created_at", desc=True)
                 .limit(limit)
                 .execute()

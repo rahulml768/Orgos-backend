@@ -376,6 +376,11 @@ class MemoryMixin:
         """
         if not user_message or len(user_message.strip()) < 5:
             return  # trivial turn (greetings, "ok", "thanks") - skip noise
+        if getattr(self, "_tools_override", None) is not None:
+            # An unattended run (proactive review, plan step, routine): its "message" is our own
+            # prompt with that day's open items in it, not the founder's words - kept, it came
+            # back weeks later as a fact about promises long closed.
+            return
 
         if self._reply_is_grounded(response, actions):
             content = f"Q: {user_message}\nA: {response}"
