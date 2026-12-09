@@ -80,7 +80,8 @@ def parse(digest: str) -> list[dict]:
     sections: list[dict] = []
     current = {"title": "", "tone": "note", "lead": "", "lines": []}
 
-    for raw in (digest or "").splitlines():
+    lines = (digest or "").splitlines()
+    for i, raw in enumerate(lines):
         line = raw.rstrip()
         if not line.strip():
             if current["lines"]:
@@ -95,6 +96,8 @@ def parse(digest: str) -> list[dict]:
             s = _SHOUTED.match(line)
             if s:
                 title, trailing = s.group(1).strip().title(), (s.group(2) or "").strip()
+            elif _bare_heading(line, lines[i + 1:]):
+                title, trailing = line.strip().rstrip(":").strip(), ""
 
         if title:
             if current["lines"] or current["title"]:
@@ -112,6 +115,23 @@ def parse(digest: str) -> list[dict]:
     if current["lines"] or current["title"]:
         sections.append(_clean(current))
     return [s for s in sections if s["lines"] or s["title"]]
+
+
+#: A line that opens a list item: "- x", "• x", "* x", "1. x".
+_ITEM_START = re.compile(r"^\s*(?:[-•*]|\d+[.)])\s+\S")
+
+
+def _bare_heading(line: str, rest: list[str]) -> bool:
+    """A section name written without its asterisks: short, unpunctuated, a name we ask for, an item under it."""
+    text = line.strip().rstrip(":").strip()
+    if (not text or len(text) > 40 or len(text.split()) > 5 or _ITEM_START.match(line)
+            or text.endswith((".", "!", "?", ",", ";")) or "*" in text):
+        return False
+    low = text.lower()
+    if not any(re.search(rf"\b{re.escape(known)}\b", low) for known in TONES):    # whole words: a sentence is not a name
+        return False
+    following = next((ln for ln in rest if ln.strip()), "")
+    return bool(_ITEM_START.match(following))
 
 
 def _looks_like_content(line: str) -> bool:

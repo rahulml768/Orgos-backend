@@ -993,6 +993,7 @@ class ProactiveService:
                               self._owed(company_id),
                               self._inbox(company_id),
                               self._prepared_work(company_id),
+                              self._awaiting_yes(company_id),
                               self._todays_calendar(company_id),
                               self._initiatives(company_id),
                               self._at_risk(company_id),
@@ -1984,6 +1985,28 @@ class ProactiveService:
             f"- {r['id']}: {r.get('title')} - {r.get('summary')} (state: {r['status']})"
             for r in rows[:5])
 
+    def _awaiting_yes(self, company_id: str) -> str:
+        """Work already sitting in Approvals, by name and age - unseen, the welcome emails were drafted again twice."""
+        try:
+            from app.db.client import supabase
+            rows = (supabase.table("approvals").select("title,created_at").eq("company_id", company_id)
+                    .eq("status", "pending").order("created_at").limit(8).execute().data or [])
+        except Exception as e:
+            log.debug(f"proactive: approvals block skipped ({e})")
+            return ""
+        now = datetime.now(timezone.utc)
+        lines = []
+        for r in rows:
+            try:
+                age = (now - datetime.fromisoformat(str(r["created_at"]).replace("Z", "+00:00"))).days
+            except (KeyError, ValueError):
+                continue
+            lines.append(f"- {r.get('title')} (waiting {age} days)")
+        if not lines:
+            return ""
+        return ("WAITING FOR THE FOUNDER'S YES (done on our side - do not draft any of it again; "
+                "name the oldest under *What needs you* if it matters today):\n" + "\n".join(lines))
+
     def _waiting(self, company_id: str) -> str:
         """People who wrote days ago and have had no reply.
 
@@ -2268,7 +2291,7 @@ class ProactiveService:
             log.debug(f"weekly reflection skipped: {e}")
 
         digest, actions = self._review(company, _WEEKLY_PROMPT, max_iterations=9)
-        clean = (digest or "").strip()
+        clean = self._from_first_part(digest)
         if not clean or self._is_truncated(clean) or not self._weekly_is_review(clean, actions):
             # Not sent: the next tick tries again, within the day's attempts.
             log.warning(f"weekly[{company_id[:8]}]: not a review - not sent ({clean[:120]!r})")
@@ -2289,6 +2312,14 @@ class ProactiveService:
     #: The review's own parts, as _WEEKLY_PROMPT names them.
     _WEEKLY_PARTS = ("company summary", "department reports", "risks", "opportunities",
                      "next week")
+
+    @classmethod
+    def _from_first_part(cls, digest: str) -> str:
+        """The review from its first part on: what came before was the run about itself - "Task creation failed"."""
+        lines = (digest or "").strip().splitlines()
+        first = next((i for i, ln in enumerate(lines) if re.match(r"^\s*(?:[#*]+|\d+[.)])", ln)
+                      and len(ln.strip()) <= 60 and any(p in ln.lower() for p in cls._WEEKLY_PARTS)), None)
+        return "\n".join(lines[first:] if first else lines).strip()
 
     @classmethod
     def _weekly_is_review(cls, digest: str, actions: list) -> bool:

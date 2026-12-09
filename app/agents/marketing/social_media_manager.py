@@ -2407,7 +2407,10 @@ class SocialMediaManager(ContentBaseAgent):
             {"success": True, "campaign": campaign, "total": len(queue), "ready": ready,
              "best_times": pack,
              "instruction": self._file_instruction("posting queue")
-             + " Times are measured from our posts or an unmeasured plan — never a 10am peak."},
+             + " Times are measured from our posts or an unmeasured plan — never a 10am peak."
+             # A queue is a plan of the posts: a step's three X posts sat in a table with nothing to approve.
+             + " The queue publishes nothing and the founder cannot approve it: posts meant for their"
+               " review go to Approvals with submit_campaign_for_approval."},
             {"type": "posting_queue", "campaign": campaign, "agent": self.ROLE,
              "best_times": pack},
         )

@@ -15,6 +15,7 @@ day ("today 16:35"), so nobody downstream has to convert a UTC stamp in their he
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -83,6 +84,37 @@ def _spoken(value, tz, today) -> str | None:
     day = ("today" if days == 0 else "yesterday" if days == 1
            else f"{days} days ago" if 1 < days < 7 else local.strftime("%a %d %b"))
     return f"{day} {local.strftime('%H:%M')}"
+
+
+def _days_since(value, now: datetime) -> int | None:
+    moment = _when(value)
+    return max((now - moment).days, 0) if moment else None
+
+
+def _grouped_approvals(approvals: list[dict], now: datetime) -> list[dict]:
+    """Pending approvals oldest first, those whose titles differ only by a number as one ("Email 1", "Email 2")."""
+    groups: dict[tuple, dict] = {}
+    for a in approvals:
+        title = _short(a.get("title"), 90) or "Approval"
+        key = (a.get("type"), re.sub(r"\d+", "#", title))
+        group = groups.setdefault(key, {"titles": [], "type": a.get("type"), "count": 0,
+                                        "waiting_days": _days_since(a.get("created_at"), now)})
+        group["titles"].append(title)
+        group["count"] += 1
+    return [{"title": _one_title(g.pop("titles")), **g} for g in groups.values()][:8]
+
+
+def _one_title(titles: list[str]) -> str:
+    """"Email 1", "Email 2", "Email 3" read as "Email 1/2/3": one thing, so it is said once."""
+    parts = [re.split(r"(\d+)", t) for t in titles]
+    return "".join("/".join(dict.fromkeys(p[i] for p in parts)) for i in range(len(parts[0])))
+
+
+def _only_waiting_approvals(request: dict) -> bool:
+    """A question that only says approvals are waiting: its count froze the day it was asked; the live list says it."""
+    from app.services.departments.marketing import WAITING
+    about = set(request.get("acted_on") or []) | set(request.get("subject_ids") or [])
+    return about == {WAITING}
 
 
 def _short(text, n: int = 220) -> str | None:
@@ -376,10 +408,12 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
             "approvals_pending": len(approvals),
             "approvals_by_type": dict(by_type),
             "oldest_approval": _spoken(approvals[0]["created_at"], tz, today) if approvals else None,
+            # Each by name and age, oldest first: a count let the briefing name one and call the rest overdue work.
+            "approvals": _grouped_approvals(approvals, now),
             "department_questions": [{"department": a.get("department"),
                                       "asks": _short(a.get("reason"), 240),
                                       "since": _spoken(a.get("created_at"), tz, today)}
-                                     for a in asks[:5]],
+                                     for a in asks if not _only_waiting_approvals(a)][:5],
         },
         "missions": missions,
         "departments": teams,

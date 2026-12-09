@@ -228,6 +228,10 @@ def what_was_delivered(step: dict, team: dict, approvals: list[dict],
         "report by a document made then - and nothing when they are about something else. "
         "The form a file takes - a table, a page, a sheet instead of a document - "
         "is not missing work when its contents are what the step asked for.\n"
+        "Posts for publishing that the step wants ready for the founder's review or approval "
+        "are there only when an approval below holds them: posts are approved and published "
+        "from Approvals, and a table or file of their copy cannot be - name them missing as "
+        "'the posts in Approvals'.\n"
         "A sentence saying a thing was written is not the thing. A file or an approval "
         "counts only for what its own title and contents show it holds - one that says "
         "something is attached holds nothing. For part and only_a_claim, name what is "
@@ -765,6 +769,11 @@ class InitiativeRunner:
         reply, actions = agent.run(company, history=[], user_message=prompt)
 
         team = team_work(actions)
+        if not team.get("files") and team.get("sections"):
+            from app.agents.ceo.delegation_result import _harvest_artifacts
+            team["files"] = _harvest_artifacts({"artifacts": tables_in_reply(
+                company["id"], str(team["sections"]), title=str(step.get("title") or "Table"),
+                role=str(step.get("team") or ""))})
         parsed = _json_object(reply)
         delegated = [a for a in actions or [] if isinstance(a, dict)
                      and a.get("type") == "department_delegated"]
@@ -859,6 +868,10 @@ class InitiativeRunner:
         result = specialist.run(task)
         files = _harvest_artifacts(result)
         output = str(result.get("output") or "").strip()
+        if not files:
+            files = _harvest_artifacts({"artifacts": tables_in_reply(
+                company_id, output, title=str(step.get("title") or "Table"),
+                role=normalized_role, department_id=department["id"])})
         connections = _harvest_connect_suggestions(result)
         outcome = _delegation_outcome(result, connections, files, _harvest_assets(result))
         # A team lead's own answer is a summary of what its people made, and often a short
@@ -1092,6 +1105,30 @@ def record_work_task(company_id: str, step: dict, department: dict, agent: str |
     except Exception as e:  # the step's own result stands; Work is a view of it
         log.warning(f"mission step work not recorded on Work: {e}")
         return None
+
+
+_CSV_BLOCK = re.compile(r"```[ \t]*csv[ \t]*\n(.*?)```", re.S | re.I)
+
+
+def tables_in_reply(company_id: str, output: str, *, title: str, role: str,
+                    department_id: str | None = None) -> list[dict]:
+    """A CSV written into the reply, saved as a spreadsheet - asked for one, the founder got rows of text to copy."""
+    import csv
+    import io
+    manifests = []
+    for block in _CSV_BLOCK.findall(output or "")[:3]:
+        rows = [r for r in csv.reader(io.StringIO(block.strip())) if any(c.strip() for c in r)]
+        if len(rows) < 2 or len(rows[0]) < 2:
+            continue
+        try:
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
+            manifests.append(ResearchDeliverableService().write_table(
+                company_id, agent_role=role, department_id=department_id,
+                title=title[:80] + (f" ({len(manifests) + 1})" if manifests else ""),
+                headers=rows[0], rows=rows[1:]))
+        except Exception as exc:
+            log.warning(f"a table in the reply was not saved as a file: {exc}")
+    return manifests
 
 
 def file_links_markdown(files: list) -> str:

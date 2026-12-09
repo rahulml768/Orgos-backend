@@ -9,7 +9,9 @@ def file_links(company_id: str, artifacts: list, frontend_url: str) -> list[dict
         if not isinstance(artifact, dict):
             continue
         report_id = str(artifact.get('report_id') or artifact.get('page_id') or '')
-        for file in artifact.get('files') or []:
+        # A step's files arrive flat, each carrying its own report_id; a report arrives with its files inside.
+        nested = artifact.get('files')
+        for file in nested if isinstance(nested, list) else [artifact]:
             if not isinstance(file, dict):
                 continue
             name = str(file.get('name') or '')
@@ -20,7 +22,9 @@ def file_links(company_id: str, artifacts: list, frontend_url: str) -> list[dict
             if (report_id, name) in seen:
                 continue
             seen.add((report_id, name))
-            out.append({'name': name, 'url': frontend_url.rstrip('/') + '/deliverable?' +
+            kind = str(file.get('format') or name.rsplit('.', 1)[-1]).upper()
+            out.append({'name': name, 'label': f"{file.get('title') or name} ({kind})",
+                        'url': frontend_url.rstrip('/') + '/deliverable?' +
                         urlencode({'report': report_id, 'name': name})})
     return out[:8]
 
@@ -38,7 +42,7 @@ def summary(record: dict) -> str:
                 blocked.append(f'- {title}: {reason}')
             elif (step.get('status') == 'done' and str(returned.get('when') or '').startswith(('today', 'yesterday'))):
                 links = returned.get('file_links') or []
-                details = '; '.join(f'[{link["name"].replace("[", "").replace("]", "")}]({link["url"]})' for link in links)
+                details = '; '.join(f'[{(link.get("label") or link["name"]).replace("[", "").replace("]", "")}]({link["url"]})' for link in links)
                 prepared.append(f'- {title}' + (f' — {details}' if details else ' — completed step recorded; no verified file link available.'))
             if returned.get('needs_founder') and (step.get('status') != 'done' or returned.get('approvals')):
                 asks.append(f'- {title}: {returned["needs_founder"]}')

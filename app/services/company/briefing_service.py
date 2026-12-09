@@ -273,6 +273,7 @@ class BriefingService:
             results = outreach_lines(outreach)
         from app.services.departments.marketing_evidence import summary as marketing_summary, has_work
         return {"done": done[:15], "asks": asks, "outreach": results,
+                "approvals": waiting.get("approvals") or [],
                 "marketing_evidence": marketing_summary(record),
                 "marketing_work_present": has_work(record),
                 "heartbeat": record.get("heartbeat") or {}}
@@ -648,7 +649,13 @@ class BriefingService:
             items = "; ".join(c.get("description", "") for c in data["commitments"][:5])
             parts.append(f"OPEN FOLLOW-UPS ({len(data['commitments'])}): {items}")
         if data["pending_approvals"]:
-            parts.append(f"PENDING APPROVALS: {data['pending_approvals']}")
+            listed = "; ".join(
+                (f"{a['count']} approvals like '{a.get('title')}'" if (a.get("count") or 1) > 1
+                 else f"'{a.get('title')}'") + f" (waiting {a.get('waiting_days')} days)"
+                for a in (data.get("team") or {}).get("approvals") or [] if a.get("title"))
+            parts.append(f"PENDING APPROVALS ({data['pending_approvals']}), oldest first - each waits on the "
+                         f"founder's yes, and is said once, under Needs you, even where a task for the same "
+                         f"work is overdue: {listed}" if listed else f"PENDING APPROVALS: {data['pending_approvals']}")
         if data["open_tasks"] and not data["overdue"]:
             parts.append(f"OPEN TASKS IN PROGRESS: {data['open_tasks']}")
         if data["stale"]:
@@ -708,7 +715,10 @@ class BriefingService:
         "with. Nothing else belongs here.\n"
         "  *Needs you* - things only THEY can do: a decision, an approval, a fact nobody "
         "else has. Never your own work. The most important first, and at most three: "
-        "the rest wait in the app, and only the top three are shown.\n"
+        "the rest wait in the app, and only the top three are shown. A pending approval is named "
+        "with how long it has waited, and the parts of one sequence or campaign are ONE item "
+        "('the 3 welcome emails, waiting 15 days'). Work waiting in an approval is said once, "
+        "here: an overdue task for that same work is not *At risk*.\n"
         "  *What the teams did* - what the teams' own records say happened since yesterday: "
         "emails sent (and any that bounced), companies found, mission steps handed back, what "
         "stopped them. Facts from the records only, the few that matter most.\n"
