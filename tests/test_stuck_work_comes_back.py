@@ -434,3 +434,29 @@ def test_both_hand_off_tools_can_name_the_request_they_finish():
         props = by_name[name]["parameters"]["properties"]
         assert "finishes_request" in props
         assert "finishes_request" not in by_name[name]["parameters"]["required"]
+
+
+def test_waiting_work_is_not_counted_done_and_its_item_closes_when_the_work_does(monkeypatch):
+    # A chat request's work item is saved done once the team delivered (2bdda5e). Work that
+    # came back waiting on the founder is not delivered: it stays open, and is closed when its
+    # answer finishes it - not left open for weeks.
+    from app.agents.ceo.agent import CeoAgent
+    updates, attached = [], []
+    row = {"id": "req-9", "payload": {"missing": "partner name"}}
+    monkeypatch.setattr(ww, "from_run", lambda *a, **k: row)
+    monkeypatch.setattr(ww, "attach_task", lambda co, r, tid: attached.append(tid))
+    alex = CeoAgent.__new__(CeoAgent)
+    alex.company_id, alex._thread_id = "co", "thread-1"
+    alex._tasks = SimpleNamespace(update=lambda tid, co, data: updates.append((tid, data)))
+    out = {"instruction": "x", "outcome": "delivered", "saved_task_id": "task-1"}
+    alex._hold_waiting_work(out, {"output": "x"}, SimpleNamespace(), {"name": "Quinn"}, "Marketing", "t")
+    assert out["outcome"] == "awaiting_founder"
+    assert updates == [("task-1", {"status": "in_progress", "completed_at": None})]
+    assert attached == ["task-1"]
+
+    closed = []
+    monkeypatch.setattr("app.repositories.task_repository.TaskRepository.update",
+                        lambda self, tid, co, data: closed.append((tid, data["status"])))
+    ww.close_task("co", {"task_id": "task-1"})
+    ww.close_task("co", {})
+    assert closed == [("task-1", "done")]

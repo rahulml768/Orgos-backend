@@ -449,6 +449,18 @@ class DelegationMixin:
         if not row:
             return
         name = str(node.get("name") or "the team")
+        # Not done: the work item stays open until the founder's answer finishes it, and
+        # it is closed then (waiting_work.close_task) rather than left open for weeks.
+        out["outcome"] = "awaiting_founder"
+        task_id = out.get("saved_task_id")
+        if task_id:
+            try:
+                from app.services.company.waiting_work import attach_task
+                self._tasks.update(task_id, self.company_id,
+                                   {"status": "in_progress", "completed_at": None})
+                attach_task(self.company_id, row, str(task_id))
+            except Exception as e:
+                log.debug(f"waiting work item {task_id} not held open: {e}")
         out["waiting_on_founder"] = {"request_id": row.get("id"),
                                      "missing": (row.get("payload") or {}).get("missing")}
         out["instruction"] = (out.get("instruction") or "") + note_for_alex(row, name)

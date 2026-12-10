@@ -96,8 +96,31 @@ def close_finished(company_id: str, *, department: str, session_id: str | None,
         note = " ".join(str(founder_said or "").split())[:1000] or "Answered in the chat."
         if store.answer(str(row.get("id")), company_id, note):
             _remember(company_id, p, note)
+            close_task(company_id, p)
             closed.append(str(row.get("id")))
     return closed
+
+
+def attach_task(company_id: str, row: dict, task_id: str) -> None:
+    """Remember which work item the request holds open, so finishing it can close that too."""
+    from app.repositories.department_signal_repository import DepartmentSignalRepository
+    payload = {**(row.get("payload") or {}), "task_id": task_id}
+    DepartmentSignalRepository().amend(str(row.get("id")), company_id, {"payload": payload})
+    row["payload"] = payload
+
+
+def close_task(company_id: str, payload: dict) -> None:
+    """The work item the stopped run left open is done once its work is."""
+    task_id = str((payload or {}).get("task_id") or "")
+    if not task_id:
+        return
+    try:
+        from datetime import datetime, timezone
+        from app.repositories.task_repository import TaskRepository
+        TaskRepository().update(task_id, company_id, {
+            "status": "done", "completed_at": datetime.now(timezone.utc).isoformat()})
+    except Exception as e:
+        log.debug(f"waiting work item {task_id} not closed: {e}")
 
 
 def note_for_alex(row: dict, name: str) -> str:
@@ -201,6 +224,8 @@ def _finish(company_id: str, request: dict, answer: str, node: dict,
                 f"({failed[:160]}). Ask me to run it again.")
     else:
         body = f"**{name} picked this back up with your answer.**\n\n{output or '(no output)'}"
+    if not failed:
+        close_task(company_id, payload)
     _post(session_id, body, {
         "unprompted": True,
         "resumed_work": {"request_id": request.get("id"), "agent": name, "role": role,
