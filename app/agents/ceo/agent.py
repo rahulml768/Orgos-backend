@@ -1673,6 +1673,39 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         return ({"success": False, "error": message},
                 {"type": "error", "tool": "review_approval", "message": "not an approval"})
 
+    def _waiting_work_line(self) -> str:
+        """Work a teammate stopped on until the founder answers, named on EVERY turn.
+
+        The open-requests line was read only on turns routed as capture. Answered in a new
+        chat, the founder's reply was routed as fresh work: Alex handed it to the team again
+        (right - the founder is looking at that chat) and the stopped request stayed open,
+        its answer never kept. Listed here whenever there is any, with the two ways to close
+        it, so the mapping is in front of Alex rather than something to search for."""
+        try:
+            from app.repositories.department_signal_repository import DepartmentSignalRepository
+            from app.services.company.waiting_work import WORK_WAITING
+            rows = [r for r in DepartmentSignalRepository().open_requests(self.company_id)
+                    if r.get("kind") == WORK_WAITING]
+        except Exception:
+            return ""
+        if not rows:
+            return ""
+        here = str(getattr(self, "_thread_id", "") or "")
+        lines = []
+        for r in rows[:5]:
+            p = r.get("payload") or {}
+            where = "this chat" if str(p.get("session_id") or "") == here else "another chat"
+            lines.append(f"- [{r.get('id')}] {p.get('name') or 'A teammate'} ({r.get('department')}, "
+                         f"stopped in {where}) needs: {p.get('missing')}. The work: "
+                         f"{str(p.get('task') or '')[:220]}")
+        return ("[WORK WAITING ON THE FOUNDER] These teammates stopped because only the founder "
+                "knew something. If this message gives what one of them needs, hand that work back "
+                "now with the answer - the same delegation tool, the task plus their answer, and "
+                "finishes_request=<its id> - so it is finished in this chat. If you are only "
+                "recording the answer, resolve(kind=department_request, id, note=their words) "
+                "instead; that restarts the work by itself. One of the two, never both. If this "
+                "message is about something else, leave them open.\n" + "\n".join(lines))
+
     def _open_department_requests_line(self) -> str:
         """The requests departments are waiting on, named, for a turn that captures an
         answer. Measured: told in general that an answer closes an open item, Alex filed
@@ -3407,11 +3440,53 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             return ({"success": False, "error": "no open request with that id"},
                     {"type": "error", "tool": "resolve_department_request"})
         _invalidate_snapshot(self.company_id)
+        from app.services.company.waiting_work import WORK_WAITING
+        if row.get("kind") == WORK_WAITING:
+            return self._resume_waiting_work(signal_id, row, answer)
         return (
             {"success": True, "department": row.get("department"),
              "note": f"{row.get('department')} acts on this at its next check."},
             {"type": "department_request_answered", "signal_id": signal_id,
              "department": row.get("department")},
+        )
+
+    def _resume_waiting_work(self, signal_id: str, row: dict, answer: str) -> tuple[dict, dict]:
+        """The founder answered what a teammate stopped on: the work goes back to them now.
+
+        Same boundary as a hand-off from this turn - a run that may only draft hands that
+        limit on - and the same Alex to ask if the answer raises another question."""
+        from app.services.company.waiting_work import resume
+        task = str((row.get("payload") or {}).get("task") or "")
+        flags = {"_drafts_allowed": getattr(self, "_drafts_allowed", False),
+                 "_hold_sends": getattr(self, "_hold_sends", False),
+                 "_standing": getattr(self, "_standing", None),
+                 "_restricted": (getattr(self, "_tools_override", None) is not None
+                                 or getattr(self, "_chat_readonly", False))}
+        try:
+            out = resume(self.company_id, row, answer, flags=flags,
+                         reply_fn=self._make_alex_reply_fn(task),
+                         post_to=getattr(self, "_thread_id", None))
+        except Exception as e:
+            log.warning(f"waiting work {signal_id} not resumed: {e}")
+            out = {"resumed": False, "why": str(e)[:120]}
+        if not out.get("resumed"):
+            return (
+                {"success": True, "resumed": False,
+                 "note": f"The answer is recorded, but the work could not be restarted: "
+                         f"{out.get('why')}. Say so, and offer to start it again."},
+                {"type": "department_request_answered", "signal_id": signal_id,
+                 "department": row.get("department")},
+            )
+        same_chat = str(out.get("session_id")) == str(getattr(self, "_thread_id", "") or "")
+        return (
+            {"success": True, "resumed": True, "agent": out.get("agent"),
+             "note": (f"{out.get('agent')} has your answer and is finishing the work now, in the "
+                      "background. The result will appear "
+                      + ("in this chat" if same_chat else "in the chat where it was asked")
+                      + " when it is done - a minute or two. Say exactly that; do not claim "
+                        "it is finished and do not write the work yourself.")},
+            {"type": "waiting_work_resumed", "signal_id": signal_id,
+             "agent": out.get("agent"), "department": row.get("department")},
         )
 
     def _resolve_suggestion(self, args: dict) -> tuple[dict, dict]:
@@ -7064,10 +7139,14 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # Asked here too, and not only in the sibling loop: the two copies of this turn
         # have drifted before, and a fix living in one of them is a fix the user gets only
         # when they happen not to be streaming.
+        # Open work waiting on the founder keeps the loop on: their reply may be the answer,
+        # and closing it takes a tool call the router has no way to foresee.
+        waiting_line = self._waiting_work_line()
         needs_loop = (
             route_decision.wants_visual
             or route_decision.needs_capture
             or route_decision.needs_tools
+            or bool(waiting_line)
             or router_blind
             or (route_decision.action == "chat" and needs_a_lookup(user_message))
             # Pinned to "chat" just above, the proactive pass would otherwise skip the
@@ -7101,6 +7180,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "they answer. If the fact is already recorded and unchanged, don't duplicate it."
                 + self._open_department_requests_line()
             )})
+        if waiting_line and not skip_phase1:
+            messages.append({"role": "system", "content": waiting_line})
         # An outcome due by a date is run, not discussed - see turn_steering.
         dated_brief = dated_outcome_brief(
             route_decision, self.company_id,

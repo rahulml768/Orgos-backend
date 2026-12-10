@@ -32,6 +32,20 @@ from app.agents.job_file import AGENT_KINDS as JOB_AGENT_KINDS
 log = get_logger(__name__)
 
 MAX_DELEGATION_DEPTH = 3
+
+#: Questions one run may put to its director. It was one: a specialist with two real gaps
+#: got the first answered and was told "use your judgement" on the second - which is how a
+#: draft ships with a guessed name. The ceiling stays because every question is a model
+#: call and a wait; past it, the work proceeds on what it has been told.
+CLARIFY_LIMIT = 3
+
+#: What a clarify is about - asked as a named choice, because code treats them differently.
+#: A fact only the founder has is not something a planned tool can produce, so it is asked
+#: at once; an unclear brief is sent back to the agent's own tools first. Measured: the
+#: social media manager planned "clarify" first for a partner's name nobody had given; sent
+#: back to look, it wrote a generic post and paid for three pictures of "[Partner Name]".
+CLARIFY_FOUNDER_FACT = "a_fact_only_the_founder_has"
+CLARIFY_UNCLEAR = "something_unclear_in_the_brief"
 MAX_ITERATIONS = 5
 # A FLOOR for a delegated specialist, not its budget. The loop ends the moment the agent
 # stops asking for tools, so the task sets the real number of rounds; these only bound a
@@ -384,6 +398,11 @@ class EmployeeAgent:
         # Carried down every handoff, never re-summarised. None until a run opens one.
         self._job = None
         self._clarifications_used: int = 0
+        # What this run has already asked its director and been told - sent with every new
+        # question, so a repeat is pointed back to its answer instead of asked again.
+        self._clarify_log: list[tuple[str, str]] = []
+        # Set when the director says only the founder knows: the run stops on it.
+        self._needs_founder: str = ""
         # Lazily-created code-execution sandbox session (only for shell-capable agents).
         self._sandbox_started = False
         self._sandbox_session = f"{self._agent_id}-{uuid.uuid4().hex[:8]}"
@@ -1759,11 +1778,15 @@ class EmployeeAgent:
         if self.depth >= 1:
             tools.append(tool(
                 "clarify",
-                "Ask your director ONE clarifying question if the task brief is genuinely ambiguous "
-                "(unclear audience, tone, format, or conflicting requirements). "
-                "Use at most ONCE, only when you truly cannot infer the answer. "
-                "Do NOT ask about things you can decide yourself as a professional.",
-                {"question": {"type": "string"}},
+                "Ask your director a question when the brief is genuinely ambiguous (unclear "
+                "audience, tone, format, conflicting requirements), or when the work needs a fact "
+                "you were not given - a name, date, number or decision - that no tool of yours "
+                "can read. Do NOT ask about things you can decide yourself as a professional.",
+                {"question": {"type": "string"},
+                 "about": {"type": "string", "enum": [CLARIFY_FOUNDER_FACT, CLARIFY_UNCLEAR],
+                           "description": "What the question is: a fact only the founder has "
+                                          "(no tool of yours could find it), or something "
+                                          "unclear in the brief."}},
                 ["question"],
             ))
         tools += [
@@ -2240,7 +2263,11 @@ class EmployeeAgent:
         #
         # Once only. If it asks again after looking, the question is a real one and the
         # founder should hear it - the agent disagreeing twice is information, not a fault.
-        if (name in self._ASK_TOOLS and self._plan
+        # Not a fact only the founder has: no planned tool produces that, and running the
+        # plan without it makes work around a hole (see CLARIFY_FOUNDER_FACT). The director
+        # still judges it - if the answer is in the brief, they give it.
+        founder_fact = name == "clarify" and (args or {}).get("about") == CLARIFY_FOUNDER_FACT
+        if (name in self._ASK_TOOLS and self._plan and not founder_fact
                 and not getattr(self, "_asked_before_acting", False)):
             unrun = self._plan_shortfall()
             if unrun:
@@ -2382,7 +2409,9 @@ class EmployeeAgent:
     # ── Common tool implementations (available to every agent) ────────────────
 
     def _clarify(self, args: dict) -> tuple[dict, dict]:
-        """Specialist asks director a clarifying question. Max 1 per delegation."""
+        """Specialist asks its director a question - up to CLARIFY_LIMIT per run, each one
+        sent with what was already asked and answered, so the director points a repeat back
+        to its answer instead of the specialist asking its way round the work."""
         question = (args.get("question") or "").strip()
         if not question:
             return {"error": "question required"}, {"type": "error", "tool": "clarify"}
@@ -2390,11 +2419,19 @@ class EmployeeAgent:
         agent_name = self.node.get("name") or "Specialist"
         agent_role = (self.node.get("role") or "specialist").replace("_", " ")
 
-        if self._clarifications_used >= 1:
-            self._emit_orch(event="activity",
-                            message=f"{agent_name}: already clarified once - proceeding")
+        # Already waiting on the founder: more questions to the director cannot unblock it.
+        if self._needs_founder:
             return (
-                {"answer": "You've already asked once. Use your professional judgement and proceed."},
+                {"answer": f"You are already waiting on the founder for: {self._needs_founder}. "
+                           "Stop here and say plainly what you need."},
+                {"type": "clarification_skipped", "agent": agent_role},
+            )
+        if self._clarifications_used >= CLARIFY_LIMIT:
+            self._emit_orch(event="activity",
+                            message=f"{agent_name}: has asked {CLARIFY_LIMIT} questions - proceeding")
+            return (
+                {"answer": f"You have asked {CLARIFY_LIMIT} questions on this task. Work from "
+                           "the answers you have and proceed."},
                 {"type": "clarification_skipped", "agent": agent_role},
             )
 
@@ -2410,11 +2447,17 @@ class EmployeeAgent:
                 {"answer": "No director available - use your best professional judgement."},
                 {"type": "clarification", "question": question, "answer": None, "agent": agent_role},
             )
+        asked = question
+        if self._clarify_log:
+            asked += ("\n\nAlready asked and answered on this task - if this question is one of "
+                      "them, say so and repeat that answer:\n" + "\n".join(
+                          f"- Q: {q}\n  A: {a}" for q, a in self._clarify_log))
         try:
-            answer = reply_fn(question)
+            answer = reply_fn(asked)
         except Exception as e:
             log.warning(f"director reply failed for {agent_role}: {e}")
             answer = "Use your professional judgement."
+        self._clarify_log.append((question, answer))
 
         director_name = getattr(self, "_director_name", None) or "Director"
 
@@ -2440,8 +2483,10 @@ class EmployeeAgent:
                         "- a template with holes is not a draft, it is a form, and it leaves "
                         "the real work undone.\n\n"
                         "Instead, reply with one short paragraph naming exactly what you need "
-                        "and why, so the founder can answer in a sentence. Say what you WILL "
-                        "produce once you have it."
+                        "and why, so the founder can answer in a sentence, with each missing "
+                        "thing on its own line as 'Needs your input: <what it is>'. Say what "
+                        "you WILL produce once you have it - the work comes back to you when "
+                        "they answer."
                     ),
                 },
                 {"type": "clarification_needs_founder", "question": question,
@@ -2670,7 +2715,15 @@ class EmployeeAgent:
                         f"You are {director_name}, {director_role} of the {dept_name} department. "
                         "One of your team members is asking a quick clarifying question about a task "
                         "you just delegated to them. Answer directly and concisely - give them exactly "
-                        "what they need to do excellent work. Be a real director: specific, decisive, brief."
+                        "what they need to do excellent work. Be a real director: specific, decisive, brief.\n\n"
+                        # The same line Alex draws (_make_alex_reply_fn). Without it a director
+                        # could only decide, so a fact nobody had given - a partner's name, a
+                        # date - came back as "use your judgement" and was guessed.
+                        "A JUDGEMENT question - tone, angle, format, which approach - is yours: "
+                        "decide it. A FACT question - a name, date, number, address or decision "
+                        "that is not in the task or the job above - is not yours to invent. For "
+                        "that, reply with exactly this and nothing else:\n"
+                        f"{NEEDS_FOUNDER}: <the specific things the founder has to supply>"
                     ),
                 },
                 {
@@ -3544,9 +3597,19 @@ class EmployeeAgent:
             blocks.append("Team / department memory (past campaigns & learnings):\n" + "\n".join(lines(dept)))
         if mine:
             blocks.append("Your own past work:\n" + "\n".join(lines(mine)))
+        # The founder's corrections to this agent's job (agent_onboarding) are standing
+        # directions, not memory: read whole, every run, ahead of the memory - a correction
+        # that sat in the recency-ranked list above fell out of it after a few tasks.
+        told = ""
+        try:
+            from app.services.company.agent_onboarding import directions_block
+            told = directions_block(self.company_id, self._agent_id)
+        except Exception as e:
+            log.debug(f"founder directions unavailable: {e}")
         if not blocks:
-            return ""
-        return ("MEMORY (context only - for facts, decisions and continuity):\n"
+            return told
+        return ((told + "\n\n" if told else "")
+                + "MEMORY (context only - for facts, decisions and continuity):\n"
                 + "\n".join(blocks)
                 + "\n\nUse memory for FACTS and to stay consistent, but produce THIS "
                 "deliverable fresh from YOUR OWN role's lens. If a teammate already "

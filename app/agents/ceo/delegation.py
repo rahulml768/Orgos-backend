@@ -426,6 +426,33 @@ def _gate_form(data: dict) -> dict:
 class DelegationMixin:
     """Routes out to specialists, directors and multi-team sessions. Mixed into CeoAgent."""
 
+    def _hold_waiting_work(self, out: dict, result: dict, agent, node: dict,
+                           department: str, task: str, finishes: str = "") -> None:
+        """Work that came back waiting on the founder stays open until they answer.
+
+        Held only for work started from a chat - see waiting_work for why, and for what
+        answering it does."""
+        session = getattr(self, "_thread_id", None)
+        try:
+            from app.services.company.waiting_work import close_finished, from_run, note_for_alex
+            row = from_run(self.company_id, result, agent=agent, node=node,
+                           department=department, task=task, session_id=session)
+            if not row and not (result or {}).get("failed"):
+                # Delivered without a gap: whatever this team was waiting on here is done -
+                # and the request Alex named, wherever it was raised.
+                said = getattr(self, "_current_user_message", "") or ""
+                close_finished(self.company_id, department=department,
+                               session_id=session, founder_said=said, request_id=finishes)
+        except Exception as e:
+            log.warning(f"waiting work not held for {node.get('name')}: {e}")
+            row = None
+        if not row:
+            return
+        name = str(node.get("name") or "the team")
+        out["waiting_on_founder"] = {"request_id": row.get("id"),
+                                     "missing": (row.get("payload") or {}).get("missing")}
+        out["instruction"] = (out.get("instruction") or "") + note_for_alex(row, name)
+
     def _make_alex_reply_fn(self, delegated_task: str):
         """Returns a reply callback so a specialist/director can ask Alex one clarifying question.
         Alex uses the cached company snapshot as context to answer decisively."""
@@ -778,6 +805,8 @@ class DelegationMixin:
                 dept_name=dept_name,
             ),
         }
+        self._hold_waiting_work(spec_result, result, sub, specialist, dept["name"], task,
+                                finishes=str(args.get("finishes_request") or ""))
 
         _carry_content_quality(result, spec_result)
 
@@ -1260,6 +1289,8 @@ class DelegationMixin:
                 dept_name=dept["name"],
             ),
         }
+        self._hold_waiting_work(tool_result, result, agent, director, dept["name"], task,
+                                finishes=str(args.get("finishes_request") or ""))
 
         _carry_content_quality(result, tool_result)
 

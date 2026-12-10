@@ -145,13 +145,16 @@ class DepartmentSignalRepository(BaseRepository):
 
     def answer(self, signal_id: str, company_id: str, answer: str) -> dict | None:
         """Alex's answer to an escalation. The director is due to look again at once, so
-        the answer is acted on at the next tick rather than at their old recheck date."""
+        the answer is acted on at the next tick rather than at their old recheck date.
+
+        Only an open request is answered, and only once: answering one that waits on work
+        restarts that work, and a second answer would run it twice."""
         now = datetime.now(timezone.utc).isoformat()
         rows = self._run(self._db.table(self._table)
                          .update({"outcome": "answered", "outcome_note": (answer or "")[:1000],
                                   "recheck_after": now})
                          .eq("id", signal_id).eq("company_id", company_id)
-                         .eq("decision", "escalate"))
+                         .eq("decision", "escalate").is_("outcome", "null"))
         return rows[0] if rows else None
 
     @staticmethod

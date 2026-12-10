@@ -694,6 +694,29 @@ class SocialCopyMixin:
             log.warning("publish-language rewrite left %s post(s) in Hinglish", len(still))
         return posts
 
+    #: The draft's own word on whether it could say what was asked - a named field code
+    #: branches on, not a marker inside the copy. Written into the copy as "Needs your
+    #: input: ...", the gap was rewritten by the editing passes into "Agentra and we need
+    #: your input:" and shipped as a sentence.
+    NEEDS_FIELD = "needs_from_founder"
+    NEEDS_SPEC = ', "needs_from_founder": [str] (each fact the post needs that nobody gave; [] when none)'
+
+    def founder_gap(self, data) -> list[str]:
+        """The facts the draft said it could not write the founder's point without."""
+        if not isinstance(data, dict):
+            return []
+        return [str(n).strip()[:200] for n in (data.get(self.NEEDS_FIELD) or [])
+                if str(n).strip()][:5]
+
+    def founder_gap_error(self, tool: str, gaps: list[str]):
+        """Stop the post here - before anything is stored, edited or illustrated."""
+        return self._err(
+            tool,
+            "The post cannot say what the founder asked without: " + "; ".join(gaps)
+            + ". Nothing was written and no picture was asked for. Ask for it now with "
+            "clarify (about='a_fact_only_the_founder_has'). If you cannot ask, say exactly "
+            "that in your reply, each one on its own line as 'Needs your input: <what it is>'.")
+
     def social_shape_brief(self, *, recent: list[str] | None = None,
                            announcement: bool = False,
                            target_len: int | None = None, topic: str = "") -> str:
@@ -763,7 +786,17 @@ class SocialCopyMixin:
             )
 
         parts: list[str] = [
-            lead
+            # THE FOUNDER'S POINT IS THE POST. Told to assert only what the company has said,
+            # and asked to announce a partner it had not been told the name of, the writer
+            # dropped the partnership and wrote the general pitch - the one thing it did
+            # know. What the founder asked a post to say is the company saying it; a fact
+            # that point needs and nobody gave is marked, and the work waits on that answer.
+            "THE FOUNDER'S POINT IS THE POST. What the founder asked this post to say is "
+            "theirs to say, and so ours. Where saying it needs a fact nobody has given you - "
+            "a name, a date, a number, a decision - do not write around the gap: list that "
+            f"fact in {self.NEEDS_FIELD} and write no post. Never drop the point, and never "
+            "put the general company pitch in its place.\n"
+            + lead
             + self.social_channel_brief() + "\n"
             # A CAP IS NOT A TARGET. "Twitter 280" told the writer where to stop and
             # nothing about where to aim: tweets came out at 114 characters of an

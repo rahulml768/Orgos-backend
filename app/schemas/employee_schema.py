@@ -9,3 +9,7 @@ class EmployeeChatMessageRequest(BaseModel):
 
 class DepartmentStandupRequest(BaseModel):
     department_id: Optional[str] = None
+
+
+class OnboardingCorrectionRequest(BaseModel):
+    note: str

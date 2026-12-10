@@ -366,15 +366,21 @@ class MemoryRepository(BaseRepository):
             return []
 
     def get_agent_memory(self, company_id: str, agent_id: str, limit: int = 4) -> list:
-        """Individual agent's own past work/learnings (recent first)."""
+        """Individual agent's own past work/learnings (recent first).
+
+        Not the founder's directions to the agent or a confirmation of its onboarding: those
+        are read whole through their own path (agent_onboarding), and here they would take
+        a "past work" slot and be dropped again by recency."""
         if not agent_id:
             return []
+        from app.services.company.agent_onboarding import NOT_PAST_WORK
         try:
             return (
                 self._db.table(self._table)
                 .select("content, memory_type, created_at")
                 .eq("company_id", company_id)
                 .eq("agent_id", agent_id)
+                .not_.in_("memory_type", list(NOT_PAST_WORK))
                 .order("created_at", desc=True)
                 .limit(limit)
                 .execute()

@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Depends, Path
-from app.schemas.employee_schema import EmployeeChatMessageRequest, DepartmentStandupRequest
+from fastapi import APIRouter, Depends, Path, Query
+from app.schemas.employee_schema import (EmployeeChatMessageRequest, DepartmentStandupRequest,
+                                         OnboardingCorrectionRequest)
 from app.core.container import container
-from app.core.dependencies import get_current_user_with_session, get_rbac_context, require_permission
+from app.core.dependencies import (get_current_user_with_session, get_rbac_context,
+                                   require_full_access, require_permission)
 from app.core.response import success, error
 from app.core.logger import get_logger
 
@@ -74,6 +76,61 @@ def send_employee_message(
     except ValueError as e:
         return error(str(e), status_code=404)
     return success(data=result)
+
+
+@router.get("/{employee_id}/onboarding")
+def get_employee_onboarding(
+    employee_id: str = Path(...),
+    refresh: bool = Query(False),
+    auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
+):
+    """What this agent was given, what it says it understood, and whether that is confirmed."""
+    require_permission(rbac, "chat.employees")
+    company_id = auth["session"]["active_company_id"]
+    from app.services.company import agent_onboarding
+    try:
+        container.employee_chat.assert_access(company_id, employee_id, rbac)
+    except ValueError as e:
+        return error(str(e), status_code=404)
+    card = agent_onboarding.card(company_id, employee_id, refresh=refresh)
+    if card is None:
+        return error("Employee not found", status_code=404)
+    return success(data=card)
+
+
+@router.post("/{employee_id}/onboarding/confirm")
+def confirm_employee_onboarding(
+    employee_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
+):
+    # Saying what an agent's job is belongs to whoever runs the whole workspace.
+    require_full_access(rbac)
+    company_id = auth["session"]["active_company_id"]
+    from app.services.company import agent_onboarding
+    card = agent_onboarding.confirm(company_id, employee_id)
+    if card is None:
+        return error("Employee not found", status_code=404)
+    return success(data=card)
+
+
+@router.post("/{employee_id}/onboarding/correct")
+def correct_employee_onboarding(
+    body: OnboardingCorrectionRequest,
+    employee_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
+):
+    require_full_access(rbac)
+    company_id = auth["session"]["active_company_id"]
+    if not (body.note or "").strip():
+        return error("Say what to change", status_code=400)
+    from app.services.company import agent_onboarding
+    card = agent_onboarding.correct(company_id, employee_id, body.note)
+    if card is None:
+        return error("Employee not found", status_code=404)
+    return success(data=card)
 
 
 @router.post("/standup")

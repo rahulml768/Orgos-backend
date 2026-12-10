@@ -2050,11 +2050,15 @@ class SocialMediaManager(ContentBaseAgent):
             "beta' or 'in development' is a claim about their roadmap, and if they did "
             "not say it, we do not know it.\n"
             "Return JSON: {\"posts\": [{\"platform\": str, \"copy\": str, \"hashtags\": str, "
-            "\"format\": str, \"char_count\": str, \"cta\": str}]}",
+            "\"format\": str, \"char_count\": str, \"cta\": str}]" + self.NEEDS_SPEC + "}",
             # No earlier posts recalled for news or an introduction: see the source line above.
             recall_query="" if faithful else f"social posts {topic}",
             max_tokens=2800, writing="draft", critique_copy=False,
         )
+        gaps = self.founder_gap(data)
+        if gaps:
+            log.info(f"post needs the founder first: {gaps}")
+            return self.founder_gap_error("adapt_posts_for_platforms", gaps)
         generated = data.get("posts") if isinstance(data, dict) else None
         posts = [p for p in (generated if isinstance(generated, list) else [])
                  if isinstance(p, dict) and isinstance(p.get("copy"), str) and p["copy"].strip()]

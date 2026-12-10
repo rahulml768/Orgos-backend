@@ -199,6 +199,10 @@ class WriterFormatsMixin:
             recall_query=f"social posts {topic} brand voice",
             max_tokens=2800, writing="draft", critique_copy=False,
         )
+        gaps = self.founder_gap(data)
+        if gaps:
+            log.info(f"posts need the founder first: {gaps}")
+            return self.founder_gap_error("write_social_posts", gaps)
         posts = data.get("posts") or []
         if not posts:
             return self._empty_llm("write_social_posts")
@@ -275,7 +279,7 @@ class WriterFormatsMixin:
             f"{brand}"
             "Return JSON: {\"posts\": [{\"platform\": str, \"post_number\": int, "
             "\"copy\": str, \"hashtags\": str, \"cta\": str, \"format_hint\": str "
-            "(e.g. carousel, single image, text-only, video)}]}"
+            "(e.g. carousel, single image, text-only, video)}]" + self.NEEDS_SPEC + "}"
         )
 
     @staticmethod
