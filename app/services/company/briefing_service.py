@@ -392,7 +392,7 @@ class BriefingService:
         llm_text = (self._llm_briefing(structured, prior=prior)
                     if data["has_content"] else None)
         if llm_text:
-            llm_text = self._without_copied_times(llm_text, structured) or None
+            llm_text = self._without_copied_times(self._without_empty_items(llm_text), structured) or None
         if llm_text:
             llm_text = self._top_needs(llm_text)
         body = llm_text or self._template_briefing(data)
@@ -475,6 +475,25 @@ class BriefingService:
             if text:
                 out[kind] = text
         return {kind: out[kind] for kind in self.CARRIED_KINDS if kind in out}
+
+    #: An item that only says there is nothing: "- (No new work confirmed as started today.)".
+    _EMPTY_ITEM = re.compile(r"^\s*[-•]?\s*\*?\(\s*(?:no|none|nothing)\b[^)]*\)\*?\.?\s*$", re.I)
+
+    @classmethod
+    def _without_empty_items(cls, text: str) -> str:
+        """Drop items that say there is nothing, and a heading they leave with no item under it."""
+        lines = (text or "").splitlines()
+        keep = [not cls._EMPTY_ITEM.match(ln) for ln in lines]
+        for i, ln in enumerate(lines):
+            s = ln.strip()
+            if not (s.startswith("*") and s.endswith("*") and len(s) > 2):
+                continue
+            j, emptied = i + 1, False
+            while j < len(lines) and (not lines[j].strip() or not keep[j]):
+                emptied, j = emptied or not keep[j], j + 1
+            if emptied and not re.match(r"^\s*[-•]\s", lines[j] if j < len(lines) else ""):
+                keep[i] = False
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(ln for ln, k in zip(lines, keep) if k))
 
     #: A time as the team records say it: "yesterday 21:06", "today 09:12", "2 days ago 18:40".
     _SPOKEN_TIME = re.compile(r"\b(?:today|yesterday|\d+\s+days\s+ago)\s+\d{1,2}:\d{2}\b", re.I)

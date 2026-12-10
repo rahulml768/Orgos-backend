@@ -1839,9 +1839,15 @@ class ProactiveService:
         if site and self._site_health_is_news(company_id, site):
             issues = ", ".join(f"{o.get('issue')} (+{o.get('savings_ms')}ms)"
                                for o in (site.get("top_opportunities") or [])[:3])
+            before = self._site_health_before(company_id)
+            # Raised again after the cooldown, the same 94/100 read as news and Alex offered the CSS plan he had already written.
+            same = (before and before[1] is not None and site.get("performance_score") is not None
+                    and abs(float(site["performance_score"]) - before[1]) < self.SITE_HEALTH_SCORE_DELTA)
             lines.append(f"- [our site] {site.get('url')} - performance "
                          f"{site.get('performance_score')}/100, LCP {site.get('lcp')}, "
-                         f"CLS {site.get('cls')}" + (f"; fixable: {issues}" if issues else ""))
+                         f"CLS {site.get('cls')}" + (f"; fixable: {issues}" if issues else "")
+                         + (f" - UNCHANGED since {before[0]}, when it was already raised: not news, and work "
+                            f"already made for it is not made again" if same else ""))
             self._remember_site_health(company_id, site)
         return "OUTSIDE SIGNALS (what moved lately):\n" + "\n".join(lines) if lines else ""
 
@@ -1875,6 +1881,18 @@ class ProactiveService:
         except Exception as e:
             log.debug(f"site health novelty check skipped: {e}")
             return True
+
+    def _site_health_before(self, company_id: str) -> tuple[str, float | None] | None:
+        """(day, score) the site's health was last raised, or None."""
+        try:
+            rows = self._memory.get_by_type(company_id, "site_health_raised", limit=1)
+            day, _, score = str((rows or [{}])[0].get("content") or "").strip().partition("|")
+            if not day or not score:
+                return None
+            return day, (float(score) if score.strip() not in ("", "None") else None)
+        except Exception as e:
+            log.debug(f"site health before unreadable: {e}")
+            return None
 
     def _remember_site_health(self, company_id: str, site: dict) -> None:
         try:

@@ -111,6 +111,9 @@ class TemporalRepository(BaseRepository):
                 self._db.table(self._table)
                 .select("subject, detail, kind, observed_at, source")
                 .eq("company_id", company_id)
+                # An event's date is when it happens, not when anything moved: once passed, a 30 Nov
+                # "target 6 Dec (6 days away)" came back on 10 Dec as the newest change.
+                .or_("kind.is.null,kind.neq.event")
                 .lte("observed_at", datetime.now(timezone.utc).isoformat())
                 .order("observed_at", desc=True)
                 .limit(limit)

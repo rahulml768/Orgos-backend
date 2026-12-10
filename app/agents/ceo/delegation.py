@@ -97,6 +97,14 @@ _REWARD_WORD = re.compile(r"(?i)\b(?:giveaways?|prizes?|rewards?|perks?|discount
                           r"gifts?|bonus(?:es)?|swag|raffle)\b|enters? you")
 
 
+def _work_item_state(result: dict, connect_suggestions: list, artifacts: list, assets: list) -> dict:
+    """Written after the team answered: a delivered run is done - "in_progress" left every chat request open for weeks."""
+    if _delegation_outcome(result, connect_suggestions, artifacts, assets) != "delivered":
+        return {"status": "in_progress"}
+    from datetime import datetime, timezone
+    return {"status": "done", "completed_at": datetime.now(timezone.utc).isoformat()}
+
+
 def work_title(dept_name: str, task: str, limit: int = 90) -> str:
     """A card title for delegated work: the first sentence of the request, cut at a word, never mid-word."""
     text = " ".join(str(task or "").split())
@@ -728,7 +736,7 @@ class DelegationMixin:
             row = self._tasks.create(self.company_id, {
                 "title": work_title(dept["name"], task),
                 "description": task,
-                "status": "in_progress",
+                **_work_item_state(result, connect_suggestions, artifacts, generated_assets),
                 "workspace_status": "active",
                 "source": "delegation",
                 "assigned_to": specialist.get("name"),
@@ -1208,7 +1216,7 @@ class DelegationMixin:
             row = self._tasks.create(self.company_id, {
                 "title": work_title(dept["name"], task),
                 "description": task,
-                "status": "in_progress",
+                **_work_item_state(result, connect_suggestions, artifacts, generated_assets),
                 "workspace_status": "active",
                 "source": "delegation",
                 "assigned_to": director.get("name"),

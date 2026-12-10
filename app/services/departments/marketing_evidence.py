@@ -43,7 +43,9 @@ def summary(record: dict) -> str:
             elif (step.get('status') == 'done' and str(returned.get('when') or '').startswith(('today', 'yesterday'))):
                 links = returned.get('file_links') or []
                 details = '; '.join(f'[{(link.get("label") or link["name"]).replace("[", "").replace("]", "")}]({link["url"]})' for link in links)
-                prepared.append(f'- {title}' + (f' — {details}' if details else ' — completed step recorded; no verified file link available.'))
+                where = (f' — {details}' if details else f' — [read it in the chat]({returned["chat_url"]})'
+                         if returned.get('chat_url') else ' — completed step recorded; no verified file link available.')
+                prepared.append(f'- {title}' + where)
             if returned.get('needs_founder') and (step.get('status') != 'done' or returned.get('approvals')):
                 asks.append(f'- {title}: {returned["needs_founder"]}')
             for approval in returned.get('approvals') or []:

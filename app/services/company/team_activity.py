@@ -110,6 +110,11 @@ def _one_title(titles: list[str]) -> str:
     return "".join("/".join(dict.fromkeys(p[i] for p in parts)) for i in range(len(parts[0])))
 
 
+def _chat_url(payload, frontend_url: str) -> str | None:
+    session = ((((payload or {}).get("delivery") or {}).get("refs") or {}).get("chat") or {}).get("session_id")
+    return f"{frontend_url.rstrip('/')}/chat/{session}" if session else None
+
+
 def _only_waiting_approvals(request: dict) -> bool:
     """A question that only says approvals are waiting: its count froze the day it was asked; the live list says it."""
     from app.services.departments.marketing import WAITING
@@ -193,6 +198,8 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
                     "needs_founder": _short(result.get("needs_founder"), 200),
                     "file_links": file_links(company_id, team.get('files') or [], FRONTEND_URL),
                     "approval_ids": [a['id'] for a in (sig.get('payload') or {}).get('approvals') or [] if a.get('id')],
+                    # Where the team's reply was posted: work written into it has no file to link.
+                    "chat_url": _chat_url(sig.get("payload"), FRONTEND_URL),
                 }
             steps.append(row)
         if wanted and not steps:

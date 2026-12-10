@@ -127,3 +127,68 @@ def test_posts_for_review_are_checked_for_an_approval():
     import inspect
     from app.services.company import initiative_runner
     assert "the posts in Approvals" in inspect.getsource(initiative_runner.what_was_delivered)
+
+
+def test_a_passed_event_is_not_what_moved_lately():
+    from app.repositories.temporal_repository import TemporalRepository
+    calls = []
+
+    class Chain:
+        def __getattr__(self, name):
+            return lambda *a, **k: (calls.append((name, a)), self)[1]
+
+        def execute(self):
+            return type("R", (), {"data": []})()
+
+    repo = TemporalRepository.__new__(TemporalRepository)
+    repo._db, repo._table = type("DB", (), {"table": lambda self, t: Chain()})(), "temporal_memory"
+    repo.recent("co")
+    assert ("or_", ("kind.is.null,kind.neq.event",)) in calls
+
+
+def test_an_item_that_says_nothing_goes_with_its_heading():
+    from app.services.company.briefing_service import BriefingService
+    text = "*Needs you*\n- Approve the posts\n\n*Next*\n- (No new work confirmed as started today.)\n\nApprove them now."
+    out = BriefingService._without_copied_times(BriefingService._without_empty_items(text), "")
+    assert "*Next*" not in out and "No new work" not in out
+    assert "*Needs you*" in out and "Approve them now." in out
+
+
+def test_an_unchanged_site_score_raised_again_says_it_is_not_news(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.services.analytics import opportunity_service
+    from app.services.company.proactive_service import ProactiveService
+    site = {"url": "https://site.example", "performance_score": 94, "lcp": "1.4 s", "cls": 0,
+            "top_opportunities": [{"issue": "Reduce unused CSS", "savings_ms": 150}]}
+    monkeypatch.setattr(opportunity_service.OpportunityService, "__init__", lambda self: None)
+    monkeypatch.setattr(opportunity_service.OpportunityService, "gather", lambda self, *a, **k: {"site_health": site})
+    day = (datetime.now(timezone.utc) - timedelta(days=6)).strftime("%Y-%m-%d")
+    svc = ProactiveService.__new__(ProactiveService)
+    svc._memory = type("M", (), {"get_by_type": lambda self, *a, **k: [{"content": f"{day}|94"}],
+                                 "save": lambda self, *a, **k: None})()
+    out = svc._outside("co")
+    assert "94/100" in out and f"UNCHANGED since {day}" in out
+    svc._memory = type("M", (), {"get_by_type": lambda self, *a, **k: [{"content": f"{day}|70"}],
+                                 "save": lambda self, *a, **k: None})()
+    assert "UNCHANGED" not in svc._outside("co")
+
+
+def test_a_chat_request_whose_work_came_back_is_done_not_in_progress():
+    from app.agents.ceo.delegation import _work_item_state
+    done = _work_item_state({"output": "Here is the post: ..."}, [], [], [])
+    assert done["status"] == "done" and done["completed_at"]
+    assert _work_item_state({"output": "x", "failed": True}, [], [], []) == {"status": "in_progress"}
+    waiting = _work_item_state({"output": ""}, [{"provider": "twitter"}], [], [])
+    assert waiting == {"status": "in_progress"}
+
+
+def test_work_written_into_the_reply_links_to_the_chat():
+    from app.services.company.team_activity import _chat_url
+    from app.services.departments.marketing_evidence import summary
+    url = _chat_url({"delivery": {"refs": {"chat": {"session_id": "s1"}}}}, "https://app.example/")
+    assert url == "https://app.example/chat/s1"
+    assert _chat_url({}, "https://app.example") is None
+    text = summary({"missions": [{"steps": [{"owner": "Marketing", "status": "done", "title": "Forecast template",
+                                             "returned": {"when": "yesterday 00:01", "chat_url": url}}]}]})
+    assert "[read it in the chat](https://app.example/chat/s1)" in text
+    assert "no verified file link" not in text
