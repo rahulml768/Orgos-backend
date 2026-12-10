@@ -365,6 +365,16 @@ class MemoryRepository(BaseRepository):
             log.warning(f"get_department_memory failed: {e}")
             return []
 
+    def of_type(self, company_id: str, memory_type: str, limit: int = 10) -> list:
+        """The newest memories of one kind for a company, content only."""
+        try:
+            return (self._db.table(self._table).select("content, created_at")
+                    .eq("company_id", company_id).eq("memory_type", memory_type)
+                    .order("created_at", desc=True).limit(limit).execute().data or [])
+        except Exception as e:
+            log.warning(f"memories of type {memory_type} unavailable: {e}")
+            return []
+
     def get_agent_memory(self, company_id: str, agent_id: str, limit: int = 4) -> list:
         """Individual agent's own past work/learnings (recent first).
 

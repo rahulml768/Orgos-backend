@@ -303,6 +303,27 @@ class SocialCopyMixin:
         said_now = str(getattr(job, "request", "") or "").strip()
         if said_now:
             parts.append("WHAT THE FOUNDER SAID IN THIS REQUEST:\n" + said_now[:2000])
+        # And what they said earlier in the same conversation, also in their own words: a reply
+        # that gives the partner's name is read with the ask it answers, or the announcement it
+        # completes is a claim nobody made.
+        said_before = [str(r).strip() for r in (getattr(job, "earlier_requests", None) or [])
+                       if str(r).strip()]
+        if said_before:
+            parts.append("WHAT THE FOUNDER SAID EARLIER IN THIS CONVERSATION:\n"
+                         + "\n".join(f"- {r[:600]}" for r in said_before[-4:]))
+        # What they answered when the team stopped and asked (waiting_work): their words, kept.
+        # Measured: given a partner's name and date, the post said them, and this check - which
+        # did not count the founder's answers - cut the partnership out as a claim, leaving the
+        # general pitch. That was the "generic post" the founder kept getting.
+        try:
+            from app.repositories.memory_repository import MemoryRepository
+            from app.services.company.waiting_work import FOUNDER_ANSWER
+            answered = MemoryRepository().of_type(self.company_id, FOUNDER_ANSWER, limit=10)
+            if answered:
+                parts.append("WHAT THE FOUNDER ANSWERED WHEN THE TEAM ASKED:\n" + "\n".join(
+                    f"- {str(r.get('content') or '')[:400]}" for r in answered))
+        except Exception as e:
+            log.debug(f"founder's answers unavailable to the judge: {e}")
         # The site's own words, second: the writer is given them, so the judge must hold them
         # too, or every line taken from the site is cut as a claim nobody made. Saved copy
         # only - a check that runs on every post does not wait on a browser.
@@ -699,7 +720,11 @@ class SocialCopyMixin:
     #: input: ...", the gap was rewritten by the editing passes into "Agentra and we need
     #: your input:" and shipped as a sentence.
     NEEDS_FIELD = "needs_from_founder"
-    NEEDS_SPEC = ', "needs_from_founder": [str] (each fact the post needs that nobody gave; [] when none)'
+    # Measured: given the partner's name and the date, the writer still listed what the partner
+    # does, the year and a call to action, and wrote nothing - asked for "what the post needs",
+    # it listed what would make it fuller. So the field names the narrower thing.
+    NEEDS_SPEC = (', "needs_from_founder": [str] (only a fact the founder\'s point cannot be said '
+                  'without, that nobody gave; [] when the post can be written from what you have)')
 
     def founder_gap(self, data) -> list[str]:
         """The facts the draft said it could not write the founder's point without."""
@@ -794,7 +819,9 @@ class SocialCopyMixin:
             "THE FOUNDER'S POINT IS THE POST. What the founder asked this post to say is "
             "theirs to say, and so ours. Where saying it needs a fact nobody has given you - "
             "a name, a date, a number, a decision - do not write around the gap: list that "
-            f"fact in {self.NEEDS_FIELD} and write no post. Never drop the point, and never "
+            f"fact in {self.NEEDS_FIELD} and write no post. Only a fact the point cannot be "
+            "said without counts: a detail that would only make the post fuller is not "
+            "missing - write the post from what you have. Never drop the point, and never "
             "put the general company pitch in its place.\n"
             + lead
             + self.social_channel_brief() + "\n"

@@ -435,12 +435,13 @@ class DelegationMixin:
         session = getattr(self, "_thread_id", None)
         try:
             from app.services.company.waiting_work import close_finished, from_run, note_for_alex
+            said = getattr(self, "_current_user_message", "") or ""
             row = from_run(self.company_id, result, agent=agent, node=node,
-                           department=department, task=task, session_id=session)
+                           department=department, task=task, session_id=session,
+                           founder_said=said)
             if not row and not (result or {}).get("failed"):
                 # Delivered without a gap: whatever this team was waiting on here is done -
                 # and the request Alex named, wherever it was raised.
-                said = getattr(self, "_current_user_message", "") or ""
                 close_finished(self.company_id, department=department,
                                session_id=session, founder_said=said, request_id=finishes)
         except Exception as e:

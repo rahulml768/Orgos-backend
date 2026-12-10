@@ -102,7 +102,7 @@ def test_stopped_work_is_held_as_an_open_request_with_everything_needed_to_resum
         == saved["reason"]
     assert saved["payload"] == {"agent_id": "n1", "role": "social_media_manager", "name": "Quinn",
                                 "task": "Write the post.", "missing": "the partner's name",
-                                "session_id": "thread-1"}
+                                "session_id": "thread-1", "founder_said": ""}
 
 
 def test_the_same_stop_retried_is_one_question_and_work_outside_a_chat_is_not_held(monkeypatch):
@@ -183,6 +183,7 @@ def test_answering_hands_the_task_back_with_the_answer_and_posts_into_its_chat(m
 
         def run(self, task):
             ran["task"] = task
+            ran["job"] = (self._job.request, list(self._job.earlier_requests))
             ran["flags"] = {k: getattr(self, k, None) for k in ("_hold_sends", "_drafts_allowed")}
             ran["director"] = getattr(self, "_director_name", None)
             return {"output": "Here is the post: we are partnering with Acme."}
@@ -192,7 +193,8 @@ def test_answering_hands_the_task_back_with_the_answer_and_posts_into_its_chat(m
     request = {"id": "req-1", "kind": ww.WORK_WAITING,
                "payload": {"role": "social_media_manager", "name": "Quinn",
                            "task": "Write the post.", "missing": "the partner's name",
-                           "session_id": "thread-1"}}
+                           "session_id": "thread-1",
+                           "founder_said": "Announce our new partner on LinkedIn"}}
     ww._finish("co", request, "Acme", {"name": "Quinn", "role": "social_media_manager"},
                {"_hold_sends": True, "_drafts_allowed": False}, reply_fn=lambda q: "ok")
     assert ran["task"].startswith("Write the post.")
@@ -200,6 +202,8 @@ def test_answering_hands_the_task_back_with_the_answer_and_posts_into_its_chat(m
     assert "THE FOUNDER HAS NOW ANSWERED: Acme" in ran["task"]
     assert ran["flags"] == {"_hold_sends": True, "_drafts_allowed": False}
     assert ran["director"] == "Alex"
+    # The founder's own words go in as the job's request: what the claim check counts as said.
+    assert ran["job"][0] == "Acme" and "Announce our new partner" in ran["job"][1][0]
     session, body, meta = posted[0]
     assert session == "thread-1" and "Quinn picked this back up" in body and "Acme" in body
     assert meta["resumed_work"]["status"] == "done" and meta["unprompted"] is True
@@ -460,3 +464,32 @@ def test_waiting_work_is_not_counted_done_and_its_item_closes_when_the_work_does
     ww.close_task("co", {"task_id": "task-1"})
     ww.close_task("co", {})
     assert closed == [("task-1", "done")]
+
+
+def test_the_founder_s_words_and_answers_count_as_what_the_company_said(monkeypatch):
+    # Measured: given the partner's name and date, the post said them, and the claim check -
+    # which read only the founder's current message - cut the partnership out, leaving the
+    # general pitch. That was the "generic post".
+    from app.agents.job_file import JobFile
+    from app.agents.marketing.social_copy import SocialCopyMixin
+
+    class Writer(SocialCopyMixin):
+        company_id = "co"
+
+        def _brand_profile_block(self):
+            return ""
+
+    monkeypatch.setattr("app.repositories.agent_repository.AgentRepository.get_company",
+                        lambda self, co: {})
+    monkeypatch.setattr("app.services.content.site_story.story_block", lambda *a, **k: "")
+    monkeypatch.setattr("app.services.content.founder_voice.as_source", lambda co: "")
+    monkeypatch.setattr("app.repositories.memory_repository.MemoryRepository.of_type",
+                        lambda self, co, kind, limit=10: [{"content": "partner name: Northgate Analytics"}]
+                        if kind == ww.FOUNDER_ANSWER else [])
+    w = Writer()
+    w._job = JobFile("It is Northgate Analytics, live on 20 January.",
+                     earlier_requests=["Announce our new distribution partnership on LinkedIn."])
+    sources = w.claim_sources()
+    assert "WHAT THE FOUNDER SAID IN THIS REQUEST:\nIt is Northgate Analytics" in sources
+    assert "Announce our new distribution partnership on LinkedIn." in sources
+    assert "WHAT THE FOUNDER ANSWERED WHEN THE TEAM ASKED:\n- partner name: Northgate Analytics" in sources

@@ -52,7 +52,7 @@ def missing_in(output: str) -> list[str]:
 
 
 def from_run(company_id: str, result: dict, *, agent, node: dict, department: str,
-             task: str, session_id: str | None) -> dict | None:
+             task: str, session_id: str | None, founder_said: str = "") -> dict | None:
     """After a hand-off: hold the work open if it came back waiting on the founder."""
     # The agent's own lines say it best; the director's short list stands in when there are
     # none. Both together said the same two things twice, in different words.
@@ -63,7 +63,8 @@ def from_run(company_id: str, result: dict, *, agent, node: dict, department: st
     if not missing:
         return None
     return record(company_id, node=node, agent_id=node.get("id"), department=department,
-                  task=task, missing="; ".join(missing), session_id=session_id)
+                  task=task, missing="; ".join(missing), session_id=session_id,
+                  founder_said=founder_said)
 
 
 def close_finished(company_id: str, *, department: str, session_id: str | None,
@@ -138,7 +139,7 @@ def _label(name: str, role: str) -> str:
 
 
 def record(company_id: str, *, node: dict, agent_id, department: str, task: str,
-           missing: str, session_id: str | None) -> dict | None:
+           missing: str, session_id: str | None, founder_said: str = "") -> dict | None:
     """Open a request for this stopped work; the existing one if it is already open."""
     if not session_id or not task.strip() or not missing.strip():
         return None
@@ -164,7 +165,10 @@ def record(company_id: str, *, node: dict, agent_id, department: str, task: str,
         "acted_on": [],
         "payload": {"agent_id": str(agent_id or node.get("id") or ""), "role": role,
                     "name": name, "task": task, "missing": missing.strip()[:600],
-                    "session_id": session_id},
+                    "session_id": session_id,
+                    # Their own words, kept for the run that finishes this: the task above is
+                    # Alex's brief, and only the founder's words count as what the company said.
+                    "founder_said": " ".join(str(founder_said or "").split())[:2000]},
     })
 
 
@@ -201,6 +205,12 @@ def _finish(company_id: str, request: dict, answer: str, node: dict,
         from app.agents.ceo.delegation_result import _harvest_artifacts
         agent = agent_for(company_id, node, depth=1)
         agent._chat_session_id = session_id
+        # The founder's answer and the ask it completes, as the founder's own words: every
+        # check of what the company may say reads the job file's request, and without one the
+        # answer this run exists to use was cut out of the work as a claim nobody made.
+        from app.agents.job_file import JobFile
+        asked = str(payload.get("founder_said") or "").strip()
+        agent._job = JobFile(answer, earlier_requests=[asked] if asked else [])
         for key, value in flags.items():
             setattr(agent, key, value)
         if reply_fn is not None:
