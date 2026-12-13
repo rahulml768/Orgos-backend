@@ -4730,8 +4730,29 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
              "viz_type": "org_chart", "spec": spec},
         )
 
+    #: Rows a list tool shows when nothing narrower was asked for.
+    LIST_ROWS = 20
+    _TASK_OVER = frozenset({"completed", "done", "cancelled"})
+    _APPROVAL_STATUSES = frozenset({"pending", "approved", "rejected", "expired", "cancelled"})
+
+    @staticmethod
+    def _cut_short(shown: int, total: int, what: str) -> dict:
+        """What the model must be told when the list it holds is not the whole list.
+
+        Measured: the founder asked what was waiting for approval. Five were; the newest
+        twenty approvals of any status held two of them, with no mark that more existed, and
+        the reply said "those are the only items awaiting your sign-off"."""
+        if shown >= total:
+            return {}
+        return {"not_shown": total - shown,
+                "instruction": (f"This lists {shown} of {total} {what}. Never present it as all "
+                                "of them: say how many more there are, or ask again with a status.")}
+
     def _get_tasks(self, args: dict) -> tuple[dict, dict]:
         tasks = self._tasks.get_by_company(self.company_id, args.get("status"))
+        # Unfinished work first (the sort keeps newest-first inside each half), so what is cut
+        # off the end is what is already over.
+        tasks = sorted(tasks, key=lambda t: t.get("display_status", t.get("status")) in self._TASK_OVER)
         summary = [
             {
                 "id": t["id"],
@@ -4745,10 +4766,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "due_date": t.get("due_date"),
                 "is_overdue": t.get("is_overdue", False),
             }
-            for t in tasks[:20]
+            for t in tasks[:self.LIST_ROWS]
         ]
         return (
-            {"tasks": summary, "total": len(tasks)},
+            {"tasks": summary, "total": len(tasks), **self._cut_short(len(summary), len(tasks), "tasks")},
             {"type": "tasks_fetched", "count": len(tasks)},
         )
 
@@ -4842,14 +4863,36 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         return None
 
     def _get_approvals(self, args: dict) -> tuple[dict, dict]:
-        approvals = self._approvals.get_by_company(self.company_id, args.get("status"))
+        # A status no approval ever has ("open", "waiting") would match nothing and read as
+        # "nothing is waiting", so it is treated as not given.
+        status = str(args.get("status") or "").strip().lower()
+        status = status if status in self._APPROVAL_STATUSES else None
+        if status:
+            approvals = self._approvals.get_by_company(self.company_id, status)
+        else:
+            # Asked for on their own: among everything ever decided, an old one that still
+            # waits sits below the newest rows and is never fetched.
+            waiting = self._approvals.get_by_company(self.company_id, "pending")
+            have = {a["id"] for a in waiting}
+            approvals = waiting + [a for a in self._approvals.get_by_company(self.company_id)
+                                   if a["id"] not in have]
+        pending = sum(1 for a in approvals if a["status"] == "pending")
         summary = [
-            {"id": a["id"], "title": a["title"], "status": a["status"]}
-            for a in approvals[:20]
+            {"id": a["id"], "title": a["title"], "status": a["status"],
+             "asked_on": str(a.get("created_at") or "")[:10] or None}
+            for a in approvals[:max(self.LIST_ROWS, pending)]
         ]
+        result = {"approvals": summary, "total": len(approvals),
+                  **self._cut_short(len(summary), len(approvals), "approvals")}
+        if pending:
+            result["waiting_for_decision"] = pending
+            result["instruction"] = " ".join(filter(None, [
+                f"{pending} are waiting for a decision and are listed first. Asked what is "
+                f"waiting, name all {pending}; the others are already decided.",
+                result.get("instruction")]))
         return (
-            {"approvals": summary, "total": len(approvals)},
-            {"type": "approvals_fetched", "count": len(approvals)},
+            result,
+            {"type": "approvals_fetched", "count": pending if not status else len(approvals)},
         )
 
     def _recall_brand_profile_dict(self) -> dict | None:
@@ -6333,6 +6376,18 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 model=GEMINI_MODEL, **kwargs)
         return await get_async_groq().chat.completions.create(model=GROQ_MODEL, **kwargs)
 
+    @staticmethod
+    def _untold(reply: str, actions: list) -> list[str]:
+        """The `tell_founder` lines of this turn's hand-offs that the reply does not carry."""
+        flat = lambda s: re.sub(r"[^a-z0-9]+", " ", str(s or "").lower()).strip()  # noqa: E731
+        said, out = flat(reply), []
+        for a in actions or []:
+            lines = a.get("tell_founder") if isinstance(a, dict) else None
+            for line in ([lines] if isinstance(lines, str) else lines or []):
+                if flat(line) and flat(line) not in said and line not in out:
+                    out.append(line)
+        return out
+
     async def _stream_finalize(self, user_message: str, reply: str, actions: list) -> list[dict]:
         """
         Streaming counterpart of _finalize_reply. The reply text is already sent,
@@ -6389,6 +6444,12 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             if not getattr(self, "_tools_override", None):
                 reply += caveat
                 events.append({"type": "token", "content": caveat})
+
+        # What the team said the founder must know, if the reply left it out. Measured: "it is NOT
+        # in your approvals yet" came back with the post and the reply showed the post alone.
+        for line in self._untold(reply, actions):
+            reply += f"\n\n{line}"
+            events.append({"type": "token", "content": f"\n\n{line}"})
 
         flags = self._detect_anomalies(reply, actions)
         if flags:

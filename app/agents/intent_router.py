@@ -1943,6 +1943,9 @@ class IntentRouter:
             "[] when everything is placed. "
             "Ordinary words are placed, and so is a name the founder is plainly giving to "
             "something new - and so is a web address they typed: it points at a real place. "
+            "A public platform, product or company that people know by that name is placed too, "
+            "however short the name and whether or not this company uses it: take it as the one "
+            "the rest of the sentence points to. "
             + (f"This company is {' / '.join(getattr(self, '_own_names', []))}: its own name "
                "and site are always placed. " if getattr(self, "_own_names", None) else "")
             + "List only what the work would hinge on.\n"
@@ -2999,10 +3002,14 @@ class IntentRouter:
         # to ask about the old project's new address and our own - the two facts the post was about -
         # and the founder got "which site should it reference?" instead of a post. An address
         # names a real place; whoever does the work reads it.
+        # NOR IS A PLATFORM'S NAME. "Write one post for X" was held three runs in three to ask
+        # what X is - the founder's plainest request, answered with a question.
+        from app.services.content.social_channel_strategy import names_a_platform
         own = {n.lower() for n in getattr(self, "_own_names", None) or []}
         unplaced = [str(u).strip() for u in (data.get("unplaced") or [])
                     if isinstance(u, str) and str(u).strip()
                     and not _WEB_ADDRESS.fullmatch(str(u).strip())
+                    and not names_a_platform(str(u))
                     and str(u).strip().lower() not in own][:3]
         if unplaced and action in ("delegate", "coordinate", "propose_workflow", "provision_agent"):
             return RouteDecision(action="ask_meaning", options=readings or None,

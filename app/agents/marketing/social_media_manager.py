@@ -1458,6 +1458,10 @@ class SocialMediaManager(ContentBaseAgent):
             output = self._say_what_became_of_the_picture(output)
         except Exception as e:
             log.warning(f"turn-end picture line skipped: {e}")
+        try:
+            output = self._leave_for_sign_off(output, actions)
+        except Exception as e:
+            log.warning(f"turn-end sign-off skipped: {e}")
         return super()._result(output, actions, delegations)
 
     #: Actions a turn that only wrote posts can carry. Anything else - a queue, a strategy,
@@ -1709,14 +1713,18 @@ class SocialMediaManager(ContentBaseAgent):
                     "schedule - did they ask for the post to be published, scheduled, queued or "
                     "planned on a calendar, in any language? Asking for a post to be written or "
                     "drafted is not asking for a schedule.\n"
+                    "sign_off - did they ask for the finished post to be left waiting for their "
+                    "approval, as something they will approve or turn down? Asking only to see "
+                    "or be shown a draft is not that. Saying it must not be published yet does "
+                    "not change the answer.\n"
                     "post - did they ask for one or more social media posts to be written?\n"
                     "introduce - are they asking for a post that introduces or launches THEIR "
                     "OWN company or product: who it is and what it does?\n"
-                    'Return JSON: {"news": true|false, "schedule": true|false, "post": true|false, '
-                    '"introduce": true|false}',
+                    'Return JSON: {"news": true|false, "schedule": true|false, '
+                    '"sign_off": true|false, "post": true|false, "introduce": true|false}',
                     f"THE FOUNDER'S REQUEST:\n{said[:2000]}", max_tokens=600)
                 if isinstance(out, dict):
-                    intent = {k: out[k] for k in ("news", "schedule", "post", "introduce")
+                    intent = {k: out[k] for k in ("news", "schedule", "sign_off", "post", "introduce")
                               if isinstance(out.get(k), bool)}
             except Exception as e:
                 log.info(f"could not read the founder's intent: {e}")
@@ -1772,6 +1780,84 @@ class SocialMediaManager(ContentBaseAgent):
         return (self._founder_intent().get("news") is True
                 and not self.brief_rules_out_announcement(f"{self._founder_request()}\n{topic}"))
 
+    _RAISES_APPROVAL = frozenset({"schedule_social_post", "submit_campaign_for_approval"})
+
+    def _leave_for_sign_off(self, output: str, actions: list) -> str:
+        """The founder asked for the post to wait for their approval: put it there and say so.
+
+        Measured: "show me the draft and put it up for my approval" came back with the draft
+        and nothing in Approvals, and nobody said so. Done at the end of the turn, from the
+        posts as shown, because the agent loop does not reliably take the last step itself."""
+        if (self._founder_intent().get("sign_off") is not True
+                or getattr(self, "_approval_raised", False)):
+            return output
+        posts = [p for p in (getattr(self, "_preview_this_turn", None) or [])
+                 if isinstance(p, dict) and str(p.get("copy") or "").strip()]
+        if not posts:
+            return output
+        packed = [{"platform": p.get("platform"), "post_copy": p["copy"],
+                   "asset_id": p.get("asset_id")} for p in posts]
+        many = len(packed) > 1
+
+        def queue(rows: list) -> tuple[dict, dict | None]:
+            out = (self._schedule_social_post(rows[0]) if not many else
+                   self._submit_campaign_for_approval(
+                       {"campaign": (self._task or "Social posts").strip()[:80], "posts": rows}))
+            got, act = out if isinstance(out, tuple) and len(out) == 2 else (out, None)
+            return (got if isinstance(got, dict) else {}), act
+
+        result, action = queue(packed)
+        no_picture = ""
+        if not result.get("approval_id") and any(p["asset_id"] for p in packed):
+            # A picture that cannot be attached must not cost the approval they asked for.
+            log.warning(f"queueing without the picture: {result.get('error')}")
+            result, action = queue([{**p, "asset_id": None} for p in packed])
+            no_picture = " The picture could not be attached, so this is the text only."
+        left_out = [s for s in (result.get("skipped") or []) if isinstance(s, dict)]
+        if not result.get("approval_id"):
+            why = str(result.get("error") or "it could not be queued").strip().rstrip(".")
+            log.warning(f"sign-off asked for and not raised: {why}")
+            line = f"This is saved as a draft, but it is NOT in your approvals yet: {why}."
+            action = {"type": "sign_off_not_raised", "agent": self.ROLE}
+        else:
+            when = str(result.get("when_local") or "").strip()
+            line = (f"{'These are' if many else 'This is'} waiting in your Approvals. "
+                    "Nothing goes out unless you approve"
+                    + (f"; if you do, it is posted {when}." if when and not many else ".")
+                    + no_picture)
+            if left_out:
+                line += (f" {len(left_out)} could not be added: "
+                         + "; ".join(str(s.get("reason") or "") for s in left_out[:3]) + ".")
+        # Carried as data as well as said: whoever relays this reply may shorten the prose.
+        actions.append({**(action if isinstance(action, dict) else {"type": "sign_off"}),
+                        "tell_founder": line})
+        return f"{output}\n\n{line}".strip()
+
+    def _calendar_row(self, cal, platform: str, copy: str, fields: dict) -> dict:
+        """Put a post on the calendar: on the row this turn already stored for it, if there is one.
+
+        Every draft is stored as it is written, and queueing the same post made a second row -
+        the planner showed each one twice, once awaiting approval and once as a loose draft."""
+        norm = lambda s: re.sub(r"[^a-z0-9]+", "", str(s or "").lower())  # noqa: E731
+        used = self.__dict__.setdefault("_queued_rows", set())
+        for p in getattr(self, "_posts_this_turn", None) or []:
+            row_id = (getattr(self, "_draft_row_ids", None) or {}).get(id(p))
+            if (not row_id or row_id in used
+                    or self.canonical_social_platform(p.get("platform")) != platform):
+                continue
+            own = norm(p.get("copy"))
+            if norm(copy) in (own, own + norm(p.get("hashtags"))):
+                try:
+                    # The draft keeps its own title: the topic says more than "Twitter post".
+                    row = cal.update_item(self.company_id, row_id,
+                                          {k: v for k, v in fields.items() if k != "title"})
+                    used.add(row_id)
+                    return row
+                except Exception as e:
+                    log.info(f"could not queue the stored draft, adding a row instead: {e}")
+                    break
+        return cal.create_item(self.company_id, fields)
+
     def _schedule_not_asked(self, tool: str):
         """The error for a schedule the founder did not ask for, or None to go ahead.
 
@@ -1780,6 +1866,9 @@ class SocialMediaManager(ContentBaseAgent):
         request was read and said no - a run with no request (a director's plan, a scheduled
         job) or an unreadable one keeps the tool."""
         if self._founder_intent().get("schedule") is not False:
+            return None
+        # Asked to leave it for their approval: the two tools that raise one are that request.
+        if self._founder_intent().get("sign_off") is True and tool in self._RAISES_APPROVAL:
             return None
         return self._err(tool, (
             "The founder asked for the post, not for it to be scheduled or queued - nothing "
@@ -2708,7 +2797,7 @@ class SocialMediaManager(ContentBaseAgent):
         calendar_row = None
         try:
             from app.services.scheduling.calendar_service import CalendarService
-            calendar_row = CalendarService().create_item(self.company_id, {
+            calendar_row = self._calendar_row(CalendarService(), platform, copy, {
                 "department_id": self._dept_id,
                 "title": title[:500],
                 "content_type": "post",
@@ -2751,6 +2840,7 @@ class SocialMediaManager(ContentBaseAgent):
         )
         if not approval:
             return self._err("schedule_social_post", "could not create approval")
+        self._approval_raised = True
         if calendar_row and approval.get("id"):
             try:
                 from app.services.scheduling.calendar_service import CalendarService
@@ -3000,7 +3090,7 @@ class SocialMediaManager(ContentBaseAgent):
 
             calendar_row = None
             try:
-                calendar_row = cal.create_item(self.company_id, {
+                calendar_row = self._calendar_row(cal, platform, copy, {
                     "department_id": self._dept_id,
                     "title": title,
                     "content_type": "post",
@@ -3064,6 +3154,7 @@ class SocialMediaManager(ContentBaseAgent):
         )
         if not approval:
             return self._err("submit_campaign_for_approval", "could not create approval")
+        self._approval_raised = True
 
         aid = approval.get("id")
         if aid:

@@ -326,6 +326,30 @@ def _harvest_social_posts(agent_result: dict) -> list | None:
     return harvest_social_posts(agent_result)
 
 
+def _harvest_tell_founder(agent_result: dict) -> list[str]:
+    """Lines the founder must read whatever else the reply leaves out, from anywhere in the run."""
+    found: list[str] = []
+
+    def walk(node) -> None:
+        for a in (node.get("actions") or []):
+            line = str(a.get("tell_founder") or "").strip() if isinstance(a, dict) else ""
+            if line and line not in found:
+                found.append(line)
+        for d in (node.get("delegations") or []):
+            if isinstance(d, dict):
+                walk(d)
+
+    if isinstance(agent_result, dict):
+        walk(agent_result)
+    return found
+
+
+#: Said to Alex beside those lines, which are put under the reply by code.
+TELL_FOUNDER_RULE = (
+    "\n\nThe lines in `tell_founder` are added under your reply word for word. Do not repeat, "
+    "reword or contradict them.")
+
+
 def _harvest_articles(agent_result: dict) -> list[dict]:
     """Finished articles a writer produced in this run, in their exact words - from the
     writer's own action, wherever in the delegation tree it ran."""

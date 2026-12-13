@@ -33,7 +33,7 @@ from app.agents.ceo.delegation_result import (
     _harvest_assets, _harvest_connect_suggestions, _harvest_community_reply,
     _harvest_hire_pipeline_actions, _harvest_hire_terms_intake, _harvest_social_posts,
     _harvest_community_inbox, _harvest_best_times, _harvest_evergreen,
-    _harvest_articles, _has_publishable_draft,
+    _harvest_articles, _harvest_tell_founder, TELL_FOUNDER_RULE, _has_publishable_draft,
     _has_real_deliverable, _slack_work_update,
 )
 from app.core.logger import get_logger
@@ -837,6 +837,10 @@ class DelegationMixin:
 
         # The same carry the department path does. A specialist's copy is lost exactly
         # as completely when `deliverable` is prose about it and the strings are absent.
+        tell_founder = _harvest_tell_founder(result)
+        if tell_founder:
+            spec_result["tell_founder"] = tell_founder
+            spec_result["instruction"] = (spec_result.get("instruction") or "") + TELL_FOUNDER_RULE
         if social_posts:
             spec_result["social_posts"] = social_posts
             spec_result["instruction"] = (
@@ -893,6 +897,8 @@ class DelegationMixin:
                 spec_action["needs_human_check"] = bool(cr.get("needs_human_check"))
                 spec_action["community_reply_why"] = cr.get("why") or ""
                 spec_action["community_reply_platform"] = cr.get("platform") or ""
+            if tell_founder:
+                spec_action["tell_founder"] = tell_founder
             if social_posts:
                 spec_action["social_posts"] = social_posts
             if best_times is not None:
@@ -1312,6 +1318,10 @@ class DelegationMixin:
         # never reached the reply at all. So a clean stored draft - length-checked,
         # markdown-stripped, emoji-stripped, claims-judged - was shown to the founder as
         # a third paraphrase with emoji and markdown in it, written by whoever spoke last.
+        tell_founder = _harvest_tell_founder(result)
+        if tell_founder:
+            tool_result["tell_founder"] = tell_founder
+            tool_result["instruction"] = (tool_result.get("instruction") or "") + TELL_FOUNDER_RULE
         if social_posts:
             tool_result["social_posts"] = social_posts
             tool_result["instruction"] = (
@@ -1364,6 +1374,8 @@ class DelegationMixin:
                     cs.get("provider") for cs in connect_suggestions if cs.get("provider")
                 }),
             }
+            if tell_founder:
+                action["tell_founder"] = tell_founder
             if social_posts:
                 action["social_posts"] = social_posts
             if community_inbox is not None:

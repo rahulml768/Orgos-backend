@@ -13,6 +13,14 @@ def canonical_platform(value: str) -> str:
     }.get(raw, raw)
 
 
+def names_a_platform(value: str) -> bool:
+    """Is this word one of the social platforms, under any name people write it by?"""
+    return canonical_platform(value) in _CHANNELS or canonical_platform(value) in _OTHER_PLATFORMS
+
+
+#: Platforms we write no channel brief for. Their names still mean something.
+_OTHER_PLATFORMS = frozenset({"facebook", "tiktok", "reddit", "youtube", "threads", "pinterest"})
+
 _CHANNELS = {
     "linkedin": (
         "LinkedIn: address the relevant professional/buyer in a work situation. Lead "

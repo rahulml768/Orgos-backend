@@ -34,6 +34,22 @@ BUCKET = "social-media"
 SIGNED_URL_TTL_SECONDS = 3600
 
 
+def _ensure_bucket() -> None:
+    """Make the private bucket the first time a picture needs it.
+
+    Nothing ever created it, and the upload's "Bucket not found" was read as "already
+    uploaded" - so no post with a picture could be queued or published, and the only error
+    anyone saw was "Object not found" from the step after."""
+    from app.db.client import supabase
+    try:
+        if BUCKET not in {getattr(b, "name", None) for b in (supabase.storage.list_buckets() or [])}:
+            supabase.storage.create_bucket(BUCKET, options={"public": False})
+            log.info(f"created the private {BUCKET} bucket")
+    except Exception as e:
+        # Another request may have made it first; the retry below finds out.
+        log.warning(f"{BUCKET} bucket ensure: {str(e)[:160]}")
+
+
 def publishable_url(company_id: str, asset_id: str) -> dict:
     """A temporary public URL for one generated image, or why there isn't one.
 
@@ -63,12 +79,17 @@ def publishable_url(company_id: str, asset_id: str) -> dict:
     try:
         data = path.read_bytes()
         bucket = supabase.storage.from_(BUCKET)
+        options = {"content-type": "image/png", "upsert": "true"}
         try:
-            bucket.upload(key, data, {"content-type": "image/png", "upsert": "true"})
-        except Exception:
-            # Already there from an earlier attempt - re-signing it is the whole point of
-            # a retry, so this is not a failure.
-            pass
+            bucket.upload(key, data, options)
+        except Exception as e:
+            if "bucket not found" in str(e).lower():
+                _ensure_bucket()
+                bucket.upload(key, data, options)
+            else:
+                # Already there from an earlier attempt - re-signing it is the whole point of
+                # a retry, so this is not a failure. If it is not there, signing says so.
+                log.info(f"upload of {key} refused, signing what is stored: {str(e)[:160]}")
         signed = bucket.create_signed_url(key, SIGNED_URL_TTL_SECONDS)
     except Exception as e:
         return {"ok": False, "error": f"could not stage the image: {str(e)[:140]}"}
