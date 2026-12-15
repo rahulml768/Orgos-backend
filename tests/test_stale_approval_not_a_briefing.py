@@ -40,6 +40,7 @@ def test_the_alert_is_saved_under_its_own_kind():
         {"id": "a1", "title": "Ship the thing", "created_at": "2000-01-01T00:00:00+00:00"},
     ]
     svc._briefings.save = lambda *a, **kw: seen.update(kw) or {"id": "b1"}
+    svc._briefings.last_sent_at = lambda cid, kind: None
     svc._alert_sent_today = lambda cid: False
     svc._mark_alert_sent = lambda cid: None
 
@@ -111,6 +112,7 @@ def test_the_alert_is_not_rewritten_on_every_tick(monkeypatch):
         {"id": "a1", "title": "Ship it", "created_at": "2000-01-01T00:00:00+00:00"},
     ]
     svc._briefings.save = lambda *a, **kw: writes.append(kw) or {"id": "b1"}
+    svc._briefings.last_sent_at = lambda cid, kind: None
     svc._memory.get_by_type = lambda cid, t, limit=1: (
         [{"content": marked[-1]}] if marked else []
     )
@@ -124,18 +126,21 @@ def test_the_alert_is_not_rewritten_on_every_tick(monkeypatch):
     assert len(writes) == 1, f"wrote the same nag {len(writes)} times in one day"
 
 
-def test_a_new_day_gets_a_fresh_alert(monkeypatch):
-    """Dedupe must not silence the queue forever - only for the rest of the day."""
+def test_a_new_day_names_only_what_went_stale_since(monkeypatch):
+    """Dedupe must not silence the queue forever - but the same approvals every night is the
+    morning briefing said twice. A new day names what went stale since the last alert, in full."""
+    from datetime import datetime, timedelta, timezone
     svc = MonitoringService()
-    writes = []
-    marked = []
+    writes, marked, last = [], [], {"v": None}
     today = {"v": "2026-08-10"}
+    now = datetime.now(timezone.utc)
+    old = {"id": "a1", "title": "Ship it", "created_at": "2000-01-01T00:00:00+00:00"}
+    queue = [old]
 
     svc._companies.find_one = lambda **kw: {"id": "co1", "owner_id": "owner1"}
-    svc._approvals.get_by_company = lambda cid, status: [
-        {"id": "a1", "title": "Ship it", "created_at": "2000-01-01T00:00:00+00:00"},
-    ]
-    svc._briefings.save = lambda *a, **kw: writes.append(kw) or {"id": "b1"}
+    svc._approvals.get_by_company = lambda cid, status: list(queue)
+    svc._briefings.save = lambda *a, **kw: writes.append(a[2]) or {"id": "b1"}
+    svc._briefings.last_sent_at = lambda cid, kind: last["v"]
     svc._memory.get_by_type = lambda cid, t, limit=1: (
         [{"content": marked[-1]}] if marked else []
     )
@@ -144,10 +149,18 @@ def test_a_new_day_gets_a_fresh_alert(monkeypatch):
 
     g = {"alert_stale_approval_hours": 48}
     svc._alert_stale_approvals("co1", g)
+    last["v"] = now - timedelta(days=3)                 # that alert went out three days ago
     today["v"] = "2026-08-11"
     svc._alert_stale_approvals("co1", g)
+    assert len(writes) == 1, "the same waiting approval was named again the next night"
 
+    title = "Approve all: Marketing - week of 23 Nov (5 posts for the launch)"
+    queue.append({"id": "a2", "title": title, "created_at": (now - timedelta(hours=49)).isoformat()})
+    today["v"] = "2026-08-12"
+    svc._alert_stale_approvals("co1", g)
     assert len(writes) == 2
+    assert title in writes[1] and "Ship it" not in writes[1]
+    assert "1 more is waiting from before" in writes[1]
 
 
 def test_the_day_key_is_the_companys_day(monkeypatch):

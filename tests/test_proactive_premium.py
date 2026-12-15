@@ -40,7 +40,8 @@ def test_reconcile_strips_invented_delegation():
     out = svc._reconcile_did(digest, actions=[{"type": "memory_searched"}])
     assert "delegated" not in out.lower()
     assert "created a task" not in out.lower()
-    assert "hiring risk" in out.lower()
+    # No receipt, no section: wording filters let "Implemented the CSS plan" through.
+    assert "hiring risk" not in out.lower() and "what i did" not in out.lower()
     assert "pay band" in out.lower()
 
 

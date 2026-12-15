@@ -205,7 +205,7 @@ class BriefingService:
         # the morning after Sales found 31 companies, sent four emails and followed one up,
         # the briefing led with "Weekly Review Preparation is 9 days overdue" - a task filed
         # by hand weeks earlier - and said nothing of any of it.
-        team = self._team_since_yesterday(company_id)
+        team = self._team_since_yesterday(company_id, since=self._last_daily_at(company_id))
 
         # A day with meetings in it is worth a briefing even when every task is clear -
         # otherwise the one morning the founder most needs their schedule is the morning
@@ -232,19 +232,40 @@ class BriefingService:
         }
 
     @staticmethod
-    def _team_since_yesterday(company_id: str) -> dict:
-        """The teams' own record of the last day, as plain lines. {} when unreadable."""
+    def _last_daily_at(company_id: str):
+        """When the last morning briefing went out, or None. What came before it was already told."""
         try:
-            from app.services.company.team_activity import team_activity
+            from app.db.client import supabase
+            from app.services.company.team_activity import _when
+            rows = (supabase.table("daily_briefings").select("sent_at,kind").eq("company_id", company_id)
+                    .order("sent_at", desc=True).limit(20).execute().data or [])
+            return next((_when(r.get("sent_at")) for r in rows if (r.get("kind") or "daily") == "daily"), None)
+        except Exception as e:
+            log.debug(f"Briefing: last daily unreadable: {e}")
+            return None
+
+    @staticmethod
+    def _team_since_yesterday(company_id: str, since=None) -> dict:
+        """The teams' own record since the last briefing, as plain lines. {} when unreadable.
+
+        Since the last briefing, not since yesterday: a step handed back at 00:11 was "00:11 today"
+        in one morning's briefing and was there again the next morning."""
+        try:
+            from app.services.company.team_activity import team_activity, _when
             record = team_activity(company_id, days=2)
         except Exception as e:
             log.warning(f"Briefing: team activity unavailable: {e}")
             return {}
-        recent = ("today", "yesterday")
+
+        def new(item: dict) -> bool:
+            moment = _when(item.get("at"))
+            if since and moment:
+                return moment > since
+            return str(item.get("when") or "").startswith(("today", "yesterday"))
         done: list[str] = []
         for name, dept in (record.get("departments") or {}).items():
             for run in dept.get("runs") or []:
-                if str(run.get("when") or "").startswith(recent):
+                if new(run):
                     line = f"{name} {run.get('what')} -> {run.get('outcome')} ({run.get('when')})"
                     extra = run.get("why") or run.get("error")
                     if run.get("found"):
@@ -253,14 +274,14 @@ class BriefingService:
                         line += f"; {str(extra)[:140]}"
                     done.append(line)
             for mail in dept.get("emails_sent") or []:
-                if str(mail.get("when") or "").startswith(recent):
+                if new(mail):
                     done.append(f"{name} emailed {mail.get('company') or mail.get('to')} "
                                 f"({mail.get('to')}): '{str(mail.get('subject'))[:70]}' - "
                                 f"{mail.get('status')} ({mail.get('when')})")
         for mission in record.get("missions") or []:
             for step in mission.get("steps") or []:
                 back = step.get("returned") or {}
-                if str(back.get("when") or "").startswith(recent):
+                if new(back):
                     done.append(f"Mission '{mission.get('name')}': {step.get('owner')} handed back "
                                 f"'{str(step.get('title'))[:70]}' ({back.get('when')}); step status: {step.get('status')}")
         waiting = record.get("waiting_on_founder") or {}
@@ -738,9 +759,12 @@ class BriefingService:
         "with how long it has waited, and the parts of one sequence or campaign are ONE item "
         "('the 3 welcome emails, waiting 15 days'). Work waiting in an approval is said once, "
         "here: an overdue task for that same work is not *At risk*.\n"
-        "  *What the teams did* - what the teams' own records say happened since yesterday: "
-        "emails sent (and any that bounced), companies found, mission steps handed back, what "
-        "stopped them. Facts from the records only, the few that matter most.\n"
+        "  *What the teams did* - what the teams' own records say happened since the last "
+        "briefing: emails sent (and any that bounced), companies found, mission steps handed "
+        "back, what stopped them. Facts from the records only, the few that matter most, each "
+        "with its time exactly as the record gives it ('yesterday 00:11' is never 'today'). "
+        "Work is queued, scheduled, in review or waiting for a final version only when a "
+        "record says so - a draft in a file is a draft in a file.\n"
         "  *At risk* - what is quietly going wrong: a goal stalling, something overdue long "
         "enough to be dead, a deadline that will not hold.\n"
         "  *Next* - verified work already underway, with you or a specialist as its "

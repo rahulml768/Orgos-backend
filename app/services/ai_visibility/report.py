@@ -10,11 +10,24 @@ def compose(company: dict, current: dict, previous: dict | None) -> str:
     change = scoring.compare(current, previous)
     score = current.get("score")
     lines = [f"**AI visibility - week of {current.get('week_start')}**"]
-    head = f"Named or cited in **{score:g}%** of AI answers to your {len(current.get('questions') or [])} buyer questions"
-    if change.get("comparable") and change.get("score_change") is not None:
-        head += f" - {float(previous['score']):g}% last week ({change['score_change']:+g})."
+    asked = list((current.get("engines") or {}).keys())
+    answered = sorted(scoring.answering(current))
+    if score is None:
+        head = (f"No AI engine answered your {len(current.get('questions') or [])} buyer questions this week, "
+                "so there is no score.")
     else:
-        head += f" - {change.get('reason') == 'the questions changed' and 'the questions changed, so this is a new baseline' or 'this is the baseline'}."
+        head = f"Named or cited in **{score:g}%** of AI answers to your {len(current.get('questions') or [])} buyer questions"
+        # Said in the headline: a score from one engine of three read like the whole picture.
+        if asked and len(answered) < len(asked):
+            head += f", from {len(answered)} of the {len(asked)} engines asked ({', '.join(answered) or 'none'})"
+        if change.get("comparable") and change.get("score_change") is not None:
+            head += f" - {float(previous['score']):g}% last week ({change['score_change']:+g})."
+        elif change.get("reason") == "the questions changed":
+            head += " - the questions changed, so this is a new baseline."
+        elif change.get("reason") == "different engines answered":
+            head += " - not compared with last week, when different engines answered."
+        else:
+            head += " - this is the baseline."
     lines.append(head)
     insights = current.get("insights") or {}
     named = (insights.get("named_brands") or [])[:2]             # who actually wins these answers

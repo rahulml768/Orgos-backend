@@ -33,6 +33,15 @@ _STALE_TASK_DAYS = 3
 _STALE_ALERT_MARKER = "stale_approval_alert"
 
 
+def _moment(value) -> datetime:
+    """A stored time as an aware datetime; the distant past when unreadable."""
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
 class MonitoringService:
 
     def __init__(self) -> None:
@@ -165,12 +174,22 @@ class MonitoringService:
         # day, which did far worse than spam: see _alert_sent_today.
         if self._alert_sent_today(company_id):
             return 0
-
-        titles = ", ".join((a.get("title") or "Approval")[:40] for a in stale[:3])
-        extra = f" (+{len(stale) - 3} more)" if len(stale) > 3 else ""
+        # Each approval is named once, when it goes stale; the morning briefing lists every
+        # waiting one with its age. Sent every night, the same five were said twice a day,
+        # cut at 40 characters ("Approve all: Marketing - week of 23 Nov ").
+        last = self._briefings.last_sent_at(company_id, "stale_approval")
+        told_before = (last - timedelta(hours=float(hours))) if last else None
+        fresh = [a for a in stale if not told_before or _moment(a.get("created_at")) >= told_before]
+        if not fresh:
+            return 0
+        titles = "; ".join(str(a.get("title") or "Approval").strip() for a in fresh[:5])
+        extra = f" (+{len(fresh) - 5} more)" if len(fresh) > 5 else ""
+        others = len(stale) - len(fresh)
         content = (
-            f"⏳ {len(stale)} approval(s) waiting over {hours}h: {titles}{extra}. "
-            "Review in Approvals when ready - workflows stay paused until you decide."
+            f"⏳ {len(fresh)} approval(s) now waiting over {hours}h: {titles}{extra}. "
+            + (f"{others} more {'is' if others == 1 else 'are'} waiting from before, in your morning briefing. "
+               if others else "")
+            + "Review in Approvals when ready - workflows stay paused until you decide."
         )
         try:
             # `kind` is what stops this from impersonating the morning briefing. Everything

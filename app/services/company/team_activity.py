@@ -190,6 +190,7 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
                 from app.services.departments.marketing_evidence import file_links
                 from app.core.config import FRONTEND_URL
                 row["returned"] = {
+                    "at": sig.get("created_at"),
                     "when": _spoken(sig.get("created_at"), tz, today),
                     "summary": _short(result.get("summary"), 220),
                     "files": list(dict.fromkeys(f.get("title") or f.get("name")
@@ -229,7 +230,7 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
         prospecting = payload.get("prospecting") if isinstance(payload.get("prospecting"), dict) else {}
         open_outcome = ("waiting on the founder" if sig.get("decision") == "escalate"
                         else "still running")
-        run = {"when": _spoken(sig.get("created_at"), tz, today),
+        run = {"at": sig.get("created_at"), "when": _spoken(sig.get("created_at"), tz, today),
                "what": _label(sig.get("kind")),
                "outcome": sig.get("outcome") or open_outcome,
                "note": _short(sig.get("reason"), 200)}
@@ -301,7 +302,7 @@ def team_activity(company_id: str, *, days: int = 7, department: str | None = No
                        "status": "bounced - address does not exist" if dead else r.get("status")})
     if emails and for_team("Sales"):
         sales = teams.setdefault("Sales", {"last_ran": None, "runs": []})
-        sales["emails_sent"] = [{k: v for k, v in e.items() if k != "at"} for e in emails[:10]]
+        sales["emails_sent"] = emails[:10]
         # Counted here, over every send in the window, not left to whoever reads the list:
         # a deck once put "5 emails sent this week" on a slide - the all-time count of
         # companies written to - beside a list of seven emails.

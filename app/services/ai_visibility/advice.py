@@ -21,7 +21,9 @@ _SYSTEM = (
     "questions, write ONE concrete action each: the page to publish on the company's own site (its title "
     "and what it must say), or the comparison or alternatives page to write, so an engine answering that "
     "question has the company's own page to cite. Use only what the company says it sells - never a "
-    "customer, number, price or feature it does not state. Plain words, one or two sentences per action.\n"
+    "customer, number, price or feature it does not state. A question about something it does not sell "
+    "today - or calls coming soon or planned - gets no action: skip it. Plain words, one or two sentences "
+    "per action.\n"
     'Return ONLY JSON: {{"actions": [{{"question": "...", "do": "...", "kind": "page|comparison|alternatives"}}]}}'
 )
 

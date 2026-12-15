@@ -953,12 +953,7 @@ class ProactiveService:
         receipts = cls._execution_receipts(actions)
         if not receipts:
             return ""
-        return (
-            "*Since yesterday*\n"
-            "- One safe internal action was completed from today's company signals.\n\n"
-            "*What I did*\n"
-            + "\n".join(f"- {receipt}" for receipt in receipts)
-        )
+        return "*What I did*\n" + "\n".join(f"- {receipt}" for receipt in receipts)
 
     @staticmethod
     def _is_truncated(digest: str) -> bool:
@@ -1108,23 +1103,9 @@ class ProactiveService:
                     wrote_receipts = True
                 continue
             if is_did:
-                kept = []
-                for line in s.get("lines") or []:
-                    low = line.lower()
-                    if re.search(
-                        r"\b(delegat\w*|created (a )?task|wrote (a )?(draft|deliverable)|"
-                        r"started (a )?workflow|queued|published|sent (an? )?email)\b",
-                        low,
-                    ):
-                        continue
-                    kept.append(line)
-                lead = (s.get("lead") or "").strip()
-                if not kept and not lead:
-                    continue
-                out_lines.append(f"*{title or 'What I did'}*")
-                if lead:
-                    out_lines.append(lead)
-                out_lines.extend(kept)
+                # No receipt, no section. Filtering by wording let "Implemented the CSS
+                # optimization plan... improve LCP by ~150 ms" through on a day with no
+                # site change and no tool that can make one, and the weekly repeated it.
                 continue
             if title:
                 out_lines.append(f"*{title}*")

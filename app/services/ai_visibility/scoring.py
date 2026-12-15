@@ -54,6 +54,10 @@ def compare(current: dict, previous: dict | None) -> dict:
         return {"comparable": False, "reason": "first scan"}
     if set(current.get("questions") or []) != set(previous.get("questions") or []):
         return {"comparable": False, "reason": "the questions changed"}
+    # An engine that answered last week failed this week: one engine's score set against three engines'.
+    now, was = answering(current), answering(previous)
+    if now and was and now != was:
+        return {"comparable": False, "reason": "different engines answered"}
 
     def key(a):
         return (a.get("question"), a.get("engine"))
@@ -78,6 +82,12 @@ def compare(current: dict, previous: dict | None) -> dict:
         "share_change": {b: v - (previous.get("share_of_voice") or {}).get(b, 0)
                          for b, v in (current.get("share_of_voice") or {}).items()},
     }
+
+
+def answering(scan: dict) -> set:
+    """The engines that answered at least one question in this scan."""
+    return {name for name, stats in (scan.get("engines") or {}).items()
+            if stats.get("answered") or stats.get("visible_rate") is not None}
 
 
 def _shown(answer: dict) -> bool:

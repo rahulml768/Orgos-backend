@@ -765,7 +765,9 @@ class MarketingLoop:
                     "what a competitor is doing - needs only a reader: the founder, Sales, you. "
                     "It is used the day it is read, it adds to no pile, and it is how a waiting "
                     "decision gets easier to take. With nowhere to publish, the first kind "
-                    "stops and the second does not. "),
+                    "stops and the second does not. Changing the company's existing pages - their "
+                    "text, code or markup - is done by whoever runs the site: your team writes the "
+                    "change, ready to paste in, and never says it made it. "),
                 worth=(
                     "The work worth a day is work that moves one of your numbers above, or makes "
                     "a decision that is already waiting easier to take - for the founder, for "

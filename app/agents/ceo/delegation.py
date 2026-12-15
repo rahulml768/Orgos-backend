@@ -98,8 +98,11 @@ _REWARD_WORD = re.compile(r"(?i)\b(?:giveaways?|prizes?|rewards?|perks?|discount
 
 
 def _work_item_state(result: dict, connect_suggestions: list, artifacts: list, assets: list) -> dict:
-    """Written after the team answered: a delivered run is done - "in_progress" left every chat request open for weeks."""
-    if _delegation_outcome(result, connect_suggestions, artifacts, assets) != "delivered":
+    """Written after the team answered: a delivered run is done - "in_progress" left every chat request open for weeks.
+    A reply with no work in it is not delivered: "The tracking plan is fully detailed above" closed a request
+    for a tracking plan that nobody wrote."""
+    if (_delegation_outcome(result, connect_suggestions, artifacts, assets) != "delivered"
+            or not _has_real_deliverable(result, artifacts, assets)):
         return {"status": "in_progress"}
     from datetime import datetime, timezone
     return {"status": "done", "completed_at": datetime.now(timezone.utc).isoformat()}

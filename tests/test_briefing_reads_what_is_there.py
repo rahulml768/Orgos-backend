@@ -175,8 +175,10 @@ def test_an_unchanged_site_score_raised_again_says_it_is_not_news(monkeypatch):
 
 def test_a_chat_request_whose_work_came_back_is_done_not_in_progress():
     from app.agents.ceo.delegation import _work_item_state
-    done = _work_item_state({"output": "Here is the post: ..."}, [], [], [])
+    done = _work_item_state({"output": "Here is the post: " + "a launch line people can use. " * 4}, [], [], [])
     assert done["status"] == "done" and done["completed_at"]
+    pointer = {"output": "The tracking plan is fully detailed above; no additional clarification or tool calls are required."}
+    assert _work_item_state(pointer, [], [], []) == {"status": "in_progress"}
     assert _work_item_state({"output": "x", "failed": True}, [], [], []) == {"status": "in_progress"}
     waiting = _work_item_state({"output": ""}, [{"provider": "twitter"}], [], [])
     assert waiting == {"status": "in_progress"}

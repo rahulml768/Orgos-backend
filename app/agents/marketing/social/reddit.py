@@ -103,6 +103,25 @@ def _is_reddit_thread(url: str) -> bool:
     return host.endswith("reddit.com") and "/comments/" in parsed.path
 
 
+#: A Reddit thread link anywhere in text, with the post id it points at.
+_THREAD_LINK = re.compile(r"(?:https?://)?(?:[\w-]+\.)?reddit\.com/r/\w+/comments/(\w+)[^\s)\]>\"'*]*", re.I)
+
+
+def invented_threads(text: str, seen, given: str = "") -> list[str]:
+    """The thread links in text that no search in this run returned and nobody gave us.
+
+    Written by hand with nobody watching, a step came back with three "threads" -
+    /comments/1a2b3c/, /comments/4d5e6f/, /comments/7g8h9i/ - each with a reply drafted to it.
+    None exists, and the step was marked done. A link is checked by the post it points at,
+    so a reworded slug on a real thread still counts as that thread."""
+    known = {m.group(1).lower() for m in _THREAD_LINK.finditer(" ".join(list(seen or ()) + [given or ""]))}
+    out = []
+    for m in _THREAD_LINK.finditer(text or ""):
+        if m.group(1).lower() not in known and m.group(0) not in out:
+            out.append(m.group(0))
+    return out
+
+
 class RedditSpecialist(ContentBaseAgent):
 
     ROLE = "reddit_specialist"
@@ -176,6 +195,7 @@ class RedditSpecialist(ContentBaseAgent):
         reply to "how did you get your first customers...?", the model asked for the URL on
         two runs and refused on a third - the draft tool, with its honesty checks, never ran."""
         asked = _QUOTED_QUESTION.search(task or "")
+        self._given = f"{task or ''}\n{context or ''}"
         if not asked or "reddit.com" in (task or "").lower():
             return super().run(task, context)
         self._task = task
@@ -190,6 +210,22 @@ class RedditSpecialist(ContentBaseAgent):
         else:
             output = res.get("why_not") or res.get("error") or "No reply was drafted."
         return self._result(output, [action], [])
+
+    def _result(self, output: str, actions: list, delegations: list) -> dict:
+        base = super()._result(output, actions, delegations)
+        made_up = invented_threads(base.get("output") or "", self.__dict__.get("_seen_threads", ()),
+                                   self.__dict__.get("_given") or self._task or "")
+        if made_up:
+            log.warning(f"Reddit: withdrew a reply naming threads no search returned {made_up[:3]}")
+            why = self.__dict__.get("_search_failed")
+            base["output"] = (
+                "No Reddit replies this time. What I wrote named threads that no Reddit search here "
+                "returned (" + ", ".join(made_up[:3]) + "), so they may not exist and a reply to them "
+                "cannot be posted. "
+                + (f"Reddit could not be searched: {why}." if why else
+                   "It needs another run that searches Reddit first."))
+            base["invented_threads"] = made_up
+        return base
 
     def _company_records(self) -> str:
         """What the company has on record about itself, for checking a draft's figures."""
@@ -240,6 +276,7 @@ class RedditSpecialist(ContentBaseAgent):
         from app.services.content.social_research_service import reddit_search
         found = reddit_search(topic, (args.get("subreddit") or "").strip(), limit=8)
         if not found.get("success"):
+            self._search_failed = found.get("error") or "Reddit search failed"
             return ({"success": False, "error": found.get("error") or "Reddit search failed",
                      "instruction": "Say plainly that Reddit could not be searched, and why. "
                                     "Do not suggest threads from memory."},

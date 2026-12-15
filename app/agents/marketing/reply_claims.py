@@ -79,12 +79,17 @@ def _plain_line(text: str) -> str:
     return re.sub(r"\s+", " ", out).strip()
 
 
+def _words(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", _plain_line(text).replace("'", "")).split())
+
+
 def is_holding_line(text: str) -> bool:
-    """Whether this text is one of our own refusals rather than copy."""
-    head = _plain_line(text)[:160]
+    """Whether this text is one of our own refusals rather than copy. Read as words: "quote here:
+    I'll check" with a colon, and hashtags after it, went out as an X post."""
+    head = _words(text)[:160]
     if not head:
         return False
-    return any(_plain_line(h)[:60] in head for h in HOLDING_LINES)
+    return any(_words(h)[:50] in head for h in HOLDING_LINES)
 
 
 def _hi(text: str) -> bool:

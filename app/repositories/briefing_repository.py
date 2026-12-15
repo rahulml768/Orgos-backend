@@ -49,6 +49,18 @@ class BriefingRepository(BaseRepository):
             log.warning(f"Briefing save failed: {e}")
             return None
 
+    def last_sent_at(self, company_id: str, kind: str) -> datetime | None:
+        """When the newest briefing of this kind went out, or None (none yet, or unreadable)."""
+        try:
+            rows = (self._db.table(self._table).select("sent_at").eq("company_id", company_id)
+                    .eq("kind", kind).order("sent_at", desc=True).limit(1).execute()).data or []
+            value = str(rows[0].get("sent_at") or "") if rows else ""
+            moment = datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+            return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)) if moment else None
+        except Exception as e:
+            log.debug(f"Briefing last_sent_at failed: {e}")
+            return None
+
     def get_latest(self, company_id: str) -> dict | None:
         """Newest briefing that is still true.
 

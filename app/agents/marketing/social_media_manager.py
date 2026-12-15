@@ -1782,14 +1782,18 @@ class SocialMediaManager(ContentBaseAgent):
 
     _RAISES_APPROVAL = frozenset({"schedule_social_post", "submit_campaign_for_approval"})
 
+    def _wants_sign_off(self) -> bool:
+        """The posts this turn wrote wait in Approvals: the founder asked for that, or nobody is watching.
+        A plan step run overnight left three X posts in a table, which can be neither approved nor published."""
+        return self._founder_intent().get("sign_off") is True or bool(getattr(self, "_hold_sends", False))
+
     def _leave_for_sign_off(self, output: str, actions: list) -> str:
         """The founder asked for the post to wait for their approval: put it there and say so.
 
         Measured: "show me the draft and put it up for my approval" came back with the draft
         and nothing in Approvals, and nobody said so. Done at the end of the turn, from the
         posts as shown, because the agent loop does not reliably take the last step itself."""
-        if (self._founder_intent().get("sign_off") is not True
-                or getattr(self, "_approval_raised", False)):
+        if not self._wants_sign_off() or getattr(self, "_approval_raised", False):
             return output
         posts = [p for p in (getattr(self, "_preview_this_turn", None) or [])
                  if isinstance(p, dict) and str(p.get("copy") or "").strip()]
@@ -1868,7 +1872,7 @@ class SocialMediaManager(ContentBaseAgent):
         if self._founder_intent().get("schedule") is not False:
             return None
         # Asked to leave it for their approval: the two tools that raise one are that request.
-        if self._founder_intent().get("sign_off") is True and tool in self._RAISES_APPROVAL:
+        if self._wants_sign_off() and tool in self._RAISES_APPROVAL:
             return None
         return self._err(tool, (
             "The founder asked for the post, not for it to be scheduled or queued - nothing "

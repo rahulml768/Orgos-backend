@@ -12,6 +12,7 @@ _SYSTEM = (
     "for a product or service like the one described. Mix: 'best X for Y', 'how do I solve "
     "<problem>', 'X vs Y', 'alternatives to <competitor>', and questions naming the buyer's "
     "situation. Plain buyer wording, no marketing language. NEVER include the company's own name. "
+    "Only what the company sells today: nothing it calls coming soon, planned or not yet available. "
     'Return ONLY JSON: {{"questions": ["..."]}}'
 )
 

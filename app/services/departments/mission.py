@@ -367,6 +367,12 @@ def week_brief(*, ground: str, worth: str, waits: list[tuple[str, str]], waits_l
               "out why it did not work, or what would, can be.\n")
            if standing else "")
         + ground
+        # Measured: the same page audit was planned three weeks out of four, each time after
+        # the last one was marked done, and it came back with the same recommendations.
+        + "WORK ALREADY DONE IS NOT PLANNED AGAIN. A part shown as done in this or earlier weeks, or a report "
+        "already on file, is finished: an item that does it again is work only when it names "
+        "what has changed since that makes the earlier one out of date. Building on it - acting "
+        "on what it found - is new work; repeating it is not.\n"
         + "For each person, decide whether "
         "something in THEIR remit is worth a day this week as things stand: "
         "this_week is \"work\" with what it is, or \"nothing\" when it honestly is "
@@ -443,6 +449,29 @@ def last_week_lines(initiative: dict | None, steps: list[dict]) -> list[str]:
     return lines
 
 
+def done_before(company_id: str, team: str, *, skip: str | None = None, weeks: int = 6) -> list[str]:
+    """The parts this team finished in earlier weeks' plans, so a new week does not plan them again."""
+    from datetime import datetime, timedelta, timezone
+    from app.db.client import supabase
+    from app.repositories.initiative_repository import InitiativeRepository
+
+    since = (datetime.now(timezone.utc) - timedelta(weeks=weeks)).isoformat()
+    try:
+        plans = (supabase.table("initiatives").select("id").eq("company_id", company_id)
+                 .gte("created_at", since).execute().data or [])
+        ids = [str(p["id"]) for p in plans if str(p["id"]) != str(skip or "")]
+        steps = InitiativeRepository().steps_for(ids)
+    except Exception as e:
+        log.warning(f"earlier weeks' plans could not be read: {e}")
+        return []
+    done = sorted((s for rows in steps.values() for s in rows
+                   if s.get("status") == "done"
+                   and str(s.get("owner") or "").strip().casefold() == str(team or "").strip().casefold()),
+                  key=lambda s: str(s.get("updated_at") or ""), reverse=True)
+    lines = [f"- {s.get('title')} (done {str(s.get('updated_at') or '')[:10]})" for s in done[:15]]
+    return ["Done in earlier weeks:"] + lines if lines else []
+
+
 def close_last_week(company_id: str, last_weekly: dict | None) -> list[str]:
     """Read what last week's mission led to, and close it: the week is over, and what it
     did not finish is something the director decides about again - not a plan left open to
@@ -467,7 +496,8 @@ def close_last_week(company_id: str, last_weekly: dict | None) -> list[str]:
             # the rest again, it is just not called done.
             finished = bool(steps) and all(s.get("status") == "done" for s in steps)
             repo.set_status(str(initiative_id), company_id, "done" if finished else "incomplete")
-        return lines
+        team = str((last_weekly or {}).get("department") or "")
+        return lines + (done_before(company_id, team, skip=str(initiative_id)) if team else [])
     except Exception as e:
         log.warning(f"last week's plan could not be read: {e}")
         return []
