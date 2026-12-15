@@ -29,6 +29,10 @@ class NotAMember(Exception):
     """The token's person is no longer in the token's workspace."""
 
 
+class NotAllowed(Exception):
+    """The person's role in the workspace does not cover this read."""
+
+
 @dataclass(frozen=True)
 class Principal:
     user_id: str
@@ -216,6 +220,125 @@ def documents(p: Principal, category: str | None = None, *, since: str | None = 
         "url": r.get("file_url") if _is_absolute(r.get("file_url")) else None,
         "open_in_app": app_url("/documents"),
     } for r in rows[:_cap(limit)]]
+
+
+# ── What else the app shows ────────────────────────────────────────────────────
+# Some of the app's own pages (routines, connections, the calendar, AI visibility) do not
+# check a role yet. Here the company-wide ones are the owner's and admins', and what has a
+# department follows the person's departments - the rule the rest of this module keeps.
+
+BRIEFING_CHARS = 6000
+POST_CHARS = 1200
+
+
+def _owner_only(p: Principal, what: str) -> None:
+    if not p.full_access:
+        raise NotAllowed(f"Only the workspace owner or an admin can see {what}.")
+
+
+def briefings(p: Principal, kind: str | None = None, *, limit: int = 5) -> list[dict]:
+    """What Alex sent unprompted, newest first: the whole workspace's for the owner and
+    admins, and only what was addressed to them for anyone else."""
+    from app.repositories.briefing_repository import BriefingRepository
+
+    rows = BriefingRepository().list_recent(p.company_id, limit=LIST_LIMIT_MAX)
+    rows = [r for r in rows if p.full_access or str(r.get("user_id") or "") == p.user_id]
+    if kind:
+        rows = [r for r in rows if (r.get("kind") or "daily") == kind.strip().lower()]
+    out = []
+    for r in rows[:_cap(limit)]:
+        text = str(r.get("content") or "")
+        out.append({"kind": r.get("kind") or "daily", "sent_at": r.get("sent_at"),
+                    "content": text[:BRIEFING_CHARS], "truncated": len(text) > BRIEFING_CHARS,
+                    "open_in_app": app_url("/alex")})
+    return out
+
+
+def team(p: Principal, department: str | None = None, *, days: int = 7) -> dict:
+    """This week's plans step by step, what each department ran, and what they ask - the
+    dashboard's record. Anyone not owner or admin reads one of their own departments."""
+    from app.services.company.team_activity import team_activity
+
+    names = [n for n in _department_names(p.company_id).items() if n[1]]
+    mine = sorted(n for i, n in names if p.sees_department(i))
+    if department:
+        wanted = department.strip().casefold()
+        found = next((n for _, n in names if n.casefold() == wanted), None)
+        if not found or found not in mine:
+            raise NotAllowed(f"No department called {department} that you can see. "
+                             f"Yours: {', '.join(mine) or 'none'}.")
+        department = found
+    elif not p.full_access:
+        if len(mine) != 1:
+            raise NotAllowed(f"Name one of your departments: {', '.join(mine) or 'none'}.")
+        department = mine[0]
+    record = team_activity(p.company_id, days=days, department=department)
+    if not p.full_access:
+        # The founder's queue and the company-wide day are not a department member's to read.
+        record = {k: v for k, v in record.items()
+                  if k in ("as_of", "timezone", "window_days", "missions", "departments")}
+    return {**record, "open_in_app": app_url("/dashboard")}
+
+
+def posts(p: Principal, *, days_ahead: int = 14, status: str | None = None, limit: int = 30) -> list[dict]:
+    """The posts calendar from a week back to `days_ahead` on, with drafts that have no date yet."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.core.container import container
+
+    now = datetime.now(timezone.utc)
+    ahead = max(1, min(int(days_ahead or 14), 60))
+    rows = container.calendar.list_range(p.company_id, (now - timedelta(days=7)).isoformat(),
+                                         (now + timedelta(days=ahead)).isoformat(), status=status) or []
+    rows = [r for r in rows if p.sees_department(r.get("department_id"))]
+    rows.sort(key=lambda r: (r.get("scheduled_at") is None, str(r.get("scheduled_at") or "")))
+    return [{
+        "id": r.get("id"), "title": r.get("title"), "platform": r.get("platform"),
+        "status": r.get("status"), "scheduled_at": r.get("scheduled_at"),
+        "published_at": r.get("published_at"), "text": str(r.get("body") or "")[:POST_CHARS],
+        "open_in_app": app_url("/planner"),
+    } for r in rows[:_cap(limit)]]
+
+
+def ai_visibility(p: Principal) -> dict:
+    """How often AI engines name the company for its buyers' questions, week by week."""
+    _owner_only(p, "AI visibility")
+    from app.services.ai_visibility.service import VisibilityService
+
+    status = VisibilityService().status(p.company_id)
+    latest = status.get("latest") or None
+    return {
+        "tracking": bool(status.get("tracking")),
+        "questions": (status.get("tracking") or {}).get("questions") or [],
+        "engines": status.get("engines"),
+        "history": status.get("history") or [],
+        "latest": latest and {k: latest.get(k) for k in ("week_start", "score", "engines", "share_of_voice",
+                                                        "gaps", "top_cited_sites", "brand_rates", "fixes")},
+        "change": status.get("change"),
+        "scan_running": bool(status.get("scan")),
+        "open_in_app": app_url("/dashboard"),
+    }
+
+
+def connections(p: Principal) -> list[dict]:
+    """Which accounts the workspace has connected - names and states only, never credentials."""
+    _owner_only(p, "the workspace's connections")
+    from app.core.container import container
+
+    rows = container.integration.get_company_integrations(p.company_id) or []
+    return [{"provider": r.get("provider"), "status": r.get("status"), "since": r.get("created_at"),
+             "manage_in_app": app_url("/integrations")} for r in rows]
+
+
+def routines(p: Principal) -> list[dict]:
+    """The work that runs on a schedule, with how its last run went."""
+    from app.services.routines.service import RoutineService
+
+    rows = RoutineService().list(p.company_id)
+    if not p.full_access:
+        mine = {n.casefold() for i, n in _department_names(p.company_id).items() if n and p.sees_department(i)}
+        rows = [r for r in rows if str(r.get("team") or "").casefold() in mine]
+    return [{**r, "open_in_app": app_url("/routines")} for r in rows[:LIST_LIMIT_MAX]]
 
 
 def _is_absolute(url) -> bool:

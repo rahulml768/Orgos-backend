@@ -3,8 +3,9 @@
     https://api.agentra.live/mcp      (the link they paste)
 
 What a connected assistant can do is exactly what the person can do in the app, and
-nothing that needs a decision: talk to Alex (who hands work to the departments), read the
-approvals waiting on them, and read tasks and documents. Approving stays in Agentra -
+nothing that needs a decision: talk to Alex (who hands work to the departments), and read
+what the app shows - approvals, tasks, documents, Alex's briefings, the plans and what the
+teams did, the posts calendar, AI visibility, connections and routines. Approving stays in Agentra -
 a "yes" typed into another assistant is too easy to give by accident for something that
 emails real clients.
 
@@ -41,6 +42,10 @@ INSTRUCTIONS = (
     "Use ask_alex for anything the user wants done or answered about their business; Alex "
     "decides which department does it. A long request comes back as status 'working' with "
     "a turn_id: call check_alex_turn with it until it is 'done'.\n"
+    "To see what the app shows, read it directly: get_briefings (Alex's morning briefings, "
+    "weekly reviews and reports), get_team_activity (this week's plans and what each team "
+    "did), list_posts (the posts calendar), get_ai_visibility, list_connections and "
+    "list_routines, besides approvals, tasks and documents.\n"
     "Anything that goes out - an email, a post, a send to a list - waits for the user's "
     "approval in Agentra. Never tell the user something was sent or published unless a "
     "result says so; say it is waiting for their approval and give them the approvals link. "
@@ -187,6 +192,57 @@ async def list_documents(category: str | None = None, limit: int = 20) -> dict:
     return await _with_footer(p, {"documents": items})
 
 
+async def _read(p: workspace.Principal, fn, *args, **kwargs):
+    try:
+        return await asyncio.to_thread(fn, p, *args, **kwargs)
+    except workspace.NotAllowed as e:
+        raise ToolError(str(e)) from e
+
+
+async def get_briefings(kind: str | None = None, limit: int = 5) -> dict:
+    """What Alex sent, newest first: the morning briefing ("daily"), the weekly review
+    ("weekly"), Alex's update ("proactive"), plan updates ("initiative"), team reports
+    ("department_report"), AI visibility ("ai_visibility"). Leave kind empty for all."""
+    p = await _principal()
+    return await _with_footer(p, {"briefings": await _read(p, workspace.briefings, kind, limit=limit)})
+
+
+async def get_team_activity(department: str | None = None, days: int = 7) -> dict:
+    """This week's plans step by step (who has each part, where it stands, what came back,
+    with file links), what each department ran and found, emails sent, and what the teams
+    are asking the user. Name a department to see only its work."""
+    p = await _principal()
+    return await _with_footer(p, await _read(p, workspace.team, department, days=days))
+
+
+async def list_posts(days_ahead: int = 14,
+                     status: Literal["draft", "pending_approval", "scheduled", "published", "failed"] | None = None,
+                     limit: int = 30) -> dict:
+    """The posts calendar: drafts, what is scheduled and what went out, from a week back."""
+    p = await _principal()
+    return await _with_footer(p, {"posts": await _read(p, workspace.posts, days_ahead=days_ahead,
+                                                       status=status, limit=limit)})
+
+
+async def get_ai_visibility() -> dict:
+    """How often AI answer engines name or cite the company when
+    buyers ask them, week by week, who they name instead, and what to fix."""
+    p = await _principal()
+    return await _with_footer(p, await _read(p, workspace.ai_visibility))
+
+
+async def list_connections() -> dict:
+    """The accounts connected to Agentra (email, social, analytics...) and their state."""
+    p = await _principal()
+    return await _with_footer(p, {"connections": await _read(p, workspace.connections)})
+
+
+async def list_routines() -> dict:
+    """Work that runs on a schedule - what it does, when it runs next, how the last run went."""
+    p = await _principal()
+    return await _with_footer(p, {"routines": await _read(p, workspace.routines)})
+
+
 # ── Prompts ────────────────────────────────────────────────────────────────────
 # Ready-made starting points the person picks in Claude or ChatGPT. Someone who has just
 # connected does not know what to ask Agentra for; these are the questions it answers
@@ -261,6 +317,12 @@ def build(store=None) -> MCPServer:
     server.tool(title="Tasks", annotations=_READ)(list_tasks)
     server.tool(title="Task details", annotations=_READ)(get_task)
     server.tool(title="Documents", annotations=_READ)(list_documents)
+    server.tool(title="Alex's briefings", annotations=_READ)(get_briefings)
+    server.tool(title="Plans and team activity", annotations=_READ)(get_team_activity)
+    server.tool(title="Posts calendar", annotations=_READ)(list_posts)
+    server.tool(title="AI visibility", annotations=_READ)(get_ai_visibility)
+    server.tool(title="Connections", annotations=_READ)(list_connections)
+    server.tool(title="Routines", annotations=_READ)(list_routines)
     server.prompt(name="approvals", title="What's waiting on me")(approvals_prompt)
     server.prompt(name="weekly_review", title="Weekly review")(weekly_review_prompt)
     server.prompt(name="what_can_my_team_do", title="What can my team do?")(team_capabilities_prompt)

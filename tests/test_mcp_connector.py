@@ -361,7 +361,10 @@ def test_a_connected_assistant_lists_tools_and_reads_approvals(store, principal)
         listed = (await _rpc(client, token, "tools/list", rid=2)).json()["result"]["tools"]
         names = {t["name"] for t in listed}
         assert names == {"ask_alex", "check_alex_turn", "list_approvals", "list_tasks",
-                         "get_task", "list_documents"}
+                         "get_task", "list_documents", "get_briefings", "get_team_activity",
+                         "list_posts", "get_ai_visibility", "list_connections", "list_routines"}
+        assert all(t["annotations"]["readOnlyHint"] for t in listed
+                   if t["name"] not in ("ask_alex",))
         ask = next(t for t in listed if t["name"] == "ask_alex")
         assert "ctx" not in ask["inputSchema"]["properties"]
         assert ask["annotations"]["destructiveHint"] is True
@@ -373,6 +376,20 @@ def test_a_connected_assistant_lists_tools_and_reads_approvals(store, principal)
         data = json.loads(called["content"][0]["text"])
         assert data["approvals"][0]["id"] == "a1"
         assert data["waiting_on_you"]["pending_approvals"] == 2
+
+    _run(store, scenario)
+
+
+def test_what_a_role_cannot_see_is_refused_in_words(store, monkeypatch, principal):
+    async def scenario(client):
+        _, tokens, _, _ = await _connect(client, store)
+        member = workspace.Principal(user_id=USER, company_id=COMPANY,
+                                     rbac={"role": "member", "is_full_access": False, "department_ids": []})
+        monkeypatch.setattr(workspace, "resolve", lambda u, c: member)
+        called = (await _rpc(client, tokens["access_token"], "tools/call",
+                             {"name": "list_connections", "arguments": {}})).json()["result"]
+        assert called["isError"] is True
+        assert "owner or an admin" in called["content"][0]["text"]
 
     _run(store, scenario)
 
