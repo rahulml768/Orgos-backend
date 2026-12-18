@@ -28,6 +28,22 @@ from app.services.company import brand_voice
 log = get_logger(__name__)
 
 _SOCIAL_FORMAT = r"\b(?:linkedin|twitter|tweets?|instagram|facebook|social|x post)\b"
+#: A section that credits who wrote the piece: "Who writes and steers this guide", "About the author".
+_CREDIT_HEADING = re.compile(
+    r"(?i)\b(?:who\s+(?:writes|wrote|steers|is\s+behind)|authors?|written\s+by|byline|contributors?)\b")
+
+
+def without_ai_byline(markdown: str, names) -> str:
+    """`markdown` without a credits section naming the company's AI staff as its writers. A product
+    whose site shows its AI team had its article end on "Blake drafts articles, Sterling drafts the voice"."""
+    names = [n for n in names or () if n]
+    if not names or not markdown:
+        return markdown
+    staff = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in names) + r")\b")
+    parts = re.split(r"(?m)^(?=#{2,4}\s)", markdown)
+    kept = [p for p in parts if not (p.startswith("#") and _CREDIT_HEADING.search(p.split("\n", 1)[0])
+                                     and staff.search(p))]
+    return markdown if len(kept) == len(parts) else "".join(kept).rstrip() + "\n"
 
 
 class ContentWriter(WriterResearchMixin, WriterEnrichMixin, WriterFormatsMixin,
@@ -654,8 +670,9 @@ class ContentWriter(WriterResearchMixin, WriterEnrichMixin, WriterFormatsMixin,
         "headings, each answered in two or three sentences of advice. Ask only what the "
         "material answers: a question it leaves open - security, compliance, an integration "
         "it does not name - is left out, not answered in general terms.\n"
-        "- When the material says who runs the company, a two-sentence author bio from "
-        "those facts alone.\n"
+        "- When the material names a person who runs the company, a two-sentence author bio "
+        "of that person from those facts alone. The company's AI staff and product personas "
+        "are never the article's authors.\n"
         "- No AI status, word counts or notes in the article; no horizontal rules, emoji, em "
         "dashes or bold keywords.\n"
         "Output ONLY the article in markdown - no preamble, no notes, no code fence."
@@ -725,6 +742,21 @@ class ContentWriter(WriterResearchMixin, WriterEnrichMixin, WriterFormatsMixin,
             return False
         return (grammar.get("issues") or 0) * 100 / max(1, len(text.split())) > self._BROKEN_ERRORS
 
+
+    def _staff_names(self) -> list[str]:
+        """First names of this company's AI staff, read once a run."""
+        if "_staff" not in self.__dict__:
+            names: set[str] = set()
+            try:
+                from app.repositories.agent_repository import AgentRepository
+                from app.repositories.department_repository import DepartmentRepository
+                for dept in DepartmentRepository().get_by_company(self.company_id) or []:
+                    names |= {str(n.get("name")).split()[0] for n in
+                              AgentRepository().get_by_department(dept["id"]) or [] if str(n.get("name") or "").strip()}
+            except Exception as e:
+                log.debug(f"staff names not read: {e}")
+            self.__dict__["_staff"] = sorted(names)
+        return self.__dict__["_staff"]
 
     @staticmethod
     def _headline_locked(topic: str, request: str) -> bool:
@@ -824,6 +856,7 @@ class ContentWriter(WriterResearchMixin, WriterEnrichMixin, WriterFormatsMixin,
         locked = self._headline_locked(topic, f"{request}\n{task}")
 
         def normalize(md: str) -> str:
+            md = without_ai_byline(md, self._staff_names())
             return self._finish_article(*self._normalize_draft(md, topic, locked)) if md else ""
 
         out = self._quality_gate(

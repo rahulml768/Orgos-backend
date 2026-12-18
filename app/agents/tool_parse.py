@@ -526,9 +526,15 @@ def strip_embedded_tool_markup(text: str) -> str:
     # real report is a separate styled FILE (shown as a chip); dumping its source into the
     # message is unreadable clutter and often carries hand-written, fabricated tables. This
     # only touches the chat text, never the generated report files.
-    cleaned = re.sub(r"```+\s*html\b.*?```+", "", cleaned, flags=re.I | re.S)
+    # A fenced snippet is kept: asked to "add structured-data blocks", a reply's three
+    # JSON-LD <script> blocks and its comparison <table> were all taken out, leaving
+    # three headings over nothing. Only a whole page in a fence is a report dump.
+    cleaned = re.sub(r"```+\s*html\b(?:(?!```).)*?<(?:!DOCTYPE|html|head|body)\b.*?```+", "",
+                     cleaned, flags=re.I | re.S)
     cleaned = re.sub(r"<!DOCTYPE\s+html\b.*?</html\s*>", "", cleaned, flags=re.I | re.S)
     cleaned = re.sub(r"<html\b[^>]*>.*?</html\s*>", "", cleaned, flags=re.I | re.S)
-    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    # Runs of spaces are squeezed in prose only: inside a fence they are the code's indentation.
+    parts = re.split(r"(```.*?```)", cleaned, flags=re.S)
+    cleaned = "".join(p if p.startswith("```") else re.sub(r"[ \t]{2,}", " ", p) for p in parts)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()

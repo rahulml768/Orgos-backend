@@ -65,6 +65,43 @@ def sites_while_search_is_down(company_id: str, named: list[str], ours: str, abo
     return sites
 
 
+#: A link a reply cites: a full address, or one written from "www.".
+_LINK = re.compile(r"(?:https?://|\bwww\.)[^\s)\]>\"'`*<|]+", re.I)
+
+
+def _page(link: str) -> tuple[str, str]:
+    """(host without www., path without its trailing slash), so one page written two ways is one page."""
+    from urllib.parse import urlparse
+    url = link.strip().rstrip(".,;:")
+    url = url if re.match(r"https?://", url, re.I) else "https://" + url
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "", ""
+    host = (parsed.hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host, parsed.path.rstrip("/").lower()
+
+
+def unread_sources(text: str, read: str) -> list[str]:
+    """The pages a reply cites that nothing in this run returned.
+
+    Measured: a competitor brief listed four sources "accessed" that day, said its facts were
+    "taken directly from each company's live website", and was marked done. The run had made
+    two web searches and opened no page; two of the four addresses do not exist, and a third
+    belongs to another company with the same name. A site's home page counts as read when
+    what was read names the site."""
+    seen = {_page(m.group(0)) for m in _LINK.finditer(read or "")}
+    named = (read or "").lower()
+    out: list[str] = []
+    for m in _LINK.finditer(text or ""):
+        host, path = _page(m.group(0))
+        if not host or (host, path) in seen or (not path and host in named):
+            continue
+        if m.group(0) not in out:
+            out.append(m.group(0))
+    return out
+
+
 class ResearchAnalyst(EmployeeAgent):
     ROLE = "research_analyst"
     # Their work names people to reach - see EmployeeAgent._NAMES_PEOPLE.
@@ -1117,6 +1154,17 @@ class ResearchAnalyst(EmployeeAgent):
         if planned and not self._artifacts and not getattr(self, "_run_failed", False):
             output = self._report_the_job() or output
         base = super()._result(output, actions, delegations)
+        if not self._artifacts:
+            # A report tool's sources are the pages it read; a reply written by hand cites
+            # only what this run opened.
+            unread = unread_sources(base.get("output") or "", self._read_this_run())
+            if unread:
+                log.warning(f"research: withdrew a reply citing pages never opened {unread[:4]}")
+                base["output"] = (
+                    "No brief this time. What I wrote cites pages that were never opened in this "
+                    "run (" + ", ".join(unread[:4]) + "), so its facts cannot be checked against "
+                    "them. It needs another run that reads those pages first.")
+                base["unread_sources"], base["withdrawn"] = unread, True
         if self._artifacts:
             base["artifacts"] = self._artifacts
             file_names = []

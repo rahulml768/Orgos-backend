@@ -357,6 +357,19 @@ class QualityGateMixin:
                            "material does not answer it, and anything said beyond that is a claim nobody made.")
         return out
 
+    @staticmethod
+    def _faq_not_questions(text: str) -> list[str]:
+        """FAQ headings that are not questions: one shipped as "What the platform was built for
+        responsibilities", a question nobody could ask."""
+        faq = re.search(r"(?mi)^#{2,3}\s+(?:frequently asked questions|faqs?)\b.*$", text or "")
+        if not faq:
+            return []
+        after = text[faq.end():]
+        end = re.search(r"(?m)^##\s", after)
+        heads = re.findall(r"(?m)^###\s+(.+?)\s*$", after[:end.start()] if end else after)
+        return [f'FAQ heading "{h[:100]}" is not a question - write it as the question a reader '
+                "would ask, ending in a question mark." for h in heads if not h.rstrip("*_ ").endswith(("?", "？", "؟"))]
+
     def _our_article_faults(self, text: str) -> list[str]:
         """What an article of ours gets wrong about our place in it, as fixes: the features it names
         past the limit, its share of the body past the limit, and a missing close. Counted,
@@ -438,7 +451,8 @@ class QualityGateMixin:
                     + unsourced_billing(text, sources))
         blocking += [f"Not in any source - remove it or make it general: {c}" for c in invented]
         if expect_faq:   # an article; a case study is about the product by design
-            blocking += self._our_article_faults(text) + self._unanswered_faq(text)
+            blocking += (self._our_article_faults(text) + self._unanswered_faq(text)
+                         + self._faq_not_questions(text))
         # "[PLACEHOLDER - needs a real figure]" is the marker left on purpose where a fact
         # is missing - blocking it would push a fix round to invent the figure. It is
         # counted in the report instead. Any other bracketed note is the writer's own.
@@ -502,6 +516,7 @@ class QualityGateMixin:
         from app.core.config import AI_DETECTOR_PROVIDER
         from app.services.content.content_quality import AI_MAXIMUM
         report: dict = {"detector_scans": 0, "detector_scores": []}
+        self.__dict__.pop("_rewrites_applied", None)
         if not AI_DETECTOR_PROVIDER:
             return text, report
         from app.services.content.ai_detector import flagged_sentences
@@ -521,7 +536,20 @@ class QualityGateMixin:
             if not rewritten:
                 break
             current = rewritten
-        return best, report
+        return self._undo_unclear_rewrites(best) if best != text else best, report
+
+    def _undo_unclear_rewrites(self, text: str) -> str:
+        """`text` with each rewritten sentence that reads badly in place put back as it was. Each
+        rewrite is checked alone first; read in its paragraph, "There is the path of watching
+        specialists plan..." still went out."""
+        pairs = self.__dict__.pop("_rewrites_applied", [])
+        if not pairs:
+            return text
+        unclear = set(self._unclear_sentences(text) or [])
+        for old, repl in reversed(pairs):
+            if repl in unclear and repl in text:
+                text = text.replace(repl, old, 1)
+        return text
 
     def _rewrite_flagged(self, text: str, flags: list[str], keywords: list) -> str:
         """The copy with the flagged sentences rewritten, each one kept only if it adds no
@@ -563,6 +591,7 @@ class QualityGateMixin:
                 skipped.append(reason)
                 continue
             new, applied = candidate, applied + 1
+            self.__dict__.setdefault("_rewrites_applied", []).append((m.group(0), repl))
         if skipped:
             log.info(f"flagged-sentence rewrites skipped: {len(skipped)} ({skipped[0]})")
         if not applied:
@@ -582,6 +611,10 @@ class QualityGateMixin:
         reason = refuse_edit(current, candidate, keywords)
         if reason:
             return reason
+        # Sentences are rewritten here, never headings: a heading is the article's outline.
+        heads = lambda s: re.findall(r"(?m)^#{1,6}\s.*$", s)
+        if heads(candidate) != heads(current):
+            return "it changes a heading"
         if len(fragments(candidate)) > len(fragments(current)):
             return "it breaks a sentence into a fragment"
         # The main checks ran before this pass, so a repetition it creates would ship

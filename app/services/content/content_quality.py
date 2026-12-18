@@ -255,7 +255,10 @@ class ContentQuality:
         # A dictionary's first guess replaces any word it does not know: "gumline" became
         # "gumlike" in a dental article. The writer is a model, and models do not mistype;
         # they use trade words. Spelling flags are reported, never applied.
-        fixes = [m for m in matches if not self._is_spelling_flag(m)]
+        # Nor is a heading corrected: a title is not a sentence, and "fixing" one breaks the outline.
+        heads = [(h.start(), h.end()) for h in re.finditer(r"(?m)^#{1,6}\s.*$", text)]
+        fixes = [m for m in matches if not self._is_spelling_flag(m)
+                 and not any(a <= m["offset"] < b for a, b in heads)]
         samples = []
         for m in matches[:10]:
             reps = [r.get("value", "") for r in (m.get("replacements") or [])[:3]]

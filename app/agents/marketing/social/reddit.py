@@ -224,7 +224,7 @@ class RedditSpecialist(ContentBaseAgent):
                 "cannot be posted. "
                 + (f"Reddit could not be searched: {why}." if why else
                    "It needs another run that searches Reddit first."))
-            base["invented_threads"] = made_up
+            base["invented_threads"], base["withdrawn"] = made_up, True
         return base
 
     def _company_records(self) -> str:

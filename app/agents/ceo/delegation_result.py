@@ -482,6 +482,9 @@ def _has_real_deliverable(
     """True when the specialist produced content/files, not just a connect prompt."""
     if artifacts or generated_assets:
         return True
+    # The specialist took its own work back (it cited what it never read): a note, not a deliverable.
+    if result.get("withdrawn"):
+        return False
     output = (result.get("output") or "").strip()
     if len(output) < 100:
         return False

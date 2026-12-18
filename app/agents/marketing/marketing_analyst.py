@@ -9,16 +9,55 @@ The research analyst studies the market. This one studies our own results.
 
 from __future__ import annotations
 
+import re
+
 from app.agents.base import tool
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: A money amount with its period when one is given: "$200 / month", "€1,500", "300 USD".
+_AMOUNT = re.compile(
+    r"(?:[$€£₹]\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|INR|dollars)\b)"
+    r"(?:\s?(?:/|per|a)\s?(?:mo(?:nth)?|week|day|y(?:ea)?r)\b)?", re.I)
+#: A figure a tool returned under a money field, written without a currency sign: "ad_spend": 120.
+_MONEY_FIELD = re.compile(
+    r"\b(?:\w*_)?(?:spend|budget|cost|cpc|cpa|cac|revenue|price|mrr|arr)\w*\W{0,6}(\d[\d,]*(?:\.\d+)?)", re.I)
+
+
+def _amount(text: str) -> float:
+    return float(re.search(r"\d[\d,]*(?:\.\d+)?", text).group(0).replace(",", ""))
+
+
+def unread_amounts(text: str, read: str) -> list[str]:
+    """Money amounts in `text` that nothing in `read` gave: a budget the model proposed."""
+    known = {_amount(m.group(0)) for m in _AMOUNT.finditer(read or "")}
+    known |= {float(m.group(1).replace(",", "")) for m in _MONEY_FIELD.finditer(read or "")}
+    return list(dict.fromkeys(m.group(0) for m in _AMOUNT.finditer(text or "")
+                              if _amount(m.group(0)) not in known))
+
+
+def without_amounts(text: str, amounts: list[str]) -> str:
+    """`text` with each amount gone: an aside holding one goes whole, a bare one becomes words."""
+    for a in amounts:
+        text = re.sub(r"\s?\([^()]*" + re.escape(a) + r"[^()]*\)", "", text)
+        text = text.replace(a, "an amount you set")
+    return text
+
 
 class MarketingAnalyst(ContentBaseAgent):
 
     ROLE = "marketing_analyst"
+
+    def _result(self, output: str, actions: list, delegations: list) -> dict:
+        base = super()._result(output, actions, delegations)
+        # Told every figure comes from a tool, a snapshot still proposed "$200 / month" for ads.
+        made_up = unread_amounts(base.get("output") or "", self._read_this_run())
+        if made_up:
+            log.warning(f"analyst: took out amounts no tool returned {made_up[:4]}")
+            base["output"] = without_amounts(base["output"], made_up)
+        return base
 
     def _specialty_brief(self) -> str:
         return (

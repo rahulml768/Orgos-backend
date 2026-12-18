@@ -908,6 +908,9 @@ class InitiativeRunner:
         if not output and not files:
             return {"status": "blocked", "team": team, "needs_founder": "",
                     "summary": f"{name} produced no work for the assigned step."}
+        # A brief citing pages its run never opened was marked done; the specialist now takes it back.
+        if result.get("withdrawn") and not files:
+            return {"status": "blocked", "team": team, "needs_founder": "", "summary": output[:400]}
         # _made_good still verifies this work before _work saves its receipt/status.
         return {"status": "done", "team": team, "needs_founder": "", "summary": ""}
 
